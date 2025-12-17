@@ -1,0 +1,116 @@
+// =============================================================================
+// Safety Properties (PCTL)
+// For DTMC and MDP models
+//
+// Property Types:
+//   P<=threshold [ F "bad" ]     - Upper bound on reaching bad state
+//   P>=threshold [ F "good" ]    - Lower bound on reaching good state
+//   P=? [ ... ]                  - Query actual probability
+//   R=? [ ... ]                  - Query expected reward
+//
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// TCAS Performance Properties (tcas_performance.pm)
+// FAA Target Level of Safety: Risk of mid-air collision < 10^-9 per flight hour
+// -----------------------------------------------------------------------------
+
+// Primary safety requirement - probability of NMAC
+P=? [ F "nmac" ]
+
+// FAA safety assertion (should pass)
+P<=1e-9 [ F "nmac" ]
+
+// Resolution success rate (target > 99%)
+P>=0.99 [ F "resolved" ]
+
+// Pilot compliance rate
+P=? [ F "complied" ]
+
+// Query: given an RA is issued, what's the resolution probability?
+filter(state, P=? [ F "resolved" ], "ra_active")
+
+// Expected response time (should be < 30 seconds)
+R{"response_time"}=? [ F "terminal" ]
+
+// Safety margin reward
+R{"safety_margin"}=? [ F "terminal" ]
+
+// False positive rate check
+P<=0.05 [ F "ta_active" & "false_positive" ]
+
+
+// -----------------------------------------------------------------------------
+// Runway Incursion Properties (runway_incursion.pm)
+// FAA Target: Serious runway incursion rate < 0.395 per million operations
+// -----------------------------------------------------------------------------
+
+// Primary safety: collision probability
+P<=1e-7 [ F "incursion_collision" ]
+
+// Incursion detection rate
+P>=0.95 [ F "incursion_detected" ]
+
+// Query actual incursion probability
+P=? [ F "incursion" ]
+
+
+// -----------------------------------------------------------------------------
+// Approach Success Properties (approach_success.pm)
+// -----------------------------------------------------------------------------
+
+// Landing probability (should be high)
+Pmax=? [ F "landed" ]
+Pmin=? [ F "landed" ]
+
+// Go-around rate (target < 3% for normal conditions)
+P<=0.03 [ F "go_around" ]
+
+// Unstable approach followed by landing (bad)
+P<=0.005 [ "unstable" & F "landed" ]
+
+// Expected fuel consumption
+R{"fuel"}=? [ F "terminal" ]
+
+
+// -----------------------------------------------------------------------------
+// Communication Reliability Properties (comm_reliability.pm)
+// -----------------------------------------------------------------------------
+
+// Successful message delivery
+P>=0.98 [ F "message_received" ]
+
+// Miscommunication rate
+P<=0.02 [ F "miscommunication" ]
+
+// Expected transmission attempts
+R{"attempts"}=? [ F "acknowledged" ]
+
+
+// -----------------------------------------------------------------------------
+// Delay Propagation Properties (delay_propagation.pm)
+// -----------------------------------------------------------------------------
+
+// Major delay probability
+P=? [ F "major_delay" ]
+
+// Expected total system delay
+R{"total_delay"}=? [ F "all_arrived" ]
+
+// Cancellation rate
+P<=0.02 [ F "cancelled" ]
+
+
+// -----------------------------------------------------------------------------
+// General Safety Properties (applicable to multiple models)
+// -----------------------------------------------------------------------------
+
+// Liveness: operations eventually complete
+P>=0.999 [ F "operation_complete" ]
+
+// Bounded response time (within T time units)
+// Usage: check with -const T=30
+P>=0.95 [ F<=T "resolved" ]
+
+// Deadlock freedom (can always make progress)
+P>=1 [ F "terminal" ]

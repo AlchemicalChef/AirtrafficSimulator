@@ -1,0 +1,95 @@
+// =============================================================================
+// Pilot Human Factors Properties (PCTL)
+// For use with: specs/prism/dtmc/pilot_factors.pm
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// Error Rate Properties
+// -----------------------------------------------------------------------------
+
+// Base error probability under current conditions
+P=? [ F "error" ]
+
+// Probability of correct response
+P=? [ F "correct_response" ]
+
+// Probability of error being caught before propagation
+P=? [ F "error_caught" ]
+
+// Probability of error propagating (worst case)
+P=? [ F "error_propagated" ]
+
+// -----------------------------------------------------------------------------
+// Response Time Properties
+// -----------------------------------------------------------------------------
+
+// Expected response time (simulation steps) to complete action
+R{"response_time"}=? [ F "action_taken" ]
+
+// Expected response time for TCAS scenarios
+R{"response_time"}=? [ F "action_taken" {"tcas_active"} ]
+
+// -----------------------------------------------------------------------------
+// Error Severity Properties
+// -----------------------------------------------------------------------------
+
+// Expected error severity when errors occur
+R{"error_severity"}=? [ F "terminal" ]
+
+// Safety margin - positive is good
+R{"safety_margin"}=? [ F "terminal" ]
+
+// -----------------------------------------------------------------------------
+// Scenario-Specific Properties
+// -----------------------------------------------------------------------------
+
+// TCAS non-compliance probability
+P=? [ F "tcas_noncompliance" ]
+
+// Readback error probability
+P=? [ F "readback_error" ]
+
+// Unstabilized approach continuation probability
+P=? [ F "unstabilized_continue" ]
+
+// -----------------------------------------------------------------------------
+// Fatigue Level Analysis (Parameter Sweep)
+// Run with: prism model.pm -const FATIGUE_LEVEL=0:1:3
+// -----------------------------------------------------------------------------
+
+// Error rate at each fatigue level
+// P=? [ F "error" ] {FATIGUE_LEVEL=0}  // Low fatigue
+// P=? [ F "error" ] {FATIGUE_LEVEL=1}  // Moderate fatigue
+// P=? [ F "error" ] {FATIGUE_LEVEL=2}  // High fatigue
+// P=? [ F "error" ] {FATIGUE_LEVEL=3}  // Severe fatigue
+
+// -----------------------------------------------------------------------------
+// Workload Level Analysis
+// Run with: prism model.pm -const WORKLOAD_LEVEL=0:1:3
+// -----------------------------------------------------------------------------
+
+// Error rate at each workload level
+// P=? [ F "error" ] {WORKLOAD_LEVEL=0}  // Low workload
+// P=? [ F "error" ] {WORKLOAD_LEVEL=1}  // Normal workload
+// P=? [ F "error" ] {WORKLOAD_LEVEL=2}  // High workload
+// P=? [ F "error" ] {WORKLOAD_LEVEL=3}  // Overload
+
+// -----------------------------------------------------------------------------
+// Combined Factor Analysis
+// Example: High fatigue + High workload
+// -----------------------------------------------------------------------------
+
+// P=? [ F "error" ] {FATIGUE_LEVEL=2, WORKLOAD_LEVEL=2}
+// P=? [ F "error" ] {FATIGUE_LEVEL=3, WORKLOAD_LEVEL=3, STRESS_LEVEL=2}
+
+// -----------------------------------------------------------------------------
+// Threshold Properties (for certification)
+// -----------------------------------------------------------------------------
+
+// FAA target: error rate below 10^-5 for critical operations
+// P<=0.00001 [ F "error_propagated" ]
+
+// TCAS compliance must exceed 0.95
+// P>=0.95 [ F "correct_response" {"tcas_active"} ]
+
+// =============================================================================

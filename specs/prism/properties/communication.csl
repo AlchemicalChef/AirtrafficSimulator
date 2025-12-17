@@ -1,0 +1,125 @@
+// =============================================================================
+// Communication System Reliability Properties (CSL)
+// For use with: specs/prism/ctmc/communication_reliability.pm
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// Availability Properties
+// -----------------------------------------------------------------------------
+
+// Steady-state probability of all systems operational
+S=? [ "all_operational" ]
+
+// Steady-state probability of operational (including degraded)
+S=? [ "operational" ]
+
+// Steady-state probability of degraded operation
+S=? [ "degraded" ]
+
+// Steady-state probability of communication loss
+S=? [ "comm_loss" ]
+
+// -----------------------------------------------------------------------------
+// Time-Bounded Reachability
+// -----------------------------------------------------------------------------
+
+// Probability of communication loss within T hours
+// Run with: prism model.pm -const T=1:1:24
+P=? [ F<=T "comm_loss" ]
+
+// Probability of ATC critical failure within 8-hour shift
+P=? [ F<=8 "atc_critical" ]
+
+// Probability of aircraft NORDO within 24 hours
+P=? [ F<=24 "aircraft_nordo" ]
+
+// -----------------------------------------------------------------------------
+// Uptime and Availability Rewards
+// -----------------------------------------------------------------------------
+
+// Expected uptime over 8-hour shift
+R{"uptime"}=? [ C<=8 ]
+
+// Expected uptime over 24 hours
+R{"uptime"}=? [ C<=24 ]
+
+// Expected availability metric over 24 hours
+R{"availability"}=? [ C<=24 ]
+
+// -----------------------------------------------------------------------------
+// Failure Impact Analysis
+// -----------------------------------------------------------------------------
+
+// Expected failure impact over 24 hours
+R{"failure_impact"}=? [ C<=24 ]
+
+// Expected repair cost over 30 days (720 hours)
+R{"repair_cost"}=? [ C<=720 ]
+
+// -----------------------------------------------------------------------------
+// Switchover Analysis
+// -----------------------------------------------------------------------------
+
+// Expected number of switchovers per 24 hours
+R{"switchovers"}=? [ C<=24 ]
+
+// Probability of being on backup within 8 hours
+P=? [ F<=8 "on_backup" ]
+
+// -----------------------------------------------------------------------------
+// Redundancy Loss Properties
+// -----------------------------------------------------------------------------
+
+// Probability of losing ATC redundancy within 24 hours
+P=? [ F<=24 "no_redundancy_atc" ]
+
+// Probability of losing aircraft redundancy in flight (assume 4 hour flight)
+P=? [ F<=4 "no_redundancy_ac" ]
+
+// Probability of system being at risk within 8 hours
+P=? [ F<=8 "at_risk" ]
+
+// -----------------------------------------------------------------------------
+// Environmental Factor Analysis
+// -----------------------------------------------------------------------------
+
+// Probability of interference during 8-hour shift
+P=? [ F<=8 "interference_active" ]
+
+// Steady-state probability of weather impact
+S=? [ "weather_impact" ]
+
+// -----------------------------------------------------------------------------
+// Transient Analysis
+// T = time in hours
+// -----------------------------------------------------------------------------
+
+// System availability at specific time points
+// P=? [ "operational" {T=1} ]
+// P=? [ "operational" {T=4} ]
+// P=? [ "operational" {T=8} ]
+
+// -----------------------------------------------------------------------------
+// Reliability Requirements (FAA TSO)
+// -----------------------------------------------------------------------------
+
+// Primary radar availability > 0.9999 over 24 hours
+// P>=0.9999 [ G<=24 "atc_tx_failed"=false ]
+
+// Communication loss probability < 0.001 per 8 hours
+// P<=0.001 [ F<=8 "comm_loss" ]
+
+// VHF availability requirement
+// S>=0.99999 [ "operational" ]
+
+// -----------------------------------------------------------------------------
+// Mean Time Analysis
+// -----------------------------------------------------------------------------
+
+// Expected time to first failure (from all operational)
+// R{"time"}=? [ F "comm_loss" {all_operational} ]
+
+// Expected time in degraded state
+// R{"uptime"}=? [ I=24 ] (instantaneous at 24h)
+
+// =============================================================================

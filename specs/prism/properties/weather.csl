@@ -1,0 +1,138 @@
+// =============================================================================
+// Weather Properties (CSL)
+// For CTMC models - Continuous Stochastic Logic
+//
+// CSL extends PCTL with:
+//   S=? [ ... ]              - Steady-state probability
+//   P=? [ F<=t ... ]         - Time-bounded reachability
+//   R=? [ C<=t ]             - Cumulative reward up to time t
+//   R=? [ I=t ]              - Instantaneous reward at time t
+//
+// Time units: hours (matching transition rates)
+// =============================================================================
+
+// -----------------------------------------------------------------------------
+// Weather Transitions Properties (weather_transitions.pm)
+// -----------------------------------------------------------------------------
+
+// Steady-state probabilities for flight categories
+S=? [ "vfr" ]
+S=? [ "mvfr" ]
+S=? [ "ifr" ]
+S=? [ "lifr" ]
+
+// Steady-state probability of severe conditions
+S=? [ "severe" ]
+S=? [ "thunderstorm" ]
+S=? [ "icing" ]
+
+// Probability of VFR within 1 hour from any state
+P=? [ F<=1 "vfr" ]
+
+// Probability of VFR within 2 hours
+P=? [ F<=2 "vfr" ]
+
+// Probability of VFR within 6 hours
+P=? [ F<=6 "vfr" ]
+
+// Time-bounded degradation probabilities
+P=? [ F<=1 "lifr" ]
+P=? [ F<=4 "thunderstorm" ]
+P=? [ F<=8 "icing" ]
+
+// Expected time to reach VFR conditions
+R{"duration"}=? [ F "vfr" ]
+
+// Expected time in degraded conditions over 8-hour period
+R{"degraded_time"}=? [ C<=8 ]
+
+// Operational impact over shift (8 hours)
+R{"ops_impact"}=? [ C<=8 ]
+
+// Average capacity factor
+R{"capacity"}=? [ I=4 ]  // Instantaneous at 4 hours
+
+// Safety risk accumulation
+R{"safety_risk"}=? [ C<=8 ]
+
+// Probability of staying in VMC for 4 hours
+P=? [ "vmc" U<=4 "vmc" ]
+
+// Transient probability of IFR at various times
+P=? [ F=0.5 "ifr" ]   // At 30 minutes
+P=? [ F=1 "ifr" ]     // At 1 hour
+P=? [ F=2 "ifr" ]     // At 2 hours
+P=? [ F=4 "ifr" ]     // At 4 hours
+
+
+// -----------------------------------------------------------------------------
+// Equipment Failure Properties (equipment_failure.pm)
+// -----------------------------------------------------------------------------
+
+// Steady-state availability
+S=? [ "all_operational" ]
+S=? [ "degraded" ]
+S=? [ "critical_failure" ]
+
+// Probability of communication loss within 8-hour shift
+P=? [ F<=8 "comm_loss" ]
+P<=0.001 [ F<=8 "comm_loss" ]  // Reliability requirement
+
+// Probability of total radar loss
+P=? [ F<=8 "no_radar" ]
+P<=0.0001 [ F<=8 "no_radar" ]  // Very rare
+
+// Probability of ILS failure during approach window (30 min)
+P=? [ F<=0.5 "ils_operational"=false ]
+
+// Expected availability over 24-hour period
+R{"availability"}=? [ C<=24 ]
+
+// Expected repair costs per day
+R{"repair_cost"}=? [ C<=24 ]
+
+// Mean time between failures (inverse of failure rate)
+// Check by querying time until first failure
+R{"repair_time"}=? [ F "critical_failure" ]
+
+// Operational impact accumulation
+R{"ops_impact"}=? [ C<=8 ]
+
+// Safety risk over shift
+R{"safety_risk"}=? [ C<=8 ]
+
+// Aircraft NORDO probability for 4-hour flight
+P=? [ F<=4 "nordo" ]
+
+// Probability of minimum equipment being maintained
+P>=0.999 [ G<=8 "minimum_equipment" ]
+
+
+// -----------------------------------------------------------------------------
+// Controller Workload Properties (controller_workload.pm)
+// -----------------------------------------------------------------------------
+
+// Steady-state overload probability
+S=? [ "overloaded" ]
+
+// Probability of overload within 2 hours
+P=? [ F<=2 "overloaded" ]
+
+// Expected workload over shift
+R{"workload"}=? [ C<=8 ]
+
+// Error rate at different workload levels
+// (Query with filter)
+
+
+// -----------------------------------------------------------------------------
+// Parametric Queries
+// These use parameter sweeps in PRISM
+// Usage: prism model.pm props.csl -const param=min:step:max
+// -----------------------------------------------------------------------------
+
+// Vary time bound T to see probability evolution
+// P=? [ F<=T "vfr" ] {T=0:0.5:12}
+
+// Vary failure rate to sensitivity analysis
+// S=? [ "operational" ] {LAMBDA=1e-6:1e-6:1e-4}
