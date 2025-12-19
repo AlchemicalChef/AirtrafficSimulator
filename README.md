@@ -1,11 +1,12 @@
 # ATC Simulator
 
-A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude.
+A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude or some other local model for the individual actor. 
+This is based off of the NASA/FAA FACET Program from the 90s. 
 
 ## Features
 
 ### Core Simulation
-- **AI-Driven Actors**: Claude agents autonomously act as pilots, air traffic controllers, and operations staff
+- **AI-Driven Actors**: Agents autonomously act as pilots, air traffic controllers, and operations staff
 - **Real FAA Data**: Airports, procedures, weather, and NOTAMs from official sources (NASR, CIFP)
 - **High-Fidelity Physics**: Realistic atmospheric modeling and aircraft performance via OpenAP
 - **Configurable Time Scale**: Run real-time or accelerated (up to 100x)
