@@ -3,22 +3,26 @@
  * RadioProtocol - Formal specification of ATC radio communication
  *
  * This module models aviation radio communication discipline including:
- * - Single speaker per frequency constraint
+ * - Single speaker per frequency constraint (normal operation)
  * - Message priority queuing (Emergency > Time-Critical > Normal > Routine)
  * - Readback/hearback requirements
  * - Blocked transmissions detection
+ * - Heterodyne interference (multiple simultaneous transmitters)
  *
  * Correspondence: src/atcsim/comms/radio.py (Radio, RadioChannel)
+ *                 src/atcsim/comms/channel.py (RadioChannel, ChannelState)
  *                 src/atcsim/comms/phraseology.py (ATCPhraseology)
  *
  * Safety Properties:
- *   - SingleSpeaker: At most one transmitter per frequency at any time
+ *   - SingleSpeaker: At most one transmitter per frequency (normal mode)
  *   - NoLostEmergency: Emergency messages are never dropped
  *   - ReadbackRequired: Clearances require readback before execution
+ *   - HeterodyneDetected: Multiple transmitters trigger HETERODYNE state
  *
  * Liveness Properties:
  *   - MessagesDelivered: All queued messages eventually transmitted
  *   - EmergencyPriority: Emergency messages transmitted before others
+ *   - HeterodyneResolves: Heterodyne conditions eventually clear
  ***************************************************************************)
 
 EXTENDS Integers, FiniteSets, Sequences, TLC
@@ -34,9 +38,11 @@ CONSTANTS
 VARIABLES
     transmitting,       \* transmitting[a] = frequency agent a is transmitting on (or NONE)
     queues,             \* queues[a] = sequence of pending messages for agent a
-    channel_state,      \* channel_state[f] = "CLEAR" | "BUSY" | "BLOCKED"
+    channel_state,      \* channel_state[f] = "CLEAR" | "BUSY" | "BLOCKED" | "HETERODYNE"
     last_message,       \* last_message[f] = last transmitted message on frequency f
     pending_readback,   \* pending_readback[a] = message awaiting readback (or NULL)
+    active_transmitters,\* active_transmitters[f] = set of agents currently transmitting on f
+    heterodyne_count,   \* heterodyne_count[f] = number of heterodyne events on frequency f
     time                \* Simulation time
 
 (***************************************************************************
@@ -88,7 +94,8 @@ RequiresReadback(msgType) ==
                  "LANDING", "HOLD_SHORT", "TAXI", "FREQUENCY", "SQUAWK"}
 
 \* Channel states
-ChannelStates == {"CLEAR", "BUSY", "BLOCKED"}
+\* HETERODYNE = multiple simultaneous transmitters creating interference
+ChannelStates == {"CLEAR", "BUSY", "BLOCKED", "HETERODYNE"}
 
 \* NONE and NULL are now defined as CONSTANTS for proper model checking
 \* Configure in TLC as model values: NONE = NONE, NULL = NULL
@@ -116,6 +123,8 @@ TypeOK ==
     /\ channel_state \in [Frequencies -> ChannelStates]
     /\ \A f \in Frequencies: last_message[f] = NULL \/ last_message[f] \in MessageRecord
     /\ \A a \in Agents: pending_readback[a] = NULL \/ pending_readback[a] \in MessageRecord
+    /\ active_transmitters \in [Frequencies -> SUBSET Agents]
+    /\ heterodyne_count \in [Frequencies -> Nat]
     /\ time \in Nat
     /\ time <= MaxTime
 
@@ -145,6 +154,14 @@ TransmittersOnFreq(f) ==
 HasEmergencyMessage(a) ==
     \E i \in 1..Len(queues[a]): queues[a][i].priority = "EMERGENCY"
 
+\* Check if frequency is in heterodyne state (multiple simultaneous transmitters)
+IsHeterodyne(f) ==
+    channel_state[f] = "HETERODYNE"
+
+\* Count active transmitters on a frequency (from active_transmitters set)
+ActiveTransmitterCount(f) ==
+    Cardinality(active_transmitters[f])
+
 (***************************************************************************
  * Initial State
  ***************************************************************************)
@@ -155,6 +172,8 @@ Init ==
     /\ channel_state = [f \in Frequencies |-> "CLEAR"]
     /\ last_message = [f \in Frequencies |-> NULL]
     /\ pending_readback = [a \in Agents |-> NULL]
+    /\ active_transmitters = [f \in Frequencies |-> {}]
+    /\ heterodyne_count = [f \in Frequencies |-> 0]
     /\ time = 0
 
 (***************************************************************************
@@ -178,9 +197,10 @@ QueueMessage(a, msg) ==
     /\ msg \in MessageRecord
     \* Insert in priority order (emergency first, then urgent, etc.)
     /\ queues' = [queues EXCEPT ![a] = InsertByPriority(@, msg)]
-    /\ UNCHANGED <<transmitting, channel_state, last_message, pending_readback, time>>
+    /\ UNCHANGED <<transmitting, channel_state, last_message, pending_readback,
+                   active_transmitters, heterodyne_count, time>>
 
-\* Agent begins transmission on frequency
+\* Agent begins transmission on frequency (normal - frequency must be clear)
 BeginTransmission(a, f) ==
     /\ transmitting[a] = NONE               \* Not already transmitting
     /\ FrequencyClear(f)                    \* Frequency is clear
@@ -188,40 +208,50 @@ BeginTransmission(a, f) ==
     /\ queues[a][1].frequency = f           \* Message is for this frequency
     /\ transmitting' = [transmitting EXCEPT ![a] = f]
     /\ channel_state' = [channel_state EXCEPT ![f] = "BUSY"]
-    /\ UNCHANGED <<queues, last_message, pending_readback, time>>
+    /\ active_transmitters' = [active_transmitters EXCEPT ![f] = @ \cup {a}]
+    /\ UNCHANGED <<queues, last_message, pending_readback, heterodyne_count, time>>
 
 \* Agent completes transmission
 EndTransmission(a, f) ==
     /\ transmitting[a] = f                  \* Currently transmitting on f
     /\ Len(queues[a]) > 0                   \* Has message being transmitted
     /\ LET msg == queues[a][1]
+           remaining == active_transmitters[f] \ {a}
        IN /\ last_message' = [last_message EXCEPT ![f] = msg]
           \* If message requires readback, track it
           /\ pending_readback' =
               IF msg.requires_readback /\ msg.recipient /= "ALL"
               THEN [pending_readback EXCEPT ![msg.recipient] = msg]
               ELSE pending_readback
+          /\ active_transmitters' = [active_transmitters EXCEPT ![f] = remaining]
+          \* Channel state depends on remaining transmitters
+          /\ channel_state' = [channel_state EXCEPT ![f] =
+              IF remaining = {} THEN "CLEAR"
+              ELSE IF Cardinality(remaining) = 1 THEN "BUSY"
+              ELSE "HETERODYNE"]  \* Still multiple transmitters
     /\ transmitting' = [transmitting EXCEPT ![a] = NONE]
     /\ queues' = [queues EXCEPT ![a] = Tail(@)]
-    /\ channel_state' = [channel_state EXCEPT ![f] = "CLEAR"]
-    /\ UNCHANGED <<time>>
+    /\ UNCHANGED <<heterodyne_count, time>>
 
-\* Blocked transmission (stepped on)
+\* Blocked transmission (stepped on) - agent decides NOT to transmit
 BlockedTransmission(a, f) ==
     /\ transmitting[a] = NONE
     /\ ~FrequencyClear(f)                   \* Someone else transmitting
+    /\ channel_state[f] /= "HETERODYNE"     \* Not already in heterodyne
     /\ Len(queues[a]) > 0
     /\ queues[a][1].frequency = f
-    \* Mark channel as blocked (collision detected)
+    \* Mark channel as blocked (collision detected but avoided)
     /\ channel_state' = [channel_state EXCEPT ![f] = "BLOCKED"]
-    /\ UNCHANGED <<transmitting, queues, last_message, pending_readback, time>>
+    /\ UNCHANGED <<transmitting, queues, last_message, pending_readback,
+                   active_transmitters, heterodyne_count, time>>
 
 \* Clear blocked status
 ClearBlocked(f) ==
     /\ channel_state[f] = "BLOCKED"
-    /\ ~\E a \in Agents: transmitting[a] = f  \* No one transmitting
+    /\ active_transmitters[f] = {}          \* No one transmitting
     /\ channel_state' = [channel_state EXCEPT ![f] = "CLEAR"]
-    /\ UNCHANGED <<transmitting, queues, last_message, pending_readback, time>>
+    /\ UNCHANGED <<transmitting, queues, last_message, pending_readback,
+                   active_transmitters, heterodyne_count, time>>
 
 \* Agent provides readback
 ProvideReadback(a, original_msg) ==
@@ -240,7 +270,8 @@ ProvideReadback(a, original_msg) ==
            ]
        IN queues' = [queues EXCEPT ![a] = InsertByPriority(@, readback)]
     /\ pending_readback' = [pending_readback EXCEPT ![a] = NULL]
-    /\ UNCHANGED <<transmitting, channel_state, last_message, time>>
+    /\ UNCHANGED <<transmitting, channel_state, last_message,
+                   active_transmitters, heterodyne_count, time>>
 
 \* Emergency preemption - emergency messages can interrupt current transmission
 \* This action stops any current transmitter and gives the frequency to the emergency
@@ -258,20 +289,72 @@ EmergencyPreempt(a, f) ==
         ELSE IF transmitting[agent] = f THEN NONE  \* Stop current transmitter
         ELSE transmitting[agent]]
     /\ channel_state' = [channel_state EXCEPT ![f] = "BUSY"]
+    \* Update active transmitters: remove others on this frequency, add emergency
+    /\ active_transmitters' = [active_transmitters EXCEPT ![f] = {a}]
     \* Note: The interrupted transmission is NOT completed - message stays in their queue
-    /\ UNCHANGED <<queues, last_message, pending_readback, time>>
+    /\ UNCHANGED <<queues, last_message, pending_readback, heterodyne_count, time>>
 
 \* Time advances
 Tick ==
     /\ time < MaxTime
     /\ time' = time + 1
-    /\ UNCHANGED <<transmitting, queues, channel_state, last_message, pending_readback>>
+    /\ UNCHANGED <<transmitting, queues, channel_state, last_message, pending_readback,
+                   active_transmitters, heterodyne_count>>
+
+(***************************************************************************
+ * Heterodyne Actions - Multiple Simultaneous Transmitters
+ ***************************************************************************)
+
+\* Force transmit - agent transmits even though frequency is busy (creates heterodyne)
+\* This models the Python force_transmit() method in RadioChannel
+ForceTransmit(a, f) ==
+    /\ transmitting[a] = NONE               \* Not already transmitting
+    /\ channel_state[f] \in {"BUSY", "HETERODYNE"}  \* Frequency is NOT clear
+    /\ Len(queues[a]) > 0                   \* Has message to send
+    /\ queues[a][1].frequency = f           \* Message is for this frequency
+    \* Start transmitting (creating/extending heterodyne)
+    /\ transmitting' = [transmitting EXCEPT ![a] = f]
+    /\ active_transmitters' = [active_transmitters EXCEPT ![f] = @ \cup {a}]
+    \* Transition to heterodyne state and increment counter if newly entering heterodyne
+    /\ IF channel_state[f] /= "HETERODYNE"
+       THEN /\ channel_state' = [channel_state EXCEPT ![f] = "HETERODYNE"]
+            /\ heterodyne_count' = [heterodyne_count EXCEPT ![f] = @ + 1]
+       ELSE /\ channel_state' = channel_state
+            /\ heterodyne_count' = heterodyne_count
+    /\ UNCHANGED <<queues, last_message, pending_readback, time>>
+
+\* End transmission during heterodyne - specific agent stops transmitting
+\* Corresponds to Python end_transmission_by_id()
+EndHeterodyneTransmission(a, f) ==
+    /\ transmitting[a] = f                  \* Currently transmitting on f
+    /\ channel_state[f] = "HETERODYNE"      \* In heterodyne state
+    /\ Len(queues[a]) > 0                   \* Has message being transmitted
+    /\ LET msg == queues[a][1]
+           remaining == active_transmitters[f] \ {a}
+       IN /\ last_message' = [last_message EXCEPT ![f] = msg]
+          /\ pending_readback' =
+              IF msg.requires_readback /\ msg.recipient /= "ALL"
+              THEN [pending_readback EXCEPT ![msg.recipient] = msg]
+              ELSE pending_readback
+          /\ active_transmitters' = [active_transmitters EXCEPT ![f] = remaining]
+          \* Transition out of heterodyne if only one or zero transmitters remain
+          /\ channel_state' = [channel_state EXCEPT ![f] =
+              IF remaining = {} THEN "CLEAR"
+              ELSE IF Cardinality(remaining) = 1 THEN "BUSY"
+              ELSE "HETERODYNE"]
+    /\ transmitting' = [transmitting EXCEPT ![a] = NONE]
+    /\ queues' = [queues EXCEPT ![a] = Tail(@)]
+    /\ UNCHANGED <<heterodyne_count, time>>
 
 (***************************************************************************
  * Specification
  ***************************************************************************)
 
 Next ==
+    \* Queue messages for transmission
+    \/ \E a \in Agents, msg \in MessageRecord:
+        QueueMessage(a, msg)
+    \* Begin/end normal transmissions
     \/ \E a \in Agents, f \in Frequencies:
         BeginTransmission(a, f)
     \/ \E a \in Agents, f \in Frequencies:
@@ -284,26 +367,49 @@ Next ==
         pending_readback[a] /= NULL /\ ProvideReadback(a, pending_readback[a])
     \/ \E a \in Agents, f \in Frequencies:
         EmergencyPreempt(a, f)
+    \* Heterodyne actions
+    \/ \E a \in Agents, f \in Frequencies:
+        ForceTransmit(a, f)
+    \/ \E a \in Agents, f \in Frequencies:
+        EndHeterodyneTransmission(a, f)
     \/ Tick
 
-vars == <<transmitting, queues, channel_state, last_message, pending_readback, time>>
+vars == <<transmitting, queues, channel_state, last_message, pending_readback,
+          active_transmitters, heterodyne_count, time>>
 Spec == Init /\ [][Next]_vars
 
 (***************************************************************************
  * Safety Properties
  ***************************************************************************)
 
-\* THE CRITICAL SAFETY INVARIANT
-\* At most one agent transmitting per frequency at any time
-SingleSpeaker ==
+\* THE CRITICAL SAFETY INVARIANT (normal operation)
+\* At most one agent transmitting per frequency when NOT in heterodyne
+SingleSpeakerNormal ==
     \A f \in Frequencies:
-        TransmittersOnFreq(f) <= 1
+        channel_state[f] /= "HETERODYNE" =>
+            TransmittersOnFreq(f) <= 1
 
-\* No simultaneous transmissions on same frequency
+\* Legacy name for backwards compatibility
+SingleSpeaker == SingleSpeakerNormal
+
+\* No simultaneous transmissions on same frequency (normal mode)
 NoCollision ==
-    \A a1, a2 \in Agents:
-        a1 /= a2 =>
-            ~(transmitting[a1] /= NONE /\ transmitting[a1] = transmitting[a2])
+    \A f \in Frequencies:
+        channel_state[f] /= "HETERODYNE" =>
+            \A a1, a2 \in Agents:
+                a1 /= a2 =>
+                    ~(transmitting[a1] = f /\ transmitting[a2] = f)
+
+\* HETERODYNE SAFETY: Heterodyne state is correctly detected
+\* Multiple transmitters on same frequency MUST trigger heterodyne state
+HeterodyneDetected ==
+    \A f \in Frequencies:
+        TransmittersOnFreq(f) >= 2 => channel_state[f] = "HETERODYNE"
+
+\* HETERODYNE SAFETY: Active transmitters set is consistent with transmitting variable
+ActiveTransmittersConsistent ==
+    \A f \in Frequencies:
+        active_transmitters[f] = {a \in Agents: transmitting[a] = f}
 
 \* Emergency messages are never dropped from queue
 \* (Queues can overflow, but emergency messages should be handled)
@@ -319,11 +425,13 @@ ReadbackTracking ==
         pending_readback[a] /= NULL =>
             RequiresReadback(pending_readback[a].type)
 
-\* Combined safety
+\* Combined safety (includes heterodyne detection)
 Safety ==
-    /\ SingleSpeaker
+    /\ SingleSpeakerNormal
     /\ NoCollision
     /\ ReadbackTracking
+    /\ HeterodyneDetected
+    /\ ActiveTransmittersConsistent
 
 (***************************************************************************
  * Liveness Properties (require fairness)
@@ -348,6 +456,18 @@ ReadbackEventuallyProvided ==
 BlockedEventuallyClears ==
     \A f \in Frequencies:
         channel_state[f] = "BLOCKED" ~> channel_state[f] = "CLEAR"
+
+\* HETERODYNE LIVENESS: Heterodyne conditions eventually resolve
+\* All transmitters will eventually finish, returning channel to normal
+HeterodyneEventuallyResolves ==
+    \A f \in Frequencies:
+        channel_state[f] = "HETERODYNE" ~>
+            channel_state[f] \in {"CLEAR", "BUSY"}
+
+\* HETERODYNE LIVENESS: All active transmitters eventually complete
+ActiveTransmittersEventuallyClear ==
+    \A f \in Frequencies:
+        active_transmitters[f] /= {} ~> active_transmitters[f] = {}
 
 (***************************************************************************
  * Priority Ordering Properties
@@ -393,6 +513,9 @@ Fairness ==
         WF_vars(EndTransmission(a, f))
     /\ \A a \in Agents:
         WF_vars(pending_readback[a] /= NULL /\ ProvideReadback(a, pending_readback[a]))
+    \* Heterodyne fairness - transmissions during heterodyne eventually complete
+    /\ \A a \in Agents, f \in Frequencies:
+        WF_vars(EndHeterodyneTransmission(a, f))
 
 LiveSpec == Spec /\ Fairness
 
@@ -408,11 +531,20 @@ LiveSpec == Spec /\ Fairness
  *   NULL = NULL (model value)
  *
  * SPECIFICATION Spec
- * INVARIANTS TypeOK Safety SingleSpeaker NoCollision PriorityOrdering
+ * INVARIANTS TypeOK Safety SingleSpeakerNormal NoCollision PriorityOrdering
+ *            HeterodyneDetected ActiveTransmittersConsistent
  * PROPERTIES MessageEventuallyTransmitted EmergencyPriority
+ *            HeterodyneEventuallyResolves
  *
  * ACTION PROPERTIES (check with [][...]_vars):
  *   ListenBeforeTransmit
+ *
+ * HETERODYNE SCENARIOS:
+ *   To test heterodyne behavior, use ForceTransmit action which allows
+ *   an agent to transmit on a busy frequency, creating interference.
+ *   The HeterodyneDetected invariant ensures the state machine correctly
+ *   transitions to HETERODYNE when multiple transmitters are active.
+ *   HeterodyneEventuallyResolves ensures all transmitters eventually finish.
  ***************************************************************************)
 
 =============================================================================

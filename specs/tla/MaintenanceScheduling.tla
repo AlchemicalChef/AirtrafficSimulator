@@ -432,4 +432,85 @@ ADsEventuallyComplied ==
     \A ac \in Aircraft:
         openADs[ac] /= {} ~> openADs[ac] = {}
 
+(* -------------------------------------------------------------------------
+ * FAIRNESS CONDITIONS
+ *
+ * Fairness assumptions ensure that enabled actions eventually occur,
+ * which is necessary for liveness properties to hold. Without fairness,
+ * the system could stutter indefinitely without making progress.
+ * ------------------------------------------------------------------------- *)
+
+(*
+ * Weak fairness (WF) on the Next action ensures the system makes progress.
+ * WF_vars(A) means: if action A is continuously enabled, it must eventually occur.
+ *)
+
+(*
+ * Fairness on maintenance scheduling and completion actions.
+ * These ensure aircraft in maintenance eventually get serviced and returned.
+ *)
+Fairness ==
+    \* Basic progress: if any action is continuously enabled, it will occur
+    /\ WF_vars(Next)
+    \* Maintenance scheduling: aircraft needing maintenance eventually enter maintenance
+    /\ \A ac \in Aircraft:
+        WF_vars(SendToMaintenance(ac))
+    \* Maintenance completion: aircraft in maintenance eventually complete checks
+    /\ \A ac \in Aircraft:
+        WF_vars(CompleteACheck(ac))
+    /\ \A ac \in Aircraft:
+        WF_vars(CompleteCCheck(ac))
+    /\ \A ac \in Aircraft:
+        WF_vars(CompleteDCheck(ac))
+    \* MEL item clearing: deferred items are eventually rectified
+    /\ \A ac \in Aircraft, itemId \in 1..100:
+        WF_vars(ClearMELItem(ac, itemId))
+    \* Grounding enforcement: aircraft with violations are grounded
+    /\ \A ac \in Aircraft:
+        WF_vars(GroundAircraft(ac))
+
+(*
+ * LiveSpec: Specification with fairness for liveness verification
+ *
+ * Use LiveSpec instead of Spec when model checking liveness properties
+ * such as EventuallyReturnsToService, MELItemsEventuallyCleared, and
+ * ADsEventuallyComplied.
+ *)
+LiveSpec == Spec /\ Fairness
+
+(* -------------------------------------------------------------------------
+ * MODEL CHECKING CONFIGURATION
+ *
+ * For safety checking (invariants):
+ *   SPECIFICATION Spec
+ *   INVARIANTS TypeOK SafetyInvariant CheckIntervalCompliance
+ *              NoFlightWithOverdueCheck MELExpirationEnforced ADComplianceRequired
+ *
+ * For liveness checking (temporal properties):
+ *   SPECIFICATION LiveSpec
+ *   PROPERTIES EventuallyReturnsToService MELItemsEventuallyCleared ADsEventuallyComplied
+ *
+ * Suggested constant values for tractable model checking:
+ *   Aircraft = {ac1, ac2}
+ *   CheckTypes = {"A_CHECK", "C_CHECK", "D_CHECK"}
+ *   MELCategories = {"A", "B", "C", "D"}
+ *   MaxFlightHours = 100
+ *   MaxCycles = 50
+ *   MaxCalendarDays = 30
+ *   A_CHECK_HOURS = 20
+ *   C_CHECK_HOURS = 50
+ *   D_CHECK_HOURS = 80
+ *   A_CHECK_DAYS = 10
+ *   C_CHECK_DAYS = 20
+ *   D_CHECK_DAYS = 25
+ *   MEL_A_DAYS = 3
+ *   MEL_B_DAYS = 3
+ *   MEL_C_DAYS = 5
+ *   MEL_D_DAYS = 10
+ *
+ * Note: Liveness checking requires LiveSpec to ensure fairness conditions
+ * are applied. Without fairness, liveness properties may fail due to
+ * infinite stuttering or unfair scheduling.
+ * ------------------------------------------------------------------------- *)
+
 =============================================================================

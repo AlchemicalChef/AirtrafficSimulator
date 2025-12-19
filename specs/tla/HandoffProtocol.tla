@@ -10,9 +10,11 @@
  * Safety Properties:
  *   - UniqueOwnership: Every aircraft has exactly one controlling position
  *   - NoOrphanAircraft: No aircraft without a controller
+ *   - BoundedPendingTime: No handoff remains pending beyond timeout + retries
  *
  * Liveness Properties:
  *   - HandoffCompletion: Every initiated handoff eventually completes or is rejected
+ *   - PendingEventuallyResolves: Pending handoffs eventually complete, timeout, or cancel
  *
  * Deadlock Freedom:
  *   - NoDeadlock: The system can always make progress
@@ -21,10 +23,12 @@
 EXTENDS Integers, FiniteSets, Sequences, TLC
 
 CONSTANTS
-    Aircraft,       \* Set of aircraft callsigns
-    Positions,      \* Set of controller positions (e.g., "LC1", "APP", "DEP")
-    MaxTime,        \* Maximum simulation time for bounded model checking
-    NULL            \* Sentinel value for "no handoff in progress"
+    Aircraft,         \* Set of aircraft callsigns
+    Positions,        \* Set of controller positions (e.g., "LC1", "APP", "DEP")
+    MaxTime,          \* Maximum simulation time for bounded model checking
+    NULL,             \* Sentinel value for "no handoff in progress"
+    HANDOFF_TIMEOUT,  \* Time units before a pending handoff times out
+    MAX_RETRIES       \* Maximum number of retry attempts before cancellation
 
 VARIABLES
     ownership,      \* ownership[a] = position that controls aircraft a
@@ -38,16 +42,19 @@ VARIABLES
  ***************************************************************************)
 
 \* Handoff states (COMPLETE is implicit - handoff is cleared when complete)
-HandoffStates == {"INITIATED", "ACCEPTED", "FREQ_ISSUED", "REJECTED"}
+\* Added CANCELLED state for handoffs that exceed max retries
+HandoffStates == {"INITIATED", "ACCEPTED", "FREQ_ISSUED", "REJECTED", "CANCELLED"}
 
-\* A handoff record
+\* A handoff record - now includes retry_count for timeout handling
 HandoffRecord == [
     from: Positions,
     to: Positions,
     state: HandoffStates,
     initiated_at: 0..MaxTime,
     accepted_at: (0..MaxTime) \cup {-1},
-    completed_at: (0..MaxTime) \cup {-1}
+    completed_at: (0..MaxTime) \cup {-1},
+    retry_count: 0..MAX_RETRIES,
+    last_attempt_at: 0..MaxTime    \* Time of last initiation/retry attempt
 ]
 
 \* NULL is now defined as a CONSTANT - configure in TLC as model value
@@ -64,6 +71,30 @@ TypeOK ==
     /\ time \in Nat
     /\ time <= MaxTime
     /\ pending \subseteq Aircraft
+
+(***************************************************************************
+ * Helper Operators
+ ***************************************************************************)
+
+\* Check if a handoff has timed out (time since last attempt exceeds timeout)
+IsTimedOut(a) ==
+    /\ handoffs[a] /= NULL
+    /\ handoffs[a].state = "INITIATED"
+    /\ time - handoffs[a].last_attempt_at >= HANDOFF_TIMEOUT
+
+\* Check if a handoff can be retried (hasn't exceeded max retries)
+CanRetry(a) ==
+    /\ handoffs[a] /= NULL
+    /\ handoffs[a].retry_count < MAX_RETRIES
+
+\* Check if a handoff has exhausted all retries
+RetriesExhausted(a) ==
+    /\ handoffs[a] /= NULL
+    /\ handoffs[a].retry_count >= MAX_RETRIES
+
+\* Calculate the maximum time a handoff can remain pending
+\* (initial attempt + all retries, each with timeout period)
+MaxPendingTime == (MAX_RETRIES + 1) * HANDOFF_TIMEOUT
 
 (***************************************************************************
  * Initial State
@@ -100,7 +131,9 @@ InitiateHandoff(a, p, q) ==
             state |-> "INITIATED",
             initiated_at |-> time,
             accepted_at |-> -1,
-            completed_at |-> -1
+            completed_at |-> -1,
+            retry_count |-> 0,
+            last_attempt_at |-> time
        ]]
     /\ pending' = pending \cup {a}
     /\ UNCHANGED <<ownership, radarIdent, time>>
@@ -155,6 +188,45 @@ ClearRejectedHandoff(a) ==
     /\ pending' = pending \ {a}
     /\ UNCHANGED <<ownership, radarIdent, time>>
 
+\* Clear a cancelled handoff (return to normal state)
+ClearCancelledHandoff(a) ==
+    /\ handoffs[a] /= NULL
+    /\ handoffs[a].state = "CANCELLED"
+    /\ handoffs' = [handoffs EXCEPT ![a] = NULL]
+    /\ pending' = pending \ {a}
+    /\ UNCHANGED <<ownership, radarIdent, time>>
+
+(***************************************************************************
+ * Timeout Handling Actions
+ ***************************************************************************)
+
+\* Retry a timed-out handoff (if retries remaining)
+\* This resets the handoff to INITIATED state with incremented retry count
+RetryHandoff(a) ==
+    /\ IsTimedOut(a)
+    /\ CanRetry(a)
+    /\ handoffs' = [handoffs EXCEPT ![a] = [
+            @ EXCEPT !.state = "INITIATED",
+                     !.retry_count = @ + 1,
+                     !.last_attempt_at = time
+       ]]
+    /\ UNCHANGED <<ownership, radarIdent, pending, time>>
+
+\* Cancel a handoff after max retries exhausted
+\* Aircraft remains with original controller
+CancelHandoff(a) ==
+    /\ IsTimedOut(a)
+    /\ RetriesExhausted(a)
+    /\ handoffs' = [handoffs EXCEPT ![a] = [
+            @ EXCEPT !.state = "CANCELLED"
+       ]]
+    /\ UNCHANGED <<ownership, radarIdent, pending, time>>
+
+\* Combined timeout action: either retry or cancel based on retry count
+TimeoutHandoff(a) ==
+    \/ RetryHandoff(a)
+    \/ CancelHandoff(a)
+
 \* Time advances
 Tick ==
     /\ time < MaxTime
@@ -180,6 +252,10 @@ Next ==
         RejectHandoff(a, q, "workload")
     \/ \E a \in Aircraft:
         ClearRejectedHandoff(a)
+    \/ \E a \in Aircraft:
+        ClearCancelledHandoff(a)
+    \/ \E a \in Aircraft:
+        TimeoutHandoff(a)
     \/ Tick
 
 vars == <<ownership, handoffs, radarIdent, time, pending>>
@@ -220,28 +296,58 @@ RadarIdentRequired ==
     \A a \in Aircraft:
         handoffs[a] /= NULL => handoffs[a].to \in radarIdent[a]
 
+\* NEW: Bounded pending time - handoffs cannot exceed maximum pending duration
+\* A handoff that has been pending longer than (MAX_RETRIES + 1) * HANDOFF_TIMEOUT
+\* must have either completed, been rejected, or been cancelled
+BoundedPendingTime ==
+    \A a \in Aircraft:
+        (handoffs[a] /= NULL /\ handoffs[a].state = "INITIATED")
+            => (time - handoffs[a].initiated_at <= MaxPendingTime)
+
+\* NEW: Retry count is always within bounds
+RetryCountBounded ==
+    \A a \in Aircraft:
+        handoffs[a] /= NULL => handoffs[a].retry_count <= MAX_RETRIES
+
 \* Combined safety invariant
 Safety ==
     /\ UniqueOwnership
     /\ NoOrphanAircraft
     /\ ResponsibilityDuringHandoff
     /\ RadarIdentRequired
+    /\ BoundedPendingTime
+    /\ RetryCountBounded
 
 (***************************************************************************
  * Liveness Properties
  ***************************************************************************)
 
-\* Every initiated handoff eventually completes or is rejected
+\* Every initiated handoff eventually completes or is rejected or is cancelled
 \* (Requires fairness assumptions)
 HandoffEventuallyCompletes ==
     \A a \in Aircraft:
         (handoffs[a] /= NULL /\ handoffs[a].state = "INITIATED")
-            ~> (handoffs[a] = NULL \/ handoffs[a].state = "REJECTED")
+            ~> (handoffs[a] = NULL \/ handoffs[a].state \in {"REJECTED", "CANCELLED"})
 
 \* No handoff stays pending forever
 NoPermanentPending ==
     \A a \in Aircraft:
         a \in pending ~> a \notin pending
+
+\* NEW: Pending handoffs eventually resolve (complete, timeout with cancel, or reject)
+\* This is the key liveness property for timeout handling
+PendingEventuallyResolves ==
+    \A a \in Aircraft:
+        (handoffs[a] /= NULL /\ handoffs[a].state = "INITIATED")
+            ~> (handoffs[a] = NULL
+                \/ handoffs[a].state = "REJECTED"
+                \/ handoffs[a].state = "CANCELLED"
+                \/ handoffs[a].state = "ACCEPTED")
+
+\* NEW: A timed-out handoff is eventually handled (retried or cancelled)
+TimeoutEventuallyHandled ==
+    \A a \in Aircraft:
+        IsTimedOut(a) ~> (~IsTimedOut(a) \/ handoffs[a].state = "CANCELLED")
 
 (***************************************************************************
  * Deadlock Freedom
@@ -263,6 +369,10 @@ NoDeadlock ==
         ENABLED RejectHandoff(a, q, "workload")
     \/ \E a \in Aircraft:
         ENABLED ClearRejectedHandoff(a)
+    \/ \E a \in Aircraft:
+        ENABLED ClearCancelledHandoff(a)
+    \/ \E a \in Aircraft:
+        ENABLED TimeoutHandoff(a)
     \/ ENABLED Tick
 
 (***************************************************************************
@@ -270,6 +380,7 @@ NoDeadlock ==
  ***************************************************************************)
 
 \* Weak fairness: If an action is continuously enabled, it eventually happens
+\* Added fairness for timeout handling actions
 Fairness ==
     /\ WF_vars(Next)
     /\ \A a \in Aircraft, q \in Positions:
@@ -280,6 +391,11 @@ Fairness ==
         WF_vars(CompleteHandoff(a, q))
     /\ \A a \in Aircraft:
         WF_vars(ClearRejectedHandoff(a))
+    /\ \A a \in Aircraft:
+        WF_vars(ClearCancelledHandoff(a))
+    /\ \A a \in Aircraft:
+        WF_vars(TimeoutHandoff(a))
+    /\ WF_vars(Tick)  \* Time must eventually advance
 
 LiveSpec == Spec /\ Fairness
 
@@ -291,14 +407,28 @@ LiveSpec == Spec /\ Fairness
  *    CONSTANTS
  *      Aircraft = {a1, a2}
  *      Positions = {Tower, Approach, Center}
- *      MaxTime = 10
+ *      MaxTime = 20
  *      NULL = NULL (model value)
+ *      HANDOFF_TIMEOUT = 3
+ *      MAX_RETRIES = 2
  *
  *    SPECIFICATION Spec
  *    INVARIANTS TypeOK Safety CanOnlyHandoffOwned
  *    PROPERTIES HandoffEventuallyCompletes NoPermanentPending
+ *               PendingEventuallyResolves TimeoutEventuallyHandled
  *
  * 2. Run TLC model checker
+ *
+ * Suggested constant values for tractable model checking:
+ *   - Aircraft: 1-2 aircraft (state space grows rapidly)
+ *   - Positions: 2-3 positions
+ *   - MaxTime: 15-25 (enough for timeouts and retries)
+ *   - HANDOFF_TIMEOUT: 2-3 (small for faster exploration)
+ *   - MAX_RETRIES: 1-2 (limits retry state explosion)
+ *
+ * State space considerations:
+ *   - Each retry adds states proportional to timeout period
+ *   - Total states ~ O(|Aircraft| * |Positions|^2 * MaxTime * MAX_RETRIES)
  ***************************************************************************)
 
 =============================================================================

@@ -15,6 +15,7 @@ from uuid import uuid4
 
 if TYPE_CHECKING:
     from atcsim.entities.aircraft import Aircraft, Position3D
+    from atcsim.atc.geometric_cd import ConflictResult
 
 
 class AlertType(Enum):
@@ -130,6 +131,13 @@ class SafetyAlert:
     # Tracking
     alert_count: int = 1  # Number of times alert triggered
     is_recurring: bool = False
+
+    # Geometric Conflict Detection data (optional - populated when geometric CD available)
+    conflict_result: Optional["ConflictResult"] = None  # Full geometric analysis
+    cpa_time_sec: Optional[float] = None  # Time to closest point of approach
+    cpa_horizontal_nm: Optional[float] = None  # Horizontal miss distance at CPA
+    cpa_vertical_ft: Optional[float] = None  # Vertical miss distance at CPA
+    tau_ra_triggered: bool = False  # True if TCAS RA tau threshold exceeded
 
     @property
     def is_active(self) -> bool:

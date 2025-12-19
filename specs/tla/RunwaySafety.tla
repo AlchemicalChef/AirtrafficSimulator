@@ -203,7 +203,7 @@ IssueLandingClearance(ac, rwy) ==
 \* ATC issues runway crossing clearance
 IssueCrossingClearance(ac, rwy) ==
     /\ aircraftLocation[ac] = "TAXIWAY"
-    /\ CrossingSafe(ac, rwy) \/ TRUE  \* ATC responsibility to check
+    /\ CrossingSafe(ac, rwy)  \* Runway must be clear for crossing
     /\ crossingApproved' = [crossingApproved EXCEPT ![ac][rwy] = TRUE]
     /\ aircraftClearance' = [aircraftClearance EXCEPT ![ac] = @ \cup {"CROSS_RUNWAY"}]
     /\ UNCHANGED <<aircraftLocation, aircraftPhase, aircraftIntent,

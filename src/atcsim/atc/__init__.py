@@ -100,6 +100,15 @@ from atcsim.atc.tfm import (
     create_tfm_manager,
     calculate_edct,
 )
+from atcsim.atc.geometric_cd import (
+    GeometricConflictDetector,
+    ConflictState,
+    ConflictResult,
+    CPAResult,
+    TauResult,
+    EncounterGeometry,
+    compute_avoidance_vector,
+)
 
 __all__ = [
     # ATIS
@@ -191,4 +200,12 @@ __all__ = [
     "MITRestriction",
     "create_tfm_manager",
     "calculate_edct",
+    # Geometric Conflict Detection
+    "GeometricConflictDetector",
+    "ConflictState",
+    "ConflictResult",
+    "CPAResult",
+    "TauResult",
+    "EncounterGeometry",
+    "compute_avoidance_vector",
 ]

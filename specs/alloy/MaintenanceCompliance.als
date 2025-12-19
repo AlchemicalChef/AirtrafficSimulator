@@ -26,6 +26,13 @@ sig TailNumber {}
 
 sig AircraftType {}
 
+-- Identifier types (Alloy doesn't have built-in String)
+sig ItemNumber {}       -- MEL item numbers
+sig ADNumber {}         -- Airworthiness directive numbers
+sig FacilityId {}       -- MRO facility identifiers
+sig Location {}         -- Location identifiers
+sig WorkPackageId {}    -- Work package identifiers
+
 /* =========================================================================
  * AIRCRAFT
  * ========================================================================= */
@@ -85,7 +92,7 @@ abstract sig MELCategory {}
 one sig CatA, CatB, CatC, CatD extends MELCategory {}
 
 sig MELItem {
-    itemNumber: one String,
+    itemNumber: one ItemNumber,
     ataChapter: one Int,
     category: one MELCategory,
     aircraft: one Aircraft,
@@ -110,7 +117,7 @@ abstract sig ADPriority {}
 one sig Routine, Priority, Emergency extends ADPriority {}
 
 sig AirworthinessDirective {
-    adNumber: one String,
+    adNumber: one ADNumber,
     applicableTypes: set AircraftType,
     priority: one ADPriority,
     requiresGrounding: one Bool,
@@ -129,14 +136,14 @@ sig ADComplianceRecord {
  * ========================================================================= */
 
 sig MROFacility {
-    facilityId: one String,
-    location: one String,
+    facilityId: one FacilityId,
+    location: one Location,
     hangarCapacity: one Int,
     currentAircraft: set Aircraft -> Time
 }
 
 sig WorkPackage {
-    wpId: one String,
+    wpId: one WorkPackageId,
     aircraft: one Aircraft,
     facility: one MROFacility,
     checkType: one CheckType,

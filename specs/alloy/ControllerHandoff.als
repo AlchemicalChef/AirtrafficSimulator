@@ -20,11 +20,11 @@
  *   - Invalid facility transitions
  */
 
-module atcsim/handoff
+module ControllerHandoff
 
-// =============================================================================
-// Basic Signatures
-// =============================================================================
+-- =============================================================================
+-- Basic Signatures
+-- =============================================================================
 
 /**
  * Aircraft callsign - identifies a single aircraft
@@ -52,9 +52,9 @@ sig TransponderCode {}
 abstract sig FlightRules {}
 one sig IFR, VFR, SVFR extends FlightRules {}
 
-// =============================================================================
-// Controller Position Hierarchy
-// =============================================================================
+-- =============================================================================
+-- Controller Position Hierarchy
+-- =============================================================================
 
 /**
  * Facility type - Tower, TRACON, Center
@@ -105,9 +105,9 @@ sig Sector {
 
 sig SectorId {}
 
-// =============================================================================
-// Handoff Structure
-// =============================================================================
+-- =============================================================================
+-- Handoff Structure
+-- =============================================================================
 
 /**
  * Handoff state enumeration
@@ -124,14 +124,14 @@ sig Handoff {
     fromPosition: one ControllerPosition,
     toPosition: one ControllerPosition,
     state: one HandoffState,
-    altitude: lone Int  // Altitude at time of handoff
+    altitude: lone Int  -- Altitude at time of handoff
 }
 
 sig HandoffId {}
 
-// =============================================================================
-// Facts - Structural Constraints
-// =============================================================================
+-- =============================================================================
+-- Facts - Structural Constraints
+-- =============================================================================
 
 /**
  * Position belongs to exactly one facility
@@ -151,9 +151,9 @@ fact ValidSectorAltitudes {
  * Adjacency is symmetric
  */
 fact AdjacencySymmetric {
-    // Facility adjacency
+    -- Facility adjacency
     all f1, f2: Facility | f2 in f1.adjacentFacilities implies f1 in f2.adjacentFacilities
-    // Position adjacency
+    -- Position adjacency
     all p1, p2: ControllerPosition | p2 in p1.adjacentPositions implies p1 in p2.adjacentPositions
 }
 
@@ -212,9 +212,9 @@ fact PendingHandoffOriginalTracks {
         h.aircraft in h.fromPosition.trackedAircraft
 }
 
-// =============================================================================
-// Assertions - Properties to Verify
-// =============================================================================
+-- =============================================================================
+-- Assertions - Properties to Verify
+-- =============================================================================
 
 /**
  * ASSERTION 1: Each aircraft has at most one controlling position
@@ -230,13 +230,13 @@ assert UniqueOwnership {
  */
 assert ValidHandoffPairs {
     all h: Handoff | {
-        // Same facility
+        -- Same facility
         h.fromPosition.facility = h.toPosition.facility
         or
-        // Adjacent facilities
+        -- Adjacent facilities
         h.toPosition.facility in h.fromPosition.facility.adjacentFacilities
         or
-        // Adjacent positions (even if different facilities)
+        -- Adjacent positions (even if different facilities)
         h.toPosition in h.fromPosition.adjacentPositions
     }
 }
@@ -270,9 +270,9 @@ assert IFRAircraftAlwaysTracked {
  */
 assert CompletedHandoffValid {
     all h: Handoff | h.state = Completed implies {
-        // Aircraft is now tracked by destination
+        -- Aircraft is now tracked by destination
         h.aircraft in h.toPosition.trackedAircraft
-        // Not tracked by source
+        -- Not tracked by source
         h.aircraft not in h.fromPosition.trackedAircraft
     }
 }
@@ -286,19 +286,19 @@ assert ValidFacilityTransition {
     all h: Handoff | h.state != Rejected and h.state != Cancelled implies {
         let from = h.fromPosition.facility.facilityType,
             to = h.toPosition.facility.facilityType | {
-            // Same type allowed
+            -- Same type allowed
             from = to
             or
-            // Tower to TRACON (departure)
+            -- Tower to TRACON (departure)
             (from = Tower and to = TRACON)
             or
-            // TRACON to Center (departure climb)
+            -- TRACON to Center (departure climb)
             (from = TRACON and to = Center)
             or
-            // Center to TRACON (arrival descent)
+            -- Center to TRACON (arrival descent)
             (from = Center and to = TRACON)
             or
-            // TRACON to Tower (arrival)
+            -- TRACON to Tower (arrival)
             (from = TRACON and to = Tower)
         }
     }
@@ -312,11 +312,11 @@ assert NoOrphanTracking {
         implies some Facility
 }
 
-// =============================================================================
-// Check Commands
-// =============================================================================
+-- =============================================================================
+-- Check Commands
+-- =============================================================================
 
-// Run checks with increasing scope to find counterexamples
+-- Run checks with increasing scope to find counterexamples
 check UniqueOwnership for 5
 check ValidHandoffPairs for 5
 check NoSelfHandoffAssertion for 5
@@ -325,9 +325,9 @@ check IFRAircraftAlwaysTracked for 5
 check CompletedHandoffValid for 5
 check ValidFacilityTransition for 5
 
-// =============================================================================
-// Run Commands - Generate Example Instances
-// =============================================================================
+-- =============================================================================
+-- Run Commands - Generate Example Instances
+-- =============================================================================
 
 /**
  * Generate a simple handoff scenario
@@ -389,9 +389,9 @@ run AdjacentFacilities {
     }
 } for 5
 
-// =============================================================================
-// Predicates for Analysis
-// =============================================================================
+-- =============================================================================
+-- Predicates for Analysis
+-- =============================================================================
 
 /**
  * Check if a handoff sequence is valid
@@ -406,7 +406,7 @@ pred validHandoffSequence[h1, h2: Handoff] {
  * Check if position can accept handoff (has capacity)
  */
 pred canAcceptHandoff[p: ControllerPosition, a: Aircraft] {
-    #p.trackedAircraft < 15  // Typical controller capacity
+    #p.trackedAircraft < 15  -- Typical controller capacity
     a not in p.trackedAircraft
 }
 
@@ -418,6 +418,6 @@ pred inSectorBounds[a: Aircraft, s: Sector] {
     a.altitude <= s.altitudeCeiling
 }
 
-// =============================================================================
-// End of Module
-// =============================================================================
+-- =============================================================================
+-- End of Module
+-- =============================================================================

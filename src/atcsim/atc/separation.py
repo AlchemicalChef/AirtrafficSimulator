@@ -3,6 +3,9 @@ Aircraft separation rules based on FAA Order 7110.65.
 
 Implements radar and non-radar separation standards for terminal
 and enroute operations.
+
+Enhanced with geometric conflict detection (CPA, tau) for
+accurate time-to-conflict prediction.
 """
 
 from __future__ import annotations
@@ -11,9 +14,27 @@ import logging
 import math
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 
 from atcsim.entities.aircraft import Aircraft, Position3D, FlightPhase, AircraftCategory
+from atcsim.utils.geometry import velocity_to_cartesian_kts
+from atcsim.atc.constants import (
+    TERMINAL_LATERAL_NM,
+    ENROUTE_LATERAL_NM,
+    TERMINAL_RADIUS_NM,
+    RVSM_FLOOR_FT,
+    RVSM_CEILING_FT,
+    STANDARD_VERTICAL_FT,
+    PREDICTION_HORIZON_SEC,
+    PREDICTION_STEP_SEC,
+    CONFLICT_ALERT_TIME_SEC,
+    CONFLICT_WARNING_SEC,
+    CONFLICT_CAUTION_SEC,
+    CONFLICT_ADVISORY_SEC,
+)
+
+if TYPE_CHECKING:
+    from atcsim.atc.geometric_cd import GeometricConflictDetector, ConflictResult, CPAResult
 
 
 logger = logging.getLogger(__name__)
@@ -344,20 +365,16 @@ class SeparationManager:
     Calculates required separation based on aircraft characteristics,
     position, and phase of flight. Detects conflicts and predicts
     future loss of separation.
+
+    Uses geometric conflict detection (analytical CPA, tau) for
+    accurate time-to-conflict prediction when enabled.
     """
-
-    # Prediction parameters
-    PREDICTION_HORIZON_SEC = 300  # 5 minute lookahead
-    PREDICTION_STEP_SEC = 10  # 10 second steps
-    CONFLICT_ALERT_TIME_SEC = 120  # Alert 2 minutes before conflict
-
-    # Terminal area radius
-    TERMINAL_RADIUS_NM = 40.0
 
     def __init__(
         self,
         is_terminal: bool = True,
         antenna_position: Optional[Position3D] = None,
+        use_geometric_cd: bool = True,
     ):
         """
         Initialize separation manager.
@@ -365,9 +382,11 @@ class SeparationManager:
         Args:
             is_terminal: Whether this is terminal (TRACON) or enroute (Center)
             antenna_position: Radar antenna position for distance calculations
+            use_geometric_cd: Whether to use geometric conflict detection (CPA, tau)
         """
         self.is_terminal = is_terminal
         self.antenna_position = antenna_position
+        self.use_geometric_cd = use_geometric_cd
 
         # Track active aircraft
         self._aircraft: dict[str, Aircraft] = {}
@@ -377,6 +396,24 @@ class SeparationManager:
 
         # Active conflicts
         self._conflicts: list[ConflictPrediction] = []
+
+        # Geometric conflict detector (lazy initialized)
+        self._geometric_cd: Optional[GeometricConflictDetector] = None
+        if use_geometric_cd:
+            self._init_geometric_cd()
+
+    def _init_geometric_cd(self) -> None:
+        """Initialize geometric conflict detector."""
+        from atcsim.atc.geometric_cd import GeometricConflictDetector
+        self._geometric_cd = GeometricConflictDetector(
+            is_terminal=self.is_terminal,
+            position_uncertainty_nm=0.1 if self.is_terminal else 0.2,
+        )
+
+    @property
+    def geometric_cd(self) -> Optional[GeometricConflictDetector]:
+        """Get the geometric conflict detector if enabled."""
+        return self._geometric_cd
 
     def add_aircraft(self, aircraft: Aircraft) -> None:
         """Add an aircraft to track."""
@@ -410,8 +447,8 @@ class SeparationManager:
         Considers wake turbulence, radar coverage, and flight phase.
         """
         # Determine applicable standard
-        lateral_nm = 3.0 if self.is_terminal else 5.0  # Base radar separation
-        vertical_ft = 1000.0
+        lateral_nm = TERMINAL_LATERAL_NM if self.is_terminal else ENROUTE_LATERAL_NM
+        vertical_ft = float(STANDARD_VERTICAL_FT)
         sep_type = SeparationType.RADAR_LATERAL
         standard = SeparationStandards.TERMINAL_RADAR if self.is_terminal else SeparationStandards.ENROUTE_RADAR
         notes = []
@@ -420,10 +457,10 @@ class SeparationManager:
         alt1 = aircraft1.state.position.altitude_msl
         alt2 = aircraft2.state.position.altitude_msl
 
-        if alt1 >= 29000 and alt2 >= 29000:
-            if alt1 <= 41000 and alt2 <= 41000:
+        if alt1 >= RVSM_FLOOR_FT and alt2 >= RVSM_FLOOR_FT:
+            if alt1 <= RVSM_CEILING_FT and alt2 <= RVSM_CEILING_FT:
                 # RVSM airspace
-                vertical_ft = 1000.0
+                vertical_ft = float(STANDARD_VERTICAL_FT)
                 standard = SeparationStandards.RVSM_VERTICAL
                 notes.append("RVSM airspace")
 
@@ -547,18 +584,8 @@ class SeparationManager:
         pos2 = aircraft2.state.position
 
         # Get velocities and convert from ground_speed/track to components
-        v1 = aircraft1.state.velocity
-        v2 = aircraft2.state.velocity
-
-        # Convert polar (speed, track) to cartesian (vx, vy)
-        # vx = east component, vy = north component
-        v1_track_rad = math.radians(v1.track)
-        v1_vx = v1.ground_speed * math.sin(v1_track_rad)
-        v1_vy = v1.ground_speed * math.cos(v1_track_rad)
-
-        v2_track_rad = math.radians(v2.track)
-        v2_vx = v2.ground_speed * math.sin(v2_track_rad)
-        v2_vy = v2.ground_speed * math.cos(v2_track_rad)
+        v1_vx, v1_vy, _ = velocity_to_cartesian_kts(aircraft1.state.velocity)
+        v2_vx, v2_vy, _ = velocity_to_cartesian_kts(aircraft2.state.velocity)
 
         # Calculate relative velocity
         rel_vx = v1_vx - v2_vx
@@ -610,11 +637,11 @@ class SeparationManager:
         if time_to_conflict is not None:
             if time_to_conflict <= 0:
                 return ConflictSeverity.VIOLATION
-            elif time_to_conflict < 60:
+            elif time_to_conflict < CONFLICT_WARNING_SEC:
                 return ConflictSeverity.WARNING
-            elif time_to_conflict < 120:
+            elif time_to_conflict < CONFLICT_CAUTION_SEC:
                 return ConflictSeverity.CAUTION
-            elif time_to_conflict < 300:
+            elif time_to_conflict < CONFLICT_ADVISORY_SEC:
                 return ConflictSeverity.ADVISORY
 
         # Check separation margins
@@ -641,15 +668,105 @@ class SeparationManager:
         """
         Predict if a conflict will occur between two aircraft.
 
-        Uses linear extrapolation of current trajectories.
+        When geometric CD is enabled, uses analytical CPA calculation.
+        Falls back to linear extrapolation otherwise.
         """
         if horizon_sec is None:
-            horizon_sec = self.PREDICTION_HORIZON_SEC
+            horizon_sec = PREDICTION_HORIZON_SEC
 
         # Get required separation
         req = self.get_required_separation(aircraft1, aircraft2)
 
         # Get current states
+        pos1 = aircraft1.state.position
+        pos2 = aircraft2.state.position
+        vel1 = aircraft1.state.velocity
+        vel2 = aircraft2.state.velocity
+
+        # Use geometric CD if available (analytical CPA)
+        if self._geometric_cd is not None:
+            return self._predict_conflict_geometric(
+                aircraft1, aircraft2, req, horizon_sec
+            )
+
+        # Fallback: discrete time-stepping prediction
+        return self._predict_conflict_discrete(
+            aircraft1, aircraft2, req, horizon_sec
+        )
+
+    def _predict_conflict_geometric(
+        self,
+        aircraft1: Aircraft,
+        aircraft2: Aircraft,
+        req: SeparationRequirement,
+        horizon_sec: float,
+    ) -> Optional[ConflictPrediction]:
+        """Predict conflict using geometric CPA (analytical solution)."""
+        from atcsim.atc.geometric_cd import ConflictState
+
+        result = self._geometric_cd.detect_conflict(
+            aircraft1, aircraft2,
+            required_lateral_nm=req.lateral_nm,
+            required_vertical_ft=req.vertical_ft,
+        )
+
+        # Filter by horizon
+        if result.cpa.time_to_cpa_sec > horizon_sec:
+            # CPA beyond horizon - check if we'll enter conflict before horizon
+            if result.time_to_loss_sec is None or result.time_to_loss_sec > horizon_sec:
+                return None
+
+        # Map geometric state to severity
+        state_to_severity = {
+            ConflictState.CLEAR: ConflictSeverity.NONE,
+            ConflictState.MONITORING: ConflictSeverity.ADVISORY,
+            ConflictState.PREDICTED: ConflictSeverity.ADVISORY,
+            ConflictState.IMMINENT: ConflictSeverity.CAUTION,
+            ConflictState.ACTIVE: ConflictSeverity.VIOLATION,
+            ConflictState.CRITICAL: ConflictSeverity.VIOLATION,
+        }
+        severity = state_to_severity.get(result.state, ConflictSeverity.NONE)
+
+        # Upgrade based on time to loss
+        if result.time_to_loss_sec is not None:
+            if result.time_to_loss_sec <= 0:
+                severity = ConflictSeverity.VIOLATION
+            elif result.time_to_loss_sec < 60:
+                severity = max(severity, ConflictSeverity.WARNING)
+            elif result.time_to_loss_sec < 120:
+                severity = max(severity, ConflictSeverity.CAUTION)
+
+        if severity == ConflictSeverity.NONE:
+            return None
+
+        # Build velocity tuples
+        v1_vx, v1_vy, v1_vz = velocity_to_cartesian_kts(aircraft1.state.velocity)
+        v2_vx, v2_vy, v2_vz = velocity_to_cartesian_kts(aircraft2.state.velocity)
+
+        return ConflictPrediction(
+            aircraft1=aircraft1.callsign,
+            aircraft2=aircraft2.callsign,
+            min_lateral_nm=result.cpa.horizontal_miss_nm,
+            min_vertical_ft=result.cpa.vertical_miss_ft,
+            time_to_cpa_sec=result.cpa.time_to_cpa_sec,
+            aircraft1_position=aircraft1.state.position,
+            aircraft2_position=aircraft2.state.position,
+            aircraft1_velocity=(v1_vx, v1_vy, v1_vz),
+            aircraft2_velocity=(v2_vx, v2_vy, v2_vz),
+            severity=severity,
+            required_lateral_nm=req.lateral_nm,
+            required_vertical_ft=req.vertical_ft,
+            separation_lost_in_sec=result.time_to_loss_sec,
+        )
+
+    def _predict_conflict_discrete(
+        self,
+        aircraft1: Aircraft,
+        aircraft2: Aircraft,
+        req: SeparationRequirement,
+        horizon_sec: float,
+    ) -> Optional[ConflictPrediction]:
+        """Predict conflict using discrete time-stepping (fallback method)."""
         pos1 = aircraft1.state.position
         pos2 = aircraft2.state.position
         vel1 = aircraft1.state.velocity
@@ -662,19 +779,15 @@ class SeparationManager:
         time_to_loss = None
 
         # Convert velocities from ground_speed/track to vx/vy components
-        v1_track_rad = math.radians(vel1.track)
-        v1_vx = vel1.ground_speed * math.sin(v1_track_rad)  # East component
-        v1_vy = vel1.ground_speed * math.cos(v1_track_rad)  # North component
+        v1_vx, v1_vy, _ = velocity_to_cartesian_kts(vel1)
+        v2_vx, v2_vy, _ = velocity_to_cartesian_kts(vel2)
 
-        v2_track_rad = math.radians(vel2.track)
-        v2_vx = vel2.ground_speed * math.sin(v2_track_rad)
-        v2_vy = vel2.ground_speed * math.cos(v2_track_rad)
+        # Convert to nm/sec for projection
+        v1_nm_sec = (v1_vx / 3600, v1_vy / 3600, vel1.vertical_speed / 60)
+        v2_nm_sec = (v2_vx / 3600, v2_vy / 3600, vel2.vertical_speed / 60)
 
-        for t in range(0, int(horizon_sec), self.PREDICTION_STEP_SEC):
+        for t in range(0, int(horizon_sec), PREDICTION_STEP_SEC):
             # Project positions
-            # Convert velocities to nm/sec (ground_speed is in knots)
-            v1_nm_sec = (v1_vx / 3600, v1_vy / 3600, vel1.vertical_speed / 60)  # kts to nm/s, fpm to ft/s
-            v2_nm_sec = (v2_vx / 3600, v2_vy / 3600, vel2.vertical_speed / 60)
 
             # Simple linear extrapolation (ignores Earth curvature)
             lat1 = pos1.latitude + v1_nm_sec[1] * t / 60  # Rough lat conversion
@@ -704,9 +817,9 @@ class SeparationManager:
         # Assess severity
         severity = ConflictSeverity.NONE
         if min_lateral < req.lateral_nm and min_vertical < req.vertical_ft:
-            if time_to_loss is not None and time_to_loss < 60:
+            if time_to_loss is not None and time_to_loss < CONFLICT_WARNING_SEC:
                 severity = ConflictSeverity.WARNING
-            elif time_to_loss is not None and time_to_loss < 120:
+            elif time_to_loss is not None and time_to_loss < CONFLICT_CAUTION_SEC:
                 severity = ConflictSeverity.CAUTION
             else:
                 severity = ConflictSeverity.ADVISORY
@@ -729,6 +842,40 @@ class SeparationManager:
             required_vertical_ft=req.vertical_ft,
             separation_lost_in_sec=time_to_loss,
         )
+
+    def get_geometric_analysis(
+        self,
+        aircraft1: Aircraft,
+        aircraft2: Aircraft,
+    ) -> Optional[ConflictResult]:
+        """
+        Get detailed geometric conflict analysis for two aircraft.
+
+        Returns full geometric analysis including CPA, tau, and encounter geometry.
+        Returns None if geometric CD is not enabled.
+        """
+        if self._geometric_cd is None:
+            return None
+
+        req = self.get_required_separation(aircraft1, aircraft2)
+        return self._geometric_cd.detect_conflict(
+            aircraft1, aircraft2,
+            required_lateral_nm=req.lateral_nm,
+            required_vertical_ft=req.vertical_ft,
+        )
+
+    def get_all_geometric_conflicts(self) -> list[ConflictResult]:
+        """
+        Get geometric conflict analysis for all aircraft pairs.
+
+        Returns list of non-CLEAR conflict results, sorted by severity.
+        Returns empty list if geometric CD is not enabled.
+        """
+        if self._geometric_cd is None:
+            return []
+
+        aircraft_list = list(self._aircraft.values())
+        return self._geometric_cd.check_all_pairs(aircraft_list)
 
     def check_all_separations(self) -> list[SeparationState]:
         """Check separation between all tracked aircraft pairs."""

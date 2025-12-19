@@ -552,3 +552,40 @@ def get_adjusted_error_rate(
     adjusted *= wl_mod.error_rate_multiplier
 
     return max(0.0, min(1.0, adjusted))
+
+
+def sample_response_time(
+    base_time: float,
+    sampler: "ProbabilisticSampler",
+    experience: ExperienceLevel = ExperienceLevel.STANDARD,
+    fatigue: FatigueLevel = FatigueLevel.NORMAL,
+    workload: WorkloadState = WorkloadState.OPTIMAL,
+    std_ratio: float = 0.3,
+    min_time: float = 1.0,
+) -> float:
+    """
+    Sample a response time with human factors adjustment.
+
+    Applies human factors modifiers to the base time, then samples
+    from a Gaussian distribution.
+
+    Args:
+        base_time: Base response time in seconds
+        sampler: Probabilistic sampler for random sampling
+        experience: Agent experience level
+        fatigue: Current fatigue level
+        workload: Current workload state
+        std_ratio: Standard deviation as ratio of adjusted time (default 0.3)
+        min_time: Minimum returned time (default 1.0 second)
+
+    Returns:
+        Sampled response time (at least min_time)
+    """
+    from atcsim.core.probabilistic import ProbabilisticSampler
+
+    adjusted_base = get_adjusted_response_time(
+        base_time, experience, fatigue, workload
+    )
+    std = adjusted_base * std_ratio
+    time = sampler._rng.gauss(adjusted_base, std)
+    return max(min_time, time)

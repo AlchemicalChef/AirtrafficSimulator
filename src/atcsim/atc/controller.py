@@ -14,6 +14,15 @@ from typing import Optional, Callable
 from uuid import uuid4
 
 from atcsim.entities.aircraft import Aircraft, Position3D
+from atcsim.atc.constants import (
+    WORKLOAD_AIRCRAFT_WEIGHT,
+    WORKLOAD_CONFLICT_WEIGHT,
+    WORKLOAD_HANDOFF_WEIGHT,
+    WORKLOAD_COMM_WEIGHT,
+    WORKLOAD_LOW_THRESHOLD,
+    WORKLOAD_MODERATE_THRESHOLD,
+    WORKLOAD_HIGH_THRESHOLD,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -225,11 +234,11 @@ class ControllerPosition:
         # Simple workload model based on aircraft count
         count = self.aircraft_count
 
-        if count <= 5:
+        if count <= WORKLOAD_LOW_THRESHOLD:
             self.workload = WorkloadLevel.LOW
-        elif count <= 10:
+        elif count <= WORKLOAD_MODERATE_THRESHOLD:
             self.workload = WorkloadLevel.MODERATE
-        elif count <= 15:
+        elif count <= WORKLOAD_HIGH_THRESHOLD:
             self.workload = WorkloadLevel.HIGH
         else:
             self.workload = WorkloadLevel.CRITICAL
@@ -526,17 +535,11 @@ class WorkloadMetrics:
 
     def compute_score(self) -> float:
         """Compute overall workload score."""
-        # Weighted factors
-        aircraft_weight = 3.0
-        conflict_weight = 10.0
-        handoff_weight = 2.0
-        comm_weight = 5.0
-
         base = (
-            self.aircraft_tracked * aircraft_weight +
-            self.aircraft_in_conflict * conflict_weight +
-            self.aircraft_in_handoff * handoff_weight +
-            self.transmissions_per_minute * comm_weight
+            self.aircraft_tracked * WORKLOAD_AIRCRAFT_WEIGHT +
+            self.aircraft_in_conflict * WORKLOAD_CONFLICT_WEIGHT +
+            self.aircraft_in_handoff * WORKLOAD_HANDOFF_WEIGHT +
+            self.transmissions_per_minute * WORKLOAD_COMM_WEIGHT
         )
 
         # Apply complexity factors

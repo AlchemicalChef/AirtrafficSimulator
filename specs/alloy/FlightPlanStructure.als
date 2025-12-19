@@ -21,11 +21,14 @@ module FlightPlanStructure
 
 sig Airport {}
 
+-- Identifier type (Alloy doesn't have built-in String)
+sig Identifier {}
+
 abstract sig WaypointType {}
 one sig Airport_WPT, VOR, NDB, FIX, DME, RNAV, LATLON, RUNWAY extends WaypointType {}
 
 sig Waypoint {
-    identifier: one String,
+    identifier: one Identifier,
     waypointType: one WaypointType
 }
 

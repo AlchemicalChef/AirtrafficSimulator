@@ -200,7 +200,13 @@ NoDeadlock ==
     /\ \E a \in Agents : agentState[a] = "IDLE"
     \/ phase \in {"MESSAGE_ROUTING"}
 
+(***************************************************************************)
+(* Action Properties (State Transition Constraints)                        *)
+(***************************************************************************)
+
 \* Agents maintain valid state transitions
+\* NOTE: This is an ACTION property, not an invariant - it references primed state
+\* Verify with: [][ValidTransitions]_vars
 ValidTransitions ==
     \A a \in Agents :
         /\ agentState[a] = "PERCEIVING" => agentState'[a] \in {"PERCEIVING", "DELIBERATING", "IDLE"}
@@ -256,6 +262,7 @@ Spec == Init /\ [][Next]_vars /\ WF_vars(Next)
 (***************************************************************************)
 
 THEOREM Spec => []SafetyInvariant
+THEOREM Spec => [][ValidTransitions]_vars  \* Action property for state transitions
 THEOREM Spec => MessageDelivery
 
 =============================================================================

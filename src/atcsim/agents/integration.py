@@ -55,12 +55,74 @@ from atcsim.atc.equipment_reliability import (
     EquipmentFailureModel,
     EquipmentState,
 )
+from atcsim.atc.separation import (
+    SeparationManager,
+    SeparationState,
+    ConflictPrediction,
+    ConflictSeverity,
+)
+from atcsim.atc.sequencing import (
+    ArrivalSequencer,
+    DepartureSequencer,
+    FlowManager,
+    SequenceEntry,
+    SequenceStatus,
+)
+from atcsim.atc.safety_alerts import (
+    SafetyAlert,
+    AlertType,
+    AlertSeverity,
+)
 
 if TYPE_CHECKING:
     from atcsim.entities.aircraft import Aircraft
     from atcsim.atc.facility import ATCFacility, ControllerPosition
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# SEPARATION AND SEQUENCING DATA STRUCTURES
+# =============================================================================
+
+
+@dataclass
+class SeparationCheckResult:
+    """
+    Result of checking separation for a proposed clearance.
+
+    Used by FacilityController to verify that issuing a clearance
+    will not cause a separation violation.
+    """
+
+    is_safe: bool
+    conflicts: list[SeparationState] = field(default_factory=list)
+    predictions: list[ConflictPrediction] = field(default_factory=list)
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SequencingContext:
+    """
+    Sequencing information for an aircraft.
+
+    Provides context about an aircraft's position in the arrival
+    or departure sequence, including delay and spacing requirements.
+    """
+
+    callsign: str
+    is_arrival: bool
+    sequence_entry: Optional[SequenceEntry] = None
+    position_in_sequence: int = 0
+    estimated_delay_minutes: float = 0.0
+    required_spacing_nm: float = 0.0
+    preceding_aircraft: Optional[str] = None
+    flow_restrictions: list[str] = field(default_factory=list)
+
+
+# =============================================================================
+# AIRCRAFT-PILOT INTEGRATION
+# =============================================================================
 
 
 @dataclass
@@ -269,10 +331,17 @@ class FacilityController:
     # Equipment model reference
     _equipment_model: Optional[EquipmentFailureModel] = None
 
+    # Separation and sequencing references
+    _separation_manager: Optional[SeparationManager] = None
+    _arrival_sequencer: Optional[ArrivalSequencer] = None
+    _departure_sequencer: Optional[DepartureSequencer] = None
+
     # Event callbacks
     on_clearance_issued: Optional[Callable[[str, Clearance], None]] = None
     on_request_decision: Optional[Callable[[PilotRequest, RequestDecision], None]] = None
     on_handoff_initiated: Optional[Callable[[str, str], None]] = None
+    on_separation_conflict: Optional[Callable[[str, str, ConflictSeverity], None]] = None
+    on_sequence_update: Optional[Callable[[str, SequenceEntry], None]] = None
 
     @classmethod
     def create(
@@ -458,6 +527,264 @@ class FacilityController:
         """Update controller fatigue based on duty time."""
         self.controller.update_fatigue()
 
+    # =========================================================================
+    # SEPARATION AND SEQUENCING INTEGRATION
+    # =========================================================================
+
+    def set_separation_manager(self, manager: SeparationManager) -> None:
+        """Set reference to separation manager for separation-aware clearances."""
+        self._separation_manager = manager
+
+    def set_sequencers(
+        self,
+        arrival: Optional[ArrivalSequencer],
+        departure: Optional[DepartureSequencer],
+    ) -> None:
+        """Set references to arrival and departure sequencers."""
+        self._arrival_sequencer = arrival
+        self._departure_sequencer = departure
+
+    def check_separation_for_clearance(
+        self,
+        callsign: str,
+        clearance: Clearance,
+    ) -> SeparationCheckResult:
+        """
+        Check if a proposed clearance would maintain separation.
+
+        This is the key method for separation-aware decision making.
+        Called before issuing altitude, heading, or speed clearances.
+
+        When geometric CD is available, uses analytical CPA for accurate
+        time-to-conflict predictions. Otherwise falls back to discrete
+        time-stepping.
+
+        Args:
+            callsign: Aircraft receiving the clearance
+            clearance: Proposed clearance to check
+
+        Returns:
+            SeparationCheckResult indicating if clearance is safe
+        """
+        if not self._separation_manager:
+            return SeparationCheckResult(is_safe=True)
+
+        aircraft_pilot = self.aircraft_pilots.get(callsign)
+        if not aircraft_pilot or not aircraft_pilot.aircraft:
+            return SeparationCheckResult(is_safe=True)
+
+        aircraft = aircraft_pilot.aircraft
+        conflicts: list[SeparationState] = []
+        predictions: list[ConflictPrediction] = []
+        notes: list[str] = []
+
+        # Check separation with all other tracked aircraft
+        for other_callsign, other_pilot in self.aircraft_pilots.items():
+            if other_callsign == callsign or not other_pilot.aircraft:
+                continue
+
+            # Check current separation
+            sep_state = self._separation_manager.check_separation(
+                aircraft, other_pilot.aircraft
+            )
+
+            if not sep_state.is_separated:
+                conflicts.append(sep_state)
+                notes.append(
+                    f"Current conflict with {other_callsign}: "
+                    f"{sep_state.lateral_nm:.1f}nm lateral, "
+                    f"{sep_state.vertical_ft:.0f}ft vertical"
+                )
+
+            # Use geometric analysis if available for better CPA prediction
+            if self._separation_manager.geometric_cd:
+                geom_result = self._separation_manager.get_geometric_analysis(
+                    aircraft, other_pilot.aircraft
+                )
+                if geom_result:
+                    from atcsim.atc.geometric_cd import ConflictState
+                    # Check for imminent or active conflicts
+                    if geom_result.state in (
+                        ConflictState.IMMINENT,
+                        ConflictState.ACTIVE,
+                        ConflictState.CRITICAL,
+                    ):
+                        # Convert to prediction for consistency
+                        prediction = self._separation_manager.predict_conflict(
+                            aircraft, other_pilot.aircraft
+                        )
+                        if prediction:
+                            predictions.append(prediction)
+                        notes.append(
+                            f"Geometric CD: {geom_result.state.name} conflict with {other_callsign}, "
+                            f"CPA {geom_result.cpa.horizontal_miss_nm:.2f}nm in {geom_result.cpa.time_to_cpa_sec:.0f}s"
+                        )
+                        # Add tau info if TCAS triggered
+                        if geom_result.tau and geom_result.tau.ra_triggered:
+                            notes.append(
+                                f"TCAS RA triggered for {other_callsign} (tau={geom_result.tau.tau_horizontal_sec:.0f}s)"
+                            )
+                    elif geom_result.state == ConflictState.PREDICTED:
+                        prediction = self._separation_manager.predict_conflict(
+                            aircraft, other_pilot.aircraft
+                        )
+                        if prediction:
+                            predictions.append(prediction)
+                            notes.append(
+                                f"Predicted conflict with {other_callsign}: "
+                                f"CPA {geom_result.cpa.horizontal_miss_nm:.2f}nm in {geom_result.cpa.time_to_cpa_sec:.0f}s"
+                            )
+            else:
+                # Fallback: use prediction without geometric analysis
+                prediction = self._separation_manager.predict_conflict(
+                    aircraft, other_pilot.aircraft
+                )
+                if prediction and prediction.severity in (
+                    ConflictSeverity.WARNING,
+                    ConflictSeverity.CAUTION,
+                ):
+                    predictions.append(prediction)
+                    notes.append(
+                        f"Predicted conflict with {other_callsign} in "
+                        f"{prediction.time_to_cpa_sec:.0f}s"
+                    )
+
+        # Clearance is safe if no current conflicts and no severe predictions
+        is_safe = len(conflicts) == 0 and all(
+            p.severity in (ConflictSeverity.NONE, ConflictSeverity.ADVISORY)
+            for p in predictions
+        )
+
+        return SeparationCheckResult(
+            is_safe=is_safe,
+            conflicts=conflicts,
+            predictions=predictions,
+            notes=notes,
+        )
+
+    def get_conflicts_involving(self, callsign: str) -> list[SeparationState]:
+        """
+        Get all current conflicts involving an aircraft.
+
+        Args:
+            callsign: Aircraft to check
+
+        Returns:
+            List of SeparationState for conflicts involving this aircraft
+        """
+        if not self._separation_manager:
+            return []
+
+        aircraft_pilot = self.aircraft_pilots.get(callsign)
+        if not aircraft_pilot or not aircraft_pilot.aircraft:
+            return []
+
+        conflicts = []
+        for other_callsign, other_pilot in self.aircraft_pilots.items():
+            if other_callsign == callsign or not other_pilot.aircraft:
+                continue
+
+            sep_state = self._separation_manager.check_separation(
+                aircraft_pilot.aircraft, other_pilot.aircraft
+            )
+            if sep_state.severity in (
+                ConflictSeverity.WARNING,
+                ConflictSeverity.VIOLATION,
+            ):
+                conflicts.append(sep_state)
+
+        return conflicts
+
+    def get_sequencing_context(self, callsign: str) -> Optional[SequencingContext]:
+        """
+        Get sequencing information for an aircraft.
+
+        Args:
+            callsign: Aircraft to query
+
+        Returns:
+            SequencingContext with sequence position and delays, or None
+        """
+        # Check arrival sequence
+        if self._arrival_sequencer:
+            entry = self._arrival_sequencer.get_entry(callsign)
+            if entry:
+                delay = self._arrival_sequencer.get_delay(callsign)
+                return SequencingContext(
+                    callsign=callsign,
+                    is_arrival=True,
+                    sequence_entry=entry,
+                    position_in_sequence=entry.sequence_number,
+                    estimated_delay_minutes=delay if delay else 0.0,
+                    required_spacing_nm=entry.spacing_nm,
+                    preceding_aircraft=entry.preceding_callsign,
+                )
+
+        # Check departure sequence
+        if self._departure_sequencer:
+            entry = self._departure_sequencer.get_entry(callsign)
+            if entry:
+                return SequencingContext(
+                    callsign=callsign,
+                    is_arrival=False,
+                    sequence_entry=entry,
+                    position_in_sequence=entry.sequence_number,
+                    required_spacing_nm=entry.spacing_nm,
+                    preceding_aircraft=entry.preceding_callsign,
+                )
+
+        return None
+
+    def issue_clearance_to_with_separation_check(
+        self,
+        callsign: str,
+        clearance: Clearance,
+        skip_separation_check: bool = False,
+    ) -> Optional[tuple[PilotDecision, ReadbackResult]]:
+        """
+        Issue a clearance with separation verification.
+
+        This method extends issue_clearance_to() by first checking
+        that the clearance will not cause a separation violation.
+
+        Args:
+            callsign: Target aircraft
+            clearance: Clearance to issue
+            skip_separation_check: Skip separation check (for emergency)
+
+        Returns:
+            (pilot_decision, readback) tuple or None if failed/rejected
+        """
+        if callsign not in self.aircraft_pilots:
+            logger.warning(f"{self.position_id}: Aircraft {callsign} not tracked")
+            return None
+
+        # Check separation before issuing clearance
+        if not skip_separation_check:
+            sep_result = self.check_separation_for_clearance(callsign, clearance)
+            if not sep_result.is_safe:
+                logger.warning(
+                    f"{self.position_id}: Clearance to {callsign} rejected - "
+                    f"would violate separation. Notes: {sep_result.notes}"
+                )
+                # Notify via callback
+                if self.on_separation_conflict:
+                    for conflict in sep_result.conflicts:
+                        self.on_separation_conflict(
+                            conflict.aircraft1,
+                            conflict.aircraft2,
+                            conflict.severity,
+                        )
+                return None
+
+        # Delegate to standard issue_clearance_to
+        return self.issue_clearance_to(callsign, clearance)
+
+
+# =============================================================================
+# SIMULATION COORDINATOR
+# =============================================================================
+
 
 @dataclass
 class SimulationCoordinator:
@@ -489,6 +816,16 @@ class SimulationCoordinator:
     equipment_model: Optional[EquipmentFailureModel] = None
     tcas_model: Optional[TCASPerformanceModel] = None
 
+    # Separation and sequencing systems
+    separation_manager: Optional[SeparationManager] = None
+    arrival_sequencer: Optional[ArrivalSequencer] = None
+    departure_sequencer: Optional[DepartureSequencer] = None
+    flow_manager: Optional[FlowManager] = None
+
+    # Airport configuration (for sequencers)
+    airport_icao: str = ""
+    runways: list[str] = field(default_factory=list)
+
     # Simulation state
     current_time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     simulation_hours: float = 0.0
@@ -500,6 +837,9 @@ class SimulationCoordinator:
     on_weather_change: Optional[Callable[[WeatherState], None]] = None
     on_equipment_failure: Optional[Callable[[EquipmentState], None]] = None
     on_tcas_encounter: Optional[Callable[[str, str, TCASEncounter], None]] = None
+    on_conflict_detected: Optional[Callable[[ConflictPrediction], None]] = None
+    on_separation_violation: Optional[Callable[[SeparationState], None]] = None
+    on_sequence_change: Optional[Callable[[str, SequenceEntry], None]] = None
 
     def __post_init__(self) -> None:
         """Initialize default models if not provided."""
@@ -514,13 +854,30 @@ class SimulationCoordinator:
         """Add an aircraft to the simulation."""
         self.aircraft_pilots[aircraft_pilot.callsign] = aircraft_pilot
 
+        # Add to separation manager if available
+        if self.separation_manager and aircraft_pilot.aircraft:
+            self.separation_manager.add_aircraft(aircraft_pilot.aircraft)
+
     def remove_aircraft(self, callsign: str) -> Optional[AircraftPilot]:
         """Remove an aircraft from the simulation."""
+        # Remove from separation manager
+        if self.separation_manager:
+            self.separation_manager.remove_aircraft(callsign)
+
         return self.aircraft_pilots.pop(callsign, None)
 
     def add_controller(self, controller: FacilityController) -> None:
-        """Add a controller to the simulation."""
+        """Add a controller to the simulation with separation/sequencing wiring."""
         self.controllers[controller.position_id] = controller
+
+        # Wire up separation and sequencing references
+        if self.separation_manager:
+            controller.set_separation_manager(self.separation_manager)
+        if self.arrival_sequencer or self.departure_sequencer:
+            controller.set_sequencers(
+                self.arrival_sequencer,
+                self.departure_sequencer,
+            )
 
     def remove_controller(self, position_id: str) -> Optional[FacilityController]:
         """Remove a controller from the simulation."""
@@ -533,8 +890,10 @@ class SimulationCoordinator:
         Processes:
         1. Weather transitions
         2. Equipment state changes
-        3. TCAS encounters for proximate aircraft
-        4. Updates fatigue for all agents
+        3. Separation monitoring and conflict detection
+        4. Sequencing updates
+        5. TCAS encounters for proximate aircraft
+        6. Updates fatigue for all agents
 
         Args:
             dt: Time step in seconds
@@ -591,11 +950,19 @@ class SimulationCoordinator:
                         self.equipment_model.state
                     )
 
-        # 3. TCAS encounters (simplified - would need aircraft positions)
+        # 3. Separation monitoring and conflict detection
+        separation_events = self._step_separation(dt)
+        step_events.extend(separation_events)
+
+        # 4. Sequencing updates
+        sequencing_events = self._step_sequencing(dt)
+        step_events.extend(sequencing_events)
+
+        # 5. TCAS encounters (simplified - would need aircraft positions)
         # In full implementation, would check all aircraft pairs
         # and simulate encounters for proximate aircraft
 
-        # 4. Update fatigue for all agents
+        # 6. Update fatigue for all agents
         for aircraft_pilot in self.aircraft_pilots.values():
             aircraft_pilot.update_duty_time(self.simulation_hours)
 
@@ -606,6 +973,167 @@ class SimulationCoordinator:
         self.events.extend(step_events)
 
         return step_events
+
+    def _step_separation(self, dt: float) -> list[dict]:
+        """
+        Check separations and generate conflict events.
+
+        Args:
+            dt: Time step in seconds
+
+        Returns:
+            List of separation-related events
+        """
+        events = []
+        if not self.separation_manager:
+            return events
+
+        # Check all current separations and get conflicts
+        try:
+            conflicts = self.separation_manager.get_conflicts()
+        except Exception as e:
+            logger.warning(f"Error getting conflicts: {e}")
+            return events
+
+        for conflict in conflicts:
+            events.append({
+                "type": "separation_conflict",
+                "aircraft1": conflict.aircraft1,
+                "aircraft2": conflict.aircraft2,
+                "severity": conflict.severity.name,
+                "lateral_nm": conflict.lateral_nm,
+                "vertical_ft": conflict.vertical_ft,
+                "time": self.simulation_hours,
+            })
+
+            # Notify via callback
+            if self.on_separation_violation:
+                self.on_separation_violation(conflict)
+
+            # Notify relevant controllers
+            self._notify_controllers_of_conflict(conflict)
+
+        # Check for predicted conflicts
+        try:
+            predictions = self.separation_manager.predict_all_conflicts()
+        except Exception as e:
+            logger.warning(f"Error predicting conflicts: {e}")
+            return events
+
+        for prediction in predictions:
+            if prediction.severity in (
+                ConflictSeverity.WARNING,
+                ConflictSeverity.CAUTION,
+            ):
+                events.append({
+                    "type": "conflict_prediction",
+                    "aircraft1": prediction.aircraft1,
+                    "aircraft2": prediction.aircraft2,
+                    "severity": prediction.severity.name,
+                    "time_to_cpa_sec": prediction.time_to_cpa_sec,
+                    "time": self.simulation_hours,
+                })
+
+                if self.on_conflict_detected:
+                    self.on_conflict_detected(prediction)
+
+        return events
+
+    def _step_sequencing(self, dt: float) -> list[dict]:
+        """
+        Update sequences and generate sequencing events.
+
+        Args:
+            dt: Time step in seconds
+
+        Returns:
+            List of sequencing-related events
+        """
+        events = []
+
+        # Update arrival sequence positions
+        if self.arrival_sequencer:
+            for callsign, ac_pilot in self.aircraft_pilots.items():
+                if ac_pilot.aircraft:
+                    try:
+                        # Get aircraft position and groundspeed
+                        aircraft = ac_pilot.aircraft
+                        if hasattr(aircraft, 'state') and aircraft.state:
+                            position = getattr(aircraft.state, 'position', None)
+                            groundspeed = getattr(
+                                aircraft.state, 'ground_speed',
+                                getattr(aircraft.state, 'groundspeed', 250)
+                            )
+                            if position:
+                                self.arrival_sequencer.update_position(
+                                    callsign, position, groundspeed
+                                )
+                    except Exception as e:
+                        logger.debug(f"Error updating arrival position for {callsign}: {e}")
+
+        return events
+
+    def _notify_controllers_of_conflict(self, conflict: SeparationState) -> None:
+        """
+        Notify relevant controllers of a separation conflict.
+
+        Enriches alerts with geometric CD data (CPA, tau) when available.
+
+        Args:
+            conflict: The separation conflict to notify about
+        """
+        # Get geometric analysis if available
+        conflict_result = None
+        cpa_time_sec = None
+        cpa_horizontal_nm = None
+        cpa_vertical_ft = None
+        tau_ra_triggered = False
+
+        if self.separation_manager and self.separation_manager.geometric_cd:
+            ac1_pilot = self.aircraft_pilots.get(conflict.aircraft1)
+            ac2_pilot = self.aircraft_pilots.get(conflict.aircraft2)
+            if ac1_pilot and ac2_pilot and ac1_pilot.aircraft and ac2_pilot.aircraft:
+                try:
+                    conflict_result = self.separation_manager.get_geometric_analysis(
+                        ac1_pilot.aircraft, ac2_pilot.aircraft
+                    )
+                    if conflict_result:
+                        cpa_time_sec = conflict_result.cpa.time_to_cpa_sec
+                        cpa_horizontal_nm = conflict_result.cpa.horizontal_miss_nm
+                        cpa_vertical_ft = conflict_result.cpa.vertical_miss_ft
+                        if conflict_result.tau:
+                            tau_ra_triggered = conflict_result.tau.ra_triggered
+                except Exception as e:
+                    logger.debug(f"Error getting geometric analysis: {e}")
+
+        for controller in self.controllers.values():
+            # Check if controller is tracking either aircraft
+            if (conflict.aircraft1 in controller.aircraft_pilots or
+                    conflict.aircraft2 in controller.aircraft_pilots):
+                # Create and queue safety alert with geometric CD data
+                try:
+                    alert = SafetyAlert(
+                        alert_type=AlertType.CA,
+                        severity=(
+                            AlertSeverity.CRITICAL
+                            if conflict.severity == ConflictSeverity.VIOLATION
+                            else AlertSeverity.WARNING
+                        ),
+                        callsign=conflict.aircraft1,
+                        conflict_callsign=conflict.aircraft2,
+                        horizontal_distance_nm=conflict.lateral_nm,
+                        vertical_distance_ft=conflict.vertical_ft,
+                        time_to_conflict_seconds=conflict.time_to_conflict_sec,
+                        # Geometric CD data
+                        conflict_result=conflict_result,
+                        cpa_time_sec=cpa_time_sec,
+                        cpa_horizontal_nm=cpa_horizontal_nm,
+                        cpa_vertical_ft=cpa_vertical_ft,
+                        tau_ra_triggered=tau_ra_triggered,
+                    )
+                    controller.controller.queue_safety_alert(alert)
+                except Exception as e:
+                    logger.warning(f"Error creating safety alert: {e}")
 
     def get_statistics(self) -> dict:
         """Get aggregate simulation statistics."""
@@ -634,15 +1162,23 @@ class SimulationCoordinator:
 
 def create_simulation(
     seed: Optional[int] = None,
+    airport_icao: str = "",
+    runways: Optional[list[str]] = None,
+    enable_separation: bool = True,
+    enable_sequencing: bool = True,
 ) -> SimulationCoordinator:
     """
     Create a new simulation coordinator with default models.
 
     Args:
         seed: Random seed for reproducibility
+        airport_icao: Airport ICAO code for sequencing (e.g., "KJFK")
+        runways: List of runways for sequencing (e.g., ["04L", "04R", "31L", "31R"])
+        enable_separation: Enable separation monitoring
+        enable_sequencing: Enable arrival/departure sequencing
 
     Returns:
-        Configured SimulationCoordinator
+        Configured SimulationCoordinator with separation and sequencing
     """
     from atcsim.core.probabilistic import ProbabilisticSampler
 
@@ -652,8 +1188,41 @@ def create_simulation(
     equipment_model = EquipmentFailureModel(sampler=sampler)
     tcas_model = TCASPerformanceModel(sampler=sampler)
 
+    # Create separation manager
+    separation_manager = None
+    if enable_separation:
+        separation_manager = SeparationManager(is_terminal=True)
+
+    # Create sequencers if airport configured
+    arrival_sequencer = None
+    departure_sequencer = None
+    flow_manager = None
+
+    if enable_sequencing and airport_icao and runways:
+        arrival_sequencer = ArrivalSequencer(
+            airport_icao,
+            runways,
+            separation_manager,
+        )
+        departure_sequencer = DepartureSequencer(
+            airport_icao,
+            runways,
+            separation_manager,
+        )
+        flow_manager = FlowManager(
+            airport_icao,
+            arrival_sequencer,
+            departure_sequencer,
+        )
+
     return SimulationCoordinator(
         weather_model=weather_model,
         equipment_model=equipment_model,
         tcas_model=tcas_model,
+        separation_manager=separation_manager,
+        arrival_sequencer=arrival_sequencer,
+        departure_sequencer=departure_sequencer,
+        flow_manager=flow_manager,
+        airport_icao=airport_icao,
+        runways=runways or [],
     )

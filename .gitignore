@@ -1,0 +1,122 @@
+# Claude Code
+.claude/
+
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+build/
+develop-eggs/
+dist/
+downloads/
+eggs/
+.eggs/
+lib/
+lib64/
+parts/
+sdist/
+var/
+wheels/
+*.egg-info/
+.installed.cfg
+*.egg
+
+# Virtual environments
+.venv/
+venv/
+ENV/
+env/
+.python-version
+
+# uv
+uv.lock
+
+# IDE
+.idea/
+.vscode/
+*.swp
+*.swo
+*~
+.project
+.pydevproject
+.settings/
+
+# Testing
+.tox/
+.nox/
+.coverage
+.coverage.*
+coverage.xml
+htmlcov/
+.pytest_cache/
+.hypothesis/
+
+# Type checking
+.mypy_cache/
+.dmypy.json
+dmypy.json
+
+# Linting
+.ruff_cache/
+
+# Build
+*.manifest
+*.spec
+
+# Logs
+*.log
+logs/
+
+# Local configuration
+.env
+.env.local
+*.local.json
+
+# Database
+*.db
+*.sqlite3
+
+# Data files (downloaded from FAA, etc.)
+data/downloads/
+data/cache/
+*.csv
+!data/examples/*.csv
+
+# macOS
+.DS_Store
+.AppleDouble
+.LSOverride
+
+# Windows
+Thumbs.db
+ehthumbs.db
+Desktop.ini
+
+# Jupyter
+.ipynb_checkpoints/
+*.ipynb_checkpoints
+
+# LLM cache
+llm_cache/
+*.llm_cache
+
+# PRISM model checker outputs
+*.tra
+*.sta
+*.lab
+*.rew
+prism-log.txt
+
+# TLA+ outputs
+*.toolbox/
+
+# Profiling
+*.prof
+*.pstats
+
+# Temporary files
+tmp/
+temp/
+*.tmp

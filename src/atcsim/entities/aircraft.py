@@ -75,6 +75,14 @@ class FlightPhase(Enum):
         return not self.is_airborne
 
 
+# =============================================================================
+# AIRCRAFT CONSTANTS
+# =============================================================================
+
+# Vertical speed threshold for level flight determination (fpm)
+LEVEL_FLIGHT_THRESHOLD_FPM = 100
+
+
 class AircraftCategory(Enum):
     """Wake turbulence category per FAA 7110.65."""
 
@@ -197,17 +205,17 @@ class Velocity3D:
     @property
     def is_climbing(self) -> bool:
         """Check if aircraft is climbing."""
-        return self.vertical_speed > 100  # Small threshold for level flight
+        return self.vertical_speed > LEVEL_FLIGHT_THRESHOLD_FPM
 
     @property
     def is_descending(self) -> bool:
         """Check if aircraft is descending."""
-        return self.vertical_speed < -100
+        return self.vertical_speed < -LEVEL_FLIGHT_THRESHOLD_FPM
 
     @property
     def is_level(self) -> bool:
         """Check if aircraft is in level flight."""
-        return abs(self.vertical_speed) <= 100
+        return abs(self.vertical_speed) <= LEVEL_FLIGHT_THRESHOLD_FPM
 
     def __repr__(self) -> str:
         vs_str = f"+{self.vertical_speed:.0f}" if self.vertical_speed >= 0 else f"{self.vertical_speed:.0f}"
@@ -266,8 +274,13 @@ class AircraftState:
 
     @property
     def altitude_agl(self) -> Optional[float]:
-        """Altitude above ground level (requires terrain data)."""
-        # TODO: Implement when terrain data is available
+        """
+        Altitude above ground level.
+
+        Returns None until terrain elevation data is integrated.
+        TCAS functions that require AGL use altitude_msl as approximation
+        or require the caller to provide terrain-corrected AGL.
+        """
         return None
 
     def copy(self) -> "AircraftState":

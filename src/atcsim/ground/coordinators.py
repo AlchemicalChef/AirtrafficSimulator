@@ -42,6 +42,24 @@ from atcsim.ground.passenger_scaling import (
     ScaledDurations,
     get_aircraft_capacity,
 )
+from atcsim.ground.constants import (
+    FUEL_DENSITY_LBS_PER_GAL,
+    HYDRANT_FLOW_RATE_GPM,
+    TRUCK_FLOW_RATE_GPM,
+    FUELING_HOOKUP_MINUTES,
+    BAGGAGE_UNLOAD_RATE_PER_MIN,
+    BAGGAGE_LOAD_RATE_PER_MIN,
+    BAGGAGE_SETUP_MINUTES,
+    CATERING_NONE_MINUTES,
+    CATERING_TRASH_ONLY_MINUTES,
+    CATERING_SNACK_MINUTES,
+    CATERING_STANDARD_MINUTES,
+    CATERING_FULL_MINUTES,
+    INTERNATIONAL_CATERING_FACTOR,
+    SNACK_SERVICE_THRESHOLD_MIN,
+    STANDARD_SERVICE_THRESHOLD_MIN,
+    FULL_SERVICE_THRESHOLD_MIN,
+)
 
 if TYPE_CHECKING:
     pass
@@ -89,11 +107,9 @@ class FuelPlan:
     @property
     def fueling_duration_minutes(self) -> float:
         """Estimate fueling time based on fuel quantity."""
-        # Average rate: ~800 gallons/minute for truck, ~1000 for hydrant
-        # JET-A density: ~6.7 lbs/gallon
-        gallons = self.fuel_required_lbs / 6.7
-        rate = 1000 if self.use_hydrant else 800
-        return gallons / rate + 5.0  # Add 5 min for hookup/disconnect
+        gallons = self.fuel_required_lbs / FUEL_DENSITY_LBS_PER_GAL
+        rate = HYDRANT_FLOW_RATE_GPM if self.use_hydrant else TRUCK_FLOW_RATE_GPM
+        return gallons / rate + FUELING_HOOKUP_MINUTES
 
     @property
     def is_complete(self) -> bool:
@@ -412,8 +428,8 @@ class BaggageCoordinator:
         plan.planned_unload_start = arrival_time
 
         # Estimate durations (simplified)
-        unload_time = 5.0 + (manifest.checked_bags / 30.0)  # ~30 bags/min
-        load_time = 5.0 + (manifest.checked_bags / 25.0)    # Loading is slower
+        unload_time = BAGGAGE_SETUP_MINUTES + (manifest.checked_bags / BAGGAGE_UNLOAD_RATE_PER_MIN)
+        load_time = BAGGAGE_SETUP_MINUTES + (manifest.checked_bags / BAGGAGE_LOAD_RATE_PER_MIN)
 
         plan.planned_unload_end = arrival_time + timedelta(minutes=unload_time)
         plan.planned_load_start = plan.planned_unload_end  # After unload
@@ -570,20 +586,20 @@ class CateringPlan:
     def estimated_duration_minutes(self) -> float:
         """Estimate catering duration."""
         base_times = {
-            CateringLevel.NONE: 0.0,
-            CateringLevel.TRASH_ONLY: 5.0,
-            CateringLevel.SNACK: 10.0,
-            CateringLevel.STANDARD: 15.0,
-            CateringLevel.FULL: 25.0,
+            CateringLevel.NONE: CATERING_NONE_MINUTES,
+            CateringLevel.TRASH_ONLY: CATERING_TRASH_ONLY_MINUTES,
+            CateringLevel.SNACK: CATERING_SNACK_MINUTES,
+            CateringLevel.STANDARD: CATERING_STANDARD_MINUTES,
+            CateringLevel.FULL: CATERING_FULL_MINUTES,
         }
-        base = base_times.get(self.service_level, 15.0)
+        base = base_times.get(self.service_level, CATERING_STANDARD_MINUTES)
 
         # Scale by passenger count
         pax_factor = (self.passenger_count / 150) ** 0.5
 
         # International needs more
         if self.is_international:
-            base *= 1.3
+            base *= INTERNATIONAL_CATERING_FACTOR
 
         return base * pax_factor
 
@@ -629,11 +645,11 @@ class CateringCoordinator:
         Returns:
             Appropriate CateringLevel
         """
-        if flight_duration_minutes < 60:
+        if flight_duration_minutes < SNACK_SERVICE_THRESHOLD_MIN:
             return CateringLevel.SNACK
-        elif flight_duration_minutes < 120:
+        elif flight_duration_minutes < STANDARD_SERVICE_THRESHOLD_MIN:
             return CateringLevel.SNACK if not has_premium_cabin else CateringLevel.STANDARD
-        elif flight_duration_minutes < 300:
+        elif flight_duration_minutes < FULL_SERVICE_THRESHOLD_MIN:
             return CateringLevel.STANDARD
         else:
             return CateringLevel.FULL if is_international else CateringLevel.STANDARD

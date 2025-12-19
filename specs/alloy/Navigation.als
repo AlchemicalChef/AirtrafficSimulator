@@ -30,12 +30,17 @@ sig Position {
 
 sig AltitudeLevel {}
 
+-- Identifier types (Alloy doesn't have built-in String)
+sig Identifier {}       -- Generic identifier for waypoints, procedures
+sig AirportCode {}      -- ICAO airport codes (e.g., KJFK)
+sig RunwayId {}         -- Runway identifiers (e.g., 04L, 22R)
+
 -- =============================================================================
 -- SIGNATURES: Navigation Points
 -- =============================================================================
 
 abstract sig NavPoint {
-    identifier: one String,
+    identifier: one Identifier,
     position: one Position
 }
 
@@ -75,7 +80,7 @@ sig AirwaySegment {
 }
 
 sig Airway {
-    identifier: one String,
+    identifier: one Identifier,
     airwayType: one AirwayType,
     baseAltitude: one AltitudeLevel,
     topAltitude: one AltitudeLevel,
@@ -88,7 +93,7 @@ sig Airway {
 -- =============================================================================
 
 sig Airport {
-    icao: one String,
+    icao: one AirportCode,
     position: one Position,
     elevation: one Int,  -- Feet
     sids: set SID,
@@ -113,7 +118,7 @@ abstract sig Bool {}
 one sig True, False extends Bool {}
 
 abstract sig Procedure {
-    identifier: one String,
+    identifier: one Identifier,
     airport: one Airport,
     legs: set ProcedureLeg
 }
@@ -127,7 +132,7 @@ sig STAR extends Procedure {
 }
 
 sig ApproachProc extends Procedure {
-    runway: one String,
+    runway: one RunwayId,
     finalApproachCourse: one Int,
     iaf: one Fix,
     faf: one Fix

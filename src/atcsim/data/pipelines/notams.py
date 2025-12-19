@@ -270,10 +270,8 @@ class NOTAMParser:
         q_match = cls.Q_LINE_PATTERN.search(raw_text)
         if q_match:
             notam.fir = q_match.group(1)
-            # notam_code = q_match.group(2)  # QXXXX
-            # scope = q_match.group(3)
-            # purpose = q_match.group(4)
-            # traffic = q_match.group(5)
+            # Note: Q-line groups 2-5 (notam_code, scope, purpose, traffic)
+            # are parsed but not currently used. Available for future expansion.
 
             # Parse altitude limits
             try:
