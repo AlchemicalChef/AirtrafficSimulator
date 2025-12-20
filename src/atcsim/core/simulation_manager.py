@@ -39,6 +39,7 @@ if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
     from atcsim.agents.integration import FacilityController
     from atcsim.agents.crew_scheduling import CrewScheduler
+    from atcsim.demo.arrival_scheduler import ArrivalScheduler
 
 logger = logging.getLogger(__name__)
 
@@ -69,6 +70,7 @@ class SimulationManager:
         engine: "SimulationEngine",
         facility_controllers: Optional[list["FacilityController"]] = None,
         crew_scheduler: Optional["CrewScheduler"] = None,
+        arrival_scheduler: Optional["ArrivalScheduler"] = None,
         progression_config: Optional[ProgressionConfig] = None,
         behavior_config: Optional[ProactiveBehaviorConfig] = None,
     ):
@@ -79,12 +81,14 @@ class SimulationManager:
             engine: The simulation engine
             facility_controllers: List of facility controllers
             crew_scheduler: Optional crew scheduler for crew status updates
+            arrival_scheduler: Optional arrival scheduler for staggered arrivals
             progression_config: Flight progression configuration
             behavior_config: Proactive behavior configuration
         """
         self.engine = engine
         self.facility_controllers = facility_controllers or []
         self.crew_scheduler = crew_scheduler
+        self.arrival_scheduler = arrival_scheduler
 
         # Initialize sub-managers
         self.progression = FlightProgressionManager(config=progression_config)
@@ -174,7 +178,25 @@ class SimulationManager:
             "phase_transitions": {},
             "pilot_requests": [],
             "conflicts": [],
+            "arrivals_spawned": [],
         }
+
+        # 0. Spawn new arrivals if scheduler is configured
+        if self.arrival_scheduler:
+            spawned = self.arrival_scheduler.update(sim_time, aircraft_list)
+            for aircraft in spawned:
+                self.engine.add_aircraft(aircraft)
+                self._add_event(
+                    "ARRIVAL",
+                    f"New arrival: {aircraft.callsign} ({aircraft.aircraft_type}) "
+                    f"at FL{aircraft.state.position.altitude_msl / 100:.0f}",
+                    aircraft.callsign,
+                    "INFO",
+                )
+            results["arrivals_spawned"] = spawned
+            # Refresh aircraft list after spawning
+            if spawned:
+                aircraft_list = self.engine.get_all_aircraft()
 
         # 1. Update flight phase progression
         transitions = self.progression.update_all(aircraft_list, sim_time)

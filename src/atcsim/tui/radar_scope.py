@@ -12,6 +12,7 @@ from typing import TYPE_CHECKING, Optional
 
 from rich.text import Text
 from rich.panel import Panel
+from rich.console import Console
 
 from atcsim.tui.config import (
     RadarScopeConfig,
@@ -69,27 +70,53 @@ class RadarScope:
     and conflict warnings.
     """
 
-    def __init__(self, config: Optional[RadarScopeConfig] = None):
+    def __init__(self, config: Optional[RadarScopeConfig] = None, console: Optional[Console] = None):
         """
         Initialize the radar scope.
 
         Args:
             config: Radar scope configuration (uses defaults if not provided)
+            console: Rich console for dynamic sizing (optional)
         """
         self.config = config or DEFAULT_RADAR_CONFIG
+        self.console = console
         self._canvas: list[list[str]] = []
         self._colors: list[list[str]] = []
+        self._width: int = self.config.width
+        self._height: int = self.config.height
         self._clear_canvas()
+
+    def _update_dimensions(self) -> None:
+        """Update dimensions based on console size if available."""
+        if self.console:
+            # Get console size
+            console_width, console_height = self.console.size
+
+            # Calculate radar area: leave space for side panels (35 chars + border)
+            # and panel borders (2 chars each side)
+            side_panel_width = 40  # Side panels take about 40 chars
+            radar_width = console_width - side_panel_width - 4  # 4 for borders
+
+            # Height: main area is console height minus status (3), events (8), metrics (3)
+            # minus panel borders (2)
+            radar_height = console_height - 3 - 8 - 3 - 2
+
+            # Apply reasonable limits
+            self._width = max(60, min(200, radar_width))
+            self._height = max(20, min(50, radar_height))
+        else:
+            self._width = self.config.width
+            self._height = self.config.height
 
     def _clear_canvas(self) -> None:
         """Clear the canvas to background characters."""
         self._canvas = [
-            [self.config.background_char] * self.config.width
-            for _ in range(self.config.height)
+            [self.config.background_char] * self._width
+            for _ in range(self._height)
         ]
         self._colors = [
-            [''] * self.config.width
-            for _ in range(self.config.height)
+            [''] * self._width
+            for _ in range(self._height)
         ]
 
     def _lat_lon_to_screen(self, lat: float, lon: float) -> tuple[int, int]:
@@ -112,14 +139,14 @@ class RadarScope:
         norm_lon = max(0.0, min(1.0, norm_lon))
 
         # Map to screen (invert Y because terminal Y grows downward)
-        x = int(norm_lon * (self.config.width - 1))
-        y = int((1.0 - norm_lat) * (self.config.height - 1))
+        x = int(norm_lon * (self._width - 1))
+        y = int((1.0 - norm_lat) * (self._height - 1))
 
         return (x, y)
 
     def _in_bounds(self, x: int, y: int) -> bool:
         """Check if coordinates are within canvas bounds."""
-        return 0 <= x < self.config.width and 0 <= y < self.config.height
+        return 0 <= x < self._width and 0 <= y < self._height
 
     def _plot(self, x: int, y: int, char: str, color: str = '') -> None:
         """Plot a character at the given position."""
@@ -221,7 +248,7 @@ class RadarScope:
         block_y = target.y + offset_y
 
         # Adjust if too close to right edge
-        if block_x + len(line1) >= self.config.width:
+        if block_x + len(line1) >= self._width:
             block_x = target.x - len(line1) - 1
 
         # Draw lines
@@ -249,6 +276,9 @@ class RadarScope:
             Rich Panel containing the rendered scope
         """
         conflict_callsigns = conflict_callsigns or set()
+
+        # Update dimensions based on console size
+        self._update_dimensions()
 
         # Clear canvas
         self._clear_canvas()
@@ -331,6 +361,7 @@ class RadarScope:
             title="NY TRACON (JFK/LGA/EWR)",
             border_style="green",
             padding=(0, 0),
+            expand=True,
         )
 
     def render_simple(
@@ -345,7 +376,8 @@ class RadarScope:
         """
         conflict_callsigns = conflict_callsigns or set()
 
-        # Clear and render
+        # Update dimensions and clear
+        self._update_dimensions()
         self._clear_canvas()
         self._draw_airport_markers()
 

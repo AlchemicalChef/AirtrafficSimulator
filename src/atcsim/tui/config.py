@@ -12,9 +12,9 @@ from typing import Dict
 # COORDINATE BOUNDS (NY TRACON area - JFK, LGA, EWR)
 # =============================================================================
 
-# Centered on the three airports (center: 40.70, -73.94)
+# Centered on the four airports (JFK/LGA/EWR/TEB)
 LAT_MIN: float = 40.55
-LAT_MAX: float = 40.85
+LAT_MAX: float = 40.90  # Extended to include TEB
 LON_MIN: float = -74.24
 LON_MAX: float = -73.64
 
@@ -28,11 +28,15 @@ LGA_LON: float = -73.8740
 EWR_LAT: float = 40.6895
 EWR_LON: float = -74.1745
 
+TEB_LAT: float = 40.8501
+TEB_LON: float = -74.0608
+
 # All airports for rendering
 AIRPORTS: dict[str, tuple[float, float, str]] = {
     "JFK": (JFK_LAT, JFK_LON, "[JFK]"),
     "LGA": (LGA_LAT, LGA_LON, "[LGA]"),
     "EWR": (EWR_LAT, EWR_LON, "[EWR]"),
+    "TEB": (TEB_LAT, TEB_LON, "[TEB]"),
 }
 
 
@@ -128,7 +132,7 @@ class RadarScopeConfig:
     """Configuration for the radar scope display."""
 
     width: int = 120
-    height: int = 34
+    height: int = 36  # Matches layout main area (38) minus panel border (2)
     lat_min: float = LAT_MIN
     lat_max: float = LAT_MAX
     lon_min: float = LON_MIN

@@ -650,3 +650,1711 @@ def create_jfk_approaches() -> dict[str, Approach]:
     approaches["I13L"] = ils_13l
 
     return approaches
+
+
+# =============================================================================
+# EWR (Newark Liberty) Procedures
+# =============================================================================
+
+
+def create_ewr_sids() -> dict[str, SID]:
+    """Create EWR departure procedures."""
+    sids = {}
+
+    # NEWARK THREE departure
+    newark3 = SID(
+        identifier="NEWRK3",
+        name="NEWARK THREE",
+        airport_icao="KEWR",
+        computer_code="NEWRK3",
+        transitions=[
+            # Runway 04L transition
+            ProcedureTransition(
+                name="04L",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="LANNA",
+                        fix_position=Position3D(40.8333, -74.0167, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 2000
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 04R transition
+            ProcedureTransition(
+                name="04R",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="LANNA",
+                        fix_position=Position3D(40.8333, -74.0167, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 2000
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 22L transition
+            ProcedureTransition(
+                name="22L",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="COATE",
+                        fix_position=Position3D(41.2833, -74.3667, 0),
+                    ),
+                ],
+            ),
+            # Runway 22R transition
+            ProcedureTransition(
+                name="22R",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="COATE",
+                        fix_position=Position3D(41.2833, -74.3667, 0),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="COATE",
+                fix_position=Position3D(41.2833, -74.3667, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 3000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="ELIOT",
+                fix_position=Position3D(41.4167, -74.5833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 6000
+                ),
+            ),
+        ],
+    )
+    sids["NEWRK3"] = newark3
+
+    # LINDEN THREE departure
+    linden3 = SID(
+        identifier="LINDN3",
+        name="LINDEN THREE",
+        airport_icao="KEWR",
+        computer_code="LINDN3",
+        transitions=[
+            ProcedureTransition(
+                name="04L",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="04R",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="22L",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="22R",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="LINDEN",
+                fix_position=Position3D(40.6333, -74.2333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="BIGGY",
+                fix_position=Position3D(40.4667, -74.4333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 5000
+                ),
+            ),
+        ],
+    )
+    sids["LINDN3"] = linden3
+
+    return sids
+
+
+def create_ewr_stars() -> dict[str, STAR]:
+    """Create EWR arrival procedures."""
+    stars = {}
+
+    # PHLBO FOUR arrival
+    phlbo4 = STAR(
+        identifier="PHLBO4",
+        name="PHLBO FOUR",
+        airport_icao="KEWR",
+        computer_code="PHLBO4",
+        transitions=[
+            # From southwest
+            ProcedureTransition(
+                name="PHLBO",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="PHLBO",
+                        fix_position=Position3D(40.0167, -74.8500, 0),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="TERRI",
+                        fix_position=Position3D(40.3000, -74.5500, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 10000
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="STYLO",
+                fix_position=Position3D(40.5000, -74.3333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 8000
+                ),
+                speed_constraint=SpeedConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 250
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="DANDY",
+                fix_position=Position3D(40.6167, -74.2333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 5000
+                ),
+            ),
+        ],
+    )
+    stars["PHLBO4"] = phlbo4
+
+    # BAASS THREE arrival
+    baass3 = STAR(
+        identifier="BAASS3",
+        name="BAASS THREE",
+        airport_icao="KEWR",
+        computer_code="BAASS3",
+        transitions=[
+            # From north
+            ProcedureTransition(
+                name="BAASS",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="BAASS",
+                        fix_position=Position3D(41.5000, -74.0833, 0),
+                    ),
+                ],
+            ),
+            # GREKI transition
+            ProcedureTransition(
+                name="GREKI",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="GREKI",
+                        fix_position=Position3D(41.3333, -73.9500, 0),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="WEARD",
+                fix_position=Position3D(41.1000, -74.0500, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 12000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="MUGZY",
+                fix_position=Position3D(40.8500, -74.1000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 6000
+                ),
+            ),
+        ],
+    )
+    stars["BAASS3"] = baass3
+
+    return stars
+
+
+def create_ewr_approaches() -> dict[str, Approach]:
+    """Create EWR approach procedures."""
+    approaches = {}
+
+    # ILS 04L
+    ils_04l = Approach(
+        identifier="I04L",
+        name="ILS RWY 04L",
+        airport_icao="KEWR",
+        runway="04L",
+        approach_type=ApproachType.ILS,
+        final_approach_course=44.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=54,
+        decision_altitude=218,
+        visibility_minimum=0.5,
+        computer_code="I04L",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="TORBY",
+                fix_position=Position3D(40.5500, -74.3333, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="DANDY",
+                fix_position=Position3D(40.6167, -74.2833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2500
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="ZIGGI",
+                fix_position=Position3D(40.6500, -74.2333, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW04L",
+                fix_position=Position3D(40.6821, -74.1857, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=44.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="DANDY",
+                fix_position=Position3D(40.6167, -74.2833, 0),
+            ),
+        ],
+    )
+    approaches["I04L"] = ils_04l
+
+    # ILS 04R
+    ils_04r = Approach(
+        identifier="I04R",
+        name="ILS RWY 04R",
+        airport_icao="KEWR",
+        runway="04R",
+        approach_type=ApproachType.ILS,
+        final_approach_course=44.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=57,
+        decision_altitude=218,
+        visibility_minimum=0.5,
+        computer_code="I04R",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="TORBY",
+                fix_position=Position3D(40.5500, -74.3333, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="GREKO",
+                fix_position=Position3D(40.6000, -74.2833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2500
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="JIMBO",
+                fix_position=Position3D(40.6333, -74.2333, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW04R",
+                fix_position=Position3D(40.6724, -74.1774, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=44.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["I04R"] = ils_04r
+
+    # ILS 22L
+    ils_22l = Approach(
+        identifier="I22L",
+        name="ILS RWY 22L",
+        airport_icao="KEWR",
+        runway="22L",
+        approach_type=ApproachType.ILS,
+        final_approach_course=224.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=56,
+        decision_altitude=248,
+        visibility_minimum=0.5,
+        computer_code="I22L",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="ROZES",
+                fix_position=Position3D(40.8500, -74.0167, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="MUGZY",
+                fix_position=Position3D(40.7833, -74.0833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 3000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="SOKLE",
+                fix_position=Position3D(40.7333, -74.1333, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW22L",
+                fix_position=Position3D(40.6963, -74.1676, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=224.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["I22L"] = ils_22l
+
+    # ILS 22R
+    ils_22r = Approach(
+        identifier="I22R",
+        name="ILS RWY 22R",
+        airport_icao="KEWR",
+        runway="22R",
+        approach_type=ApproachType.ILS,
+        final_approach_course=224.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=58,
+        decision_altitude=280,
+        visibility_minimum=0.5,
+        computer_code="I22R",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="ROZES",
+                fix_position=Position3D(40.8500, -74.0167, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="HEDLY",
+                fix_position=Position3D(40.7833, -74.0833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 3000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="SALTY",
+                fix_position=Position3D(40.7500, -74.1167, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW22R",
+                fix_position=Position3D(40.7058, -74.1545, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=224.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["I22R"] = ils_22r
+
+    return approaches
+
+
+# =============================================================================
+# LGA (LaGuardia) Procedures
+# =============================================================================
+
+
+def create_lga_sids() -> dict[str, SID]:
+    """Create LGA departure procedures."""
+    sids = {}
+
+    # FLUSHING NINE departure
+    flushing9 = SID(
+        identifier="FLUSH9",
+        name="FLUSHING NINE",
+        airport_icao="KLGA",
+        computer_code="FLUSH9",
+        transitions=[
+            # Runway 04 transition
+            ProcedureTransition(
+                name="04",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="LANNA",
+                        fix_position=Position3D(40.8333, -73.9000, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 2000
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 13 transition
+            ProcedureTransition(
+                name="13",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=130.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="GLDMN",
+                        fix_position=Position3D(40.7333, -73.7833, 0),
+                    ),
+                ],
+            ),
+            # Runway 22 transition
+            ProcedureTransition(
+                name="22",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 31 transition
+            ProcedureTransition(
+                name="31",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=310.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="LANNA",
+                fix_position=Position3D(40.8333, -73.9000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="FLUSHING",
+                fix_position=Position3D(40.8500, -73.8333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 3000
+                ),
+            ),
+        ],
+    )
+    sids["FLUSH9"] = flushing9
+
+    # WHITESTONE SIX departure
+    whitestone6 = SID(
+        identifier="WHTSN6",
+        name="WHITESTONE SIX",
+        airport_icao="KLGA",
+        computer_code="WHTSN6",
+        transitions=[
+            ProcedureTransition(
+                name="04",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=44.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="13",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=130.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="22",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=224.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="31",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=310.0,
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="WHITESTONE",
+                fix_position=Position3D(40.8167, -73.8167, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="GREKI",
+                fix_position=Position3D(41.3333, -73.9500, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 5000
+                ),
+            ),
+        ],
+    )
+    sids["WHTSN6"] = whitestone6
+
+    return sids
+
+
+def create_lga_stars() -> dict[str, STAR]:
+    """Create LGA arrival procedures."""
+    stars = {}
+
+    # TNNIS THREE arrival
+    tnnis3 = STAR(
+        identifier="TNNIS3",
+        name="TNNIS THREE",
+        airport_icao="KLGA",
+        computer_code="TNNIS3",
+        transitions=[
+            # From southwest
+            ProcedureTransition(
+                name="TNNIS",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="TNNIS",
+                        fix_position=Position3D(40.5000, -74.1500, 0),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="ROBER",
+                        fix_position=Position3D(40.6500, -74.0000, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 8000
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="HAARP",
+                fix_position=Position3D(40.7167, -73.9333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 7000
+                ),
+                speed_constraint=SpeedConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 210
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="CNRSE",
+                fix_position=Position3D(40.7500, -73.9000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 4000
+                ),
+            ),
+        ],
+    )
+    stars["TNNIS3"] = tnnis3
+
+    # KORRY FOUR arrival
+    korry4 = STAR(
+        identifier="KORRY4",
+        name="KORRY FOUR",
+        airport_icao="KLGA",
+        computer_code="KORRY4",
+        transitions=[
+            # From north
+            ProcedureTransition(
+                name="KORRY",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="KORRY",
+                        fix_position=Position3D(41.3500, -73.8500, 0),
+                    ),
+                ],
+            ),
+            # HAAYS transition
+            ProcedureTransition(
+                name="HAAYS",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="HAAYS",
+                        fix_position=Position3D(41.1167, -74.0500, 0),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="VALRE",
+                fix_position=Position3D(40.9500, -73.9000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 10000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="CIMBL",
+                fix_position=Position3D(40.8333, -73.8667, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 5000
+                ),
+            ),
+        ],
+    )
+    stars["KORRY4"] = korry4
+
+    return stars
+
+
+def create_lga_approaches() -> dict[str, Approach]:
+    """Create LGA approach procedures."""
+    approaches = {}
+
+    # ILS 22 (ILS available on runway 22)
+    ils_22 = Approach(
+        identifier="I22",
+        name="ILS RWY 22",
+        airport_icao="KLGA",
+        runway="22",
+        approach_type=ApproachType.ILS,
+        final_approach_course=224.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=54,
+        decision_altitude=222,
+        visibility_minimum=0.5,
+        computer_code="I22",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="CIMBL",
+                fix_position=Position3D(40.8333, -73.8667, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="HAARP",
+                fix_position=Position3D(40.8167, -73.8500, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="CUTTA",
+                fix_position=Position3D(40.8000, -73.8667, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW22",
+                fix_position=Position3D(40.7796, -73.8711, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=224.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="WNNSB",
+                fix_position=Position3D(40.7333, -73.9500, 0),
+            ),
+        ],
+    )
+    approaches["I22"] = ils_22
+
+    # ILS 13
+    ils_13 = Approach(
+        identifier="I13",
+        name="ILS RWY 13",
+        airport_icao="KLGA",
+        runway="13",
+        approach_type=ApproachType.ILS,
+        final_approach_course=130.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=52,
+        decision_altitude=222,
+        visibility_minimum=0.5,
+        computer_code="I13",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="CNRSE",
+                fix_position=Position3D(40.7667, -73.8000, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="GLDMN",
+                fix_position=Position3D(40.8000, -73.8333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="ZELMA",
+                fix_position=Position3D(40.8167, -73.8500, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW13",
+                fix_position=Position3D(40.7831, -73.8681, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=130.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["I13"] = ils_13
+
+    # ILS 31
+    ils_31 = Approach(
+        identifier="I31",
+        name="ILS RWY 31",
+        airport_icao="KLGA",
+        runway="31",
+        approach_type=ApproachType.ILS,
+        final_approach_course=310.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=222,
+        visibility_minimum=0.5,
+        computer_code="I31",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="RNGRR",
+                fix_position=Position3D(40.7167, -73.8000, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="CLAWW",
+                fix_position=Position3D(40.7333, -73.8333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="HABRB",
+                fix_position=Position3D(40.7500, -73.8500, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW31",
+                fix_position=Position3D(40.7702, -73.8787, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=310.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["I31"] = ils_31
+
+    # RNAV 04 (No ILS on runway 04)
+    rnav_04 = Approach(
+        identifier="R04",
+        name="RNAV (GPS) RWY 04",
+        airport_icao="KLGA",
+        runway="04",
+        approach_type=ApproachType.RNAV_GPS,
+        final_approach_course=44.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=None,  # Non-precision approach
+        minimum_descent_altitude=580,  # MDA for LNAV
+        visibility_minimum=1.0,  # Higher viz minimum for RNAV
+        computer_code="R04",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="DEFNE",
+                fix_position=Position3D(40.7000, -73.9500, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="MINKS",
+                fix_position=Position3D(40.7333, -73.9167, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="FRAKL",
+                fix_position=Position3D(40.7500, -73.9000, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW04",
+                fix_position=Position3D(40.7739, -73.8758, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=44.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="LANNA",
+                fix_position=Position3D(40.8333, -73.9000, 0),
+            ),
+        ],
+    )
+    approaches["R04"] = rnav_04
+
+    return approaches
+
+
+# =============================================================================
+# TEB (Teterboro) Procedures - General Aviation / Business Aviation
+# =============================================================================
+
+
+def create_teb_sids() -> dict[str, SID]:
+    """Create TEB departure procedures for corporate/GA traffic."""
+    sids = {}
+
+    # TETERBORO ONE departure
+    teb1 = SID(
+        identifier="TEB1",
+        name="TETERBORO ONE",
+        airport_icao="KTEB",
+        computer_code="TEB1",
+        transitions=[
+            # Runway 01 transition
+            ProcedureTransition(
+                name="01",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=10.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="DANDY",
+                        fix_position=Position3D(40.9000, -74.0500, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 2000
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 06 transition
+            ProcedureTransition(
+                name="06",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=60.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 500
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 19 transition
+            ProcedureTransition(
+                name="19",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=190.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                ],
+            ),
+            # Runway 24 transition
+            ProcedureTransition(
+                name="24",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=240.0,
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT, 500
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="WENTZ",
+                fix_position=Position3D(40.9500, -74.0833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="COATE",
+                fix_position=Position3D(41.2833, -74.3667, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 4000
+                ),
+            ),
+        ],
+    )
+    sids["TEB1"] = teb1
+
+    # RUUDY TWO departure (south/west departures)
+    ruudy2 = SID(
+        identifier="RUUDY2",
+        name="RUUDY TWO",
+        airport_icao="KTEB",
+        computer_code="RUUDY2",
+        transitions=[
+            ProcedureTransition(
+                name="01",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=10.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="06",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VI,
+                        course=60.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="19",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=190.0,
+                    ),
+                ],
+            ),
+            ProcedureTransition(
+                name="24",
+                transition_type="runway",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.VA,
+                        course=240.0,
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="RUUDY",
+                fix_position=Position3D(40.7667, -74.1667, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="BIGGY",
+                fix_position=Position3D(40.4667, -74.4333, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 5000
+                ),
+            ),
+        ],
+    )
+    sids["RUUDY2"] = ruudy2
+
+    return sids
+
+
+def create_teb_stars() -> dict[str, STAR]:
+    """Create TEB arrival procedures."""
+    stars = {}
+
+    # GAYEL THREE arrival (from south/west)
+    gayel3 = STAR(
+        identifier="GAYEL3",
+        name="GAYEL THREE",
+        airport_icao="KTEB",
+        computer_code="GAYEL3",
+        transitions=[
+            # From southwest
+            ProcedureTransition(
+                name="GAYEL",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="GAYEL",
+                        fix_position=Position3D(40.4500, -74.5000, 0),
+                    ),
+                    ProcedureLeg(
+                        sequence=2,
+                        leg_type=LegType.TF,
+                        fix_identifier="RUUDY",
+                        fix_position=Position3D(40.7667, -74.1667, 0),
+                        altitude_constraint=AltitudeConstraint(
+                            AltitudeConstraintType.AT_OR_ABOVE, 6000
+                        ),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="TEBOR",
+                fix_position=Position3D(40.8333, -74.1000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 5000
+                ),
+                speed_constraint=SpeedConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 200
+                ),
+            ),
+        ],
+    )
+    stars["GAYEL3"] = gayel3
+
+    # PARKE TWO arrival (from north)
+    parke2 = STAR(
+        identifier="PARKE2",
+        name="PARKE TWO",
+        airport_icao="KTEB",
+        computer_code="PARKE2",
+        transitions=[
+            # From north
+            ProcedureTransition(
+                name="PARKE",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="PARKE",
+                        fix_position=Position3D(41.2000, -74.0000, 0),
+                    ),
+                ],
+            ),
+            # GREKI transition
+            ProcedureTransition(
+                name="GREKI",
+                transition_type="enroute",
+                legs=[
+                    ProcedureLeg(
+                        sequence=1,
+                        leg_type=LegType.IF,
+                        fix_identifier="GREKI",
+                        fix_position=Position3D(41.3333, -73.9500, 0),
+                    ),
+                ],
+            ),
+        ],
+        common_route=[
+            ProcedureLeg(
+                sequence=10,
+                leg_type=LegType.TF,
+                fix_identifier="WENTZ",
+                fix_position=Position3D(40.9500, -74.0833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_BELOW, 7000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=11,
+                leg_type=LegType.TF,
+                fix_identifier="TEBOR",
+                fix_position=Position3D(40.8333, -74.1000, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 4000
+                ),
+            ),
+        ],
+    )
+    stars["PARKE2"] = parke2
+
+    return stars
+
+
+def create_teb_approaches() -> dict[str, Approach]:
+    """Create TEB approach procedures - all RNAV (no ILS)."""
+    approaches = {}
+
+    # RNAV (GPS) RWY 01
+    rnav_01 = Approach(
+        identifier="R01",
+        name="RNAV (GPS) RWY 01",
+        airport_icao="KTEB",
+        runway="01",
+        approach_type=ApproachType.RNAV_GPS,
+        final_approach_course=10.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=None,
+        minimum_descent_altitude=560,
+        visibility_minimum=1.0,
+        computer_code="R01",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="TEBOR",
+                fix_position=Position3D(40.8333, -74.1000, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="JETTT",
+                fix_position=Position3D(40.8167, -74.0833, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="CEEDS",
+                fix_position=Position3D(40.8300, -74.0667, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW01",
+                fix_position=Position3D(40.8401, -74.0638, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=10.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="WENTZ",
+                fix_position=Position3D(40.9500, -74.0833, 0),
+            ),
+        ],
+    )
+    approaches["R01"] = rnav_01
+
+    # RNAV (GPS) RWY 06
+    rnav_06 = Approach(
+        identifier="R06",
+        name="RNAV (GPS) RWY 06",
+        airport_icao="KTEB",
+        runway="06",
+        approach_type=ApproachType.RNAV_GPS,
+        final_approach_course=60.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=None,
+        minimum_descent_altitude=580,
+        visibility_minimum=1.0,
+        computer_code="R06",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="RUUDY",
+                fix_position=Position3D(40.7667, -74.1667, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="VINGS",
+                fix_position=Position3D(40.8200, -74.1200, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2000
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="GIMEE",
+                fix_position=Position3D(40.8350, -74.0900, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW06",
+                fix_position=Position3D(40.8467, -74.0708, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=60.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+        ],
+    )
+    approaches["R06"] = rnav_06
+
+    # RNAV (GPS) RWY 19
+    rnav_19 = Approach(
+        identifier="R19",
+        name="RNAV (GPS) RWY 19",
+        airport_icao="KTEB",
+        runway="19",
+        approach_type=ApproachType.RNAV_GPS,
+        final_approach_course=190.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=None,
+        minimum_descent_altitude=540,
+        visibility_minimum=1.0,
+        computer_code="R19",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="WENTZ",
+                fix_position=Position3D(40.9500, -74.0833, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="HAAYS",
+                fix_position=Position3D(40.9000, -74.0700, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2500
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="PALEO",
+                fix_position=Position3D(40.8700, -74.0620, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW19",
+                fix_position=Position3D(40.8601, -74.0578, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=190.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="RUUDY",
+                fix_position=Position3D(40.7667, -74.1667, 0),
+            ),
+        ],
+    )
+    approaches["R19"] = rnav_19
+
+    # RNAV (GPS) RWY 24
+    rnav_24 = Approach(
+        identifier="R24",
+        name="RNAV (GPS) RWY 24",
+        airport_icao="KTEB",
+        runway="24",
+        approach_type=ApproachType.RNAV_GPS,
+        final_approach_course=240.0,
+        glideslope_angle=3.0,
+        threshold_crossing_height=50,
+        decision_altitude=None,
+        minimum_descent_altitude=600,
+        visibility_minimum=1.0,
+        computer_code="R24",
+        common_route=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.IF,
+                fix_identifier="TEBOR",
+                fix_position=Position3D(40.8333, -74.1000, 0),
+                initial_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="BOSCO",
+                fix_position=Position3D(40.8650, -74.0300, 0),
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT, 2500
+                ),
+                intermediate_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=3,
+                leg_type=LegType.TF,
+                fix_identifier="PLADO",
+                fix_position=Position3D(40.8600, -74.0400, 0),
+                final_approach_fix=True,
+            ),
+            ProcedureLeg(
+                sequence=4,
+                leg_type=LegType.TF,
+                fix_identifier="RW24",
+                fix_position=Position3D(40.8535, -74.0508, 0),
+                missed_approach_point=True,
+            ),
+        ],
+        missed_approach=[
+            ProcedureLeg(
+                sequence=1,
+                leg_type=LegType.VA,
+                course=240.0,
+                altitude_constraint=AltitudeConstraint(
+                    AltitudeConstraintType.AT_OR_ABOVE, 2000
+                ),
+            ),
+            ProcedureLeg(
+                sequence=2,
+                leg_type=LegType.TF,
+                fix_identifier="WENTZ",
+                fix_position=Position3D(40.9500, -74.0833, 0),
+            ),
+        ],
+    )
+    approaches["R24"] = rnav_24
+
+    return approaches

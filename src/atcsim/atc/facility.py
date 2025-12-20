@@ -694,21 +694,48 @@ def create_n90_tracon() -> TRACON:
         departure_runways=["04", "13", "22", "31"],
     )
 
+    # KEWR runway config - NOTE: Runway 11/29 does NOT exist at EWR
+    # Verified by ATC specialist review
     tracon.add_airport_sequencing(
         "KEWR",
-        arrival_runways=["04L", "04R", "11", "22L", "22R", "29"],
+        arrival_runways=["04L", "04R", "22L", "22R"],
         departure_runways=["04L", "04R", "22L", "22R"],
     )
 
+    # KTEB runway config - General Aviation / Business Aviation
+    # No ILS - RNAV and VOR approaches only
+    tracon.add_airport_sequencing(
+        "KTEB",
+        arrival_runways=["01", "06", "19", "24"],
+        departure_runways=["01", "06", "19", "24"],
+    )
+
     # Create approach/departure positions
+    # LGA_DEP added per ATC specialist review
     positions = [
+        # JFK TRACON positions
         ("JFK_APP", PositionType.APPROACH, 127.4, "Kennedy Approach"),
         ("JFK_DEP", PositionType.DEPARTURE, 135.9, "Kennedy Departure"),
-        ("LGA_APP", PositionType.APPROACH, 125.95, "LaGuardia Approach"),
-        ("EWR_APP", PositionType.APPROACH, 127.85, "Newark Approach"),
-        ("EWR_DEP", PositionType.DEPARTURE, 119.2, "Newark Departure"),
         ("FINAL_13", PositionType.FINAL, 123.9, "Kennedy Final 13"),
         ("FINAL_22", PositionType.FINAL, 123.9, "Kennedy Final 22"),
+        # LGA TRACON positions
+        ("LGA_APP", PositionType.APPROACH, 120.80, "LaGuardia Approach"),
+        ("LGA_DEP", PositionType.DEPARTURE, 125.95, "LaGuardia Departure"),
+        # EWR TRACON positions
+        ("EWR_APP", PositionType.APPROACH, 127.85, "Newark Approach"),
+        ("EWR_DEP", PositionType.DEPARTURE, 119.2, "Newark Departure"),
+        # EWR Tower positions
+        ("EWR_CD", PositionType.CLEARANCE_DELIVERY, 118.85, "Newark Clearance"),
+        ("EWR_GC", PositionType.GROUND_CONTROL, 121.80, "Newark Ground"),
+        ("EWR_LC", PositionType.LOCAL_CONTROL, 118.30, "Newark Tower"),
+        # LGA Tower positions
+        ("LGA_CD", PositionType.CLEARANCE_DELIVERY, 135.20, "LaGuardia Clearance"),
+        ("LGA_GC", PositionType.GROUND_CONTROL, 121.70, "LaGuardia Ground"),
+        ("LGA_LC", PositionType.LOCAL_CONTROL, 118.70, "LaGuardia Tower"),
+        # TEB Tower positions (General Aviation)
+        ("TEB_CD", PositionType.CLEARANCE_DELIVERY, 118.15, "Teterboro Clearance"),
+        ("TEB_GC", PositionType.GROUND_CONTROL, 121.90, "Teterboro Ground"),
+        ("TEB_LC", PositionType.LOCAL_CONTROL, 119.50, "Teterboro Tower"),
     ]
 
     for pos_id, pos_type, freq, name in positions:

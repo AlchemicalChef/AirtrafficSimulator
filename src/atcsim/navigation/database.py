@@ -30,6 +30,15 @@ from atcsim.navigation.procedure import (
     create_jfk_sids,
     create_jfk_stars,
     create_jfk_approaches,
+    create_ewr_sids,
+    create_ewr_stars,
+    create_ewr_approaches,
+    create_lga_sids,
+    create_lga_stars,
+    create_lga_approaches,
+    create_teb_sids,
+    create_teb_stars,
+    create_teb_approaches,
 )
 
 
@@ -131,6 +140,36 @@ class NavigationDatabase:
             self.add_star(star)
 
         for approach in create_jfk_approaches().values():
+            self.add_approach(approach)
+
+        # Load EWR procedures
+        for sid in create_ewr_sids().values():
+            self.add_sid(sid)
+
+        for star in create_ewr_stars().values():
+            self.add_star(star)
+
+        for approach in create_ewr_approaches().values():
+            self.add_approach(approach)
+
+        # Load LGA procedures
+        for sid in create_lga_sids().values():
+            self.add_sid(sid)
+
+        for star in create_lga_stars().values():
+            self.add_star(star)
+
+        for approach in create_lga_approaches().values():
+            self.add_approach(approach)
+
+        # Load TEB procedures (General Aviation / Business Aviation)
+        for sid in create_teb_sids().values():
+            self.add_sid(sid)
+
+        for star in create_teb_stars().values():
+            self.add_star(star)
+
+        for approach in create_teb_approaches().values():
             self.add_approach(approach)
 
         # Create some sample airways

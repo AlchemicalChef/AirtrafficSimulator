@@ -30,7 +30,7 @@ from atcsim.entities.aircraft import (
     Position3D,
     Velocity3D,
 )
-from atcsim.entities.airport import create_kjfk
+from atcsim.entities.airport import create_kjfk, create_kewr, create_klga, create_kteb
 from atcsim.agents.controller.core import ControllerAgent
 from atcsim.agents.human_factors import ExperienceLevel, FatigueLevel
 
@@ -92,12 +92,14 @@ def create_expanded_aircraft() -> list[Aircraft]:
     """
     Create an expanded aircraft fleet for the simulation.
 
-    Returns 16 aircraft at various flight phases:
+    Returns 24 aircraft at various flight phases:
     - 6 departures (preflight to initial climb)
     - 6 arrivals (cruise to taxi in)
     - 2 overflights (cargo)
     - 1 holding
     - 1 emergency
+    - 2 additional arrivals (final approach)
+    - 6 Teterboro GA/Executive aircraft (various phases)
     """
     aircraft_list = []
 
@@ -516,6 +518,142 @@ def create_expanded_aircraft() -> list[Aircraft]:
         )
     )
 
+    # ========== TETERBORO GA/EXECUTIVE AIRCRAFT (6) ==========
+
+    # N550GV - Gulfstream G550, departing TEB, taxi out
+    aircraft_list.append(
+        Aircraft(
+            callsign="N550GV",
+            aircraft_type="GLF5",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,  # Private operation
+            registration="N550GV",
+            state=AircraftState(
+                position=Position3D(latitude=40.8495, longitude=-74.0620, altitude_msl=9.0),
+                velocity=Velocity3D(ground_speed=12, vertical_speed=0, track=190),
+                heading=190.0,
+                indicated_airspeed=0,
+                fuel_remaining=25000,
+                gross_weight=75000,
+            ),
+            phase=FlightPhase.TAXI_OUT,
+            squawk_code="4501",
+        )
+    )
+
+    # N750XL - Citation X, climbing out of TEB, 4000ft
+    aircraft_list.append(
+        Aircraft(
+            callsign="N750XL",
+            aircraft_type="C750",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N750XL",
+            state=AircraftState(
+                position=Position3D(latitude=40.88, longitude=-74.10, altitude_msl=4000),
+                velocity=Velocity3D(ground_speed=220, vertical_speed=2000, track=280),
+                heading=280.0,
+                indicated_airspeed=200,
+                fuel_remaining=12000,
+                gross_weight=32000,
+            ),
+            phase=FlightPhase.CLIMB,
+            squawk_code="4502",
+            assigned_altitude=8000,
+            cleared_altitude=8000,
+        )
+    )
+
+    # N350CL - Challenger 350, inbound to TEB, descending through FL180
+    aircraft_list.append(
+        Aircraft(
+            callsign="N350CL",
+            aircraft_type="CL35",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N350CL",
+            state=AircraftState(
+                position=Position3D(latitude=41.05, longitude=-74.20, altitude_msl=18000),
+                velocity=Velocity3D(ground_speed=280, vertical_speed=-1500, track=150),
+                heading=150.0,
+                indicated_airspeed=250,
+                fuel_remaining=8000,
+                gross_weight=35000,
+            ),
+            phase=FlightPhase.DESCENT,
+            squawk_code="4503",
+            assigned_altitude=6000,
+            cleared_altitude=6000,
+        )
+    )
+
+    # N300EP - Phenom 300, on RNAV approach RWY 01 TEB, 5nm out
+    aircraft_list.append(
+        Aircraft(
+            callsign="N300EP",
+            aircraft_type="E55P",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N300EP",
+            state=AircraftState(
+                position=Position3D(latitude=40.78, longitude=-74.05, altitude_msl=1800),
+                velocity=Velocity3D(ground_speed=120, vertical_speed=-500, track=10),
+                heading=10.0,
+                indicated_airspeed=120,
+                fuel_remaining=3500,
+                gross_weight=16000,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="4504",
+            assigned_altitude=0,
+        )
+    )
+
+    # EJA456 - NetJets Challenger 300, cruise FL400 (overflight)
+    aircraft_list.append(
+        Aircraft(
+            callsign="EJA456",
+            aircraft_type="CL30",
+            category=AircraftCategory.LARGE,
+            airline_icao="EJA",  # NetJets
+            registration="N456QS",
+            state=AircraftState(
+                position=Position3D(latitude=40.75, longitude=-73.95, altitude_msl=40000),
+                velocity=Velocity3D(ground_speed=460, vertical_speed=0, track=60),
+                heading=60.0,
+                indicated_airspeed=280,
+                true_airspeed=460,
+                mach=0.80,
+                fuel_remaining=9000,
+                gross_weight=35000,
+            ),
+            phase=FlightPhase.CRUISE,
+            squawk_code="4505",
+            assigned_altitude=40000,
+        )
+    )
+
+    # N100FX - Flexjet Legacy 450, preflight at TEB gate
+    aircraft_list.append(
+        Aircraft(
+            callsign="LXJ100",
+            aircraft_type="E545",
+            category=AircraftCategory.LARGE,
+            airline_icao="LXJ",  # Flexjet
+            registration="N100FX",
+            state=AircraftState(
+                position=Position3D(latitude=40.8505, longitude=-74.0595, altitude_msl=9.0),
+                velocity=Velocity3D(ground_speed=0, vertical_speed=0, track=10),
+                heading=10.0,
+                indicated_airspeed=0,
+                fuel_remaining=10000,
+                gross_weight=38000,
+            ),
+            phase=FlightPhase.PREFLIGHT,
+            squawk_code="4506",
+        )
+    )
+
     return aircraft_list
 
 
@@ -905,10 +1043,22 @@ async def run_demo(duration_seconds: float = 60.0, time_scale: float = 10.0) -> 
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add JFK
+    # Add NY Metro airports
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]Added airport:[/green] {jfk.icao} - {jfk.name}")
+
+    ewr = create_kewr()
+    engine.add_airport(ewr)
+    console.print(f"[green]Added airport:[/green] {ewr.icao} - {ewr.name}")
+
+    lga = create_klga()
+    engine.add_airport(lga)
+    console.print(f"[green]Added airport:[/green] {lga.icao} - {lga.name}")
+
+    teb = create_kteb()
+    engine.add_airport(teb)
+    console.print(f"[green]Added airport:[/green] {teb.icao} - {teb.name}")
 
     # Add demo aircraft
     for aircraft in create_demo_aircraft():
@@ -971,10 +1121,22 @@ async def run_expanded_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add JFK
+    # Add NY Metro airports
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    ewr = create_kewr()
+    engine.add_airport(ewr)
+    console.print(f"[green]+ Airport:[/green] {ewr.icao} - {ewr.name}")
+
+    lga = create_klga()
+    engine.add_airport(lga)
+    console.print(f"[green]+ Airport:[/green] {lga.icao} - {lga.name}")
+
+    teb = create_kteb()
+    engine.add_airport(teb)
+    console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
 
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
@@ -1310,10 +1472,22 @@ async def run_mas_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add JFK
+    # Add NY Metro airports
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    ewr = create_kewr()
+    engine.add_airport(ewr)
+    console.print(f"[green]+ Airport:[/green] {ewr.icao} - {ewr.name}")
+
+    lga = create_klga()
+    engine.add_airport(lga)
+    console.print(f"[green]+ Airport:[/green] {lga.icao} - {lga.name}")
+
+    teb = create_kteb()
+    engine.add_airport(teb)
+    console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
 
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
@@ -1614,10 +1788,22 @@ async def run_tui_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add JFK
+    # Add NY Metro airports
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    ewr = create_kewr()
+    engine.add_airport(ewr)
+    console.print(f"[green]+ Airport:[/green] {ewr.icao} - {ewr.name}")
+
+    lga = create_klga()
+    engine.add_airport(lga)
+    console.print(f"[green]+ Airport:[/green] {lga.icao} - {lga.name}")
+
+    teb = create_kteb()
+    engine.add_airport(teb)
+    console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
 
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
@@ -1727,6 +1913,25 @@ async def run_tui_demo(
     )
     console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active")
 
+    # Create arrival scheduler for staggered arrivals
+    from atcsim.demo.arrival_scheduler import ArrivalScheduler, ArrivalSchedulerConfig
+
+    arrival_config = ArrivalSchedulerConfig(
+        min_spawn_interval=90.0,   # 1.5 minutes between spawns
+        max_spawn_interval=180.0,  # 3 minutes between spawns
+        max_arrivals=25,           # Max concurrent arrivals
+    )
+    arrival_scheduler = ArrivalScheduler(config=arrival_config)
+
+    # Add existing callsigns to avoid duplicates
+    existing_callsigns = [ac.callsign for ac in aircraft_list]
+    arrival_scheduler.add_existing_callsigns(existing_callsigns)
+
+    # Pre-schedule some arrivals to start coming in immediately
+    arrival_scheduler.pre_schedule(count=5, start_time=60.0)  # Start after 1 minute
+
+    console.print(f"[green]+ Arrivals:[/green] {len(arrival_scheduler.get_scheduled())} scheduled")
+
     console.print()
     console.print(f"[bold]MAS Status:[/bold] {engine.agent_count} agents registered")
     console.print()
@@ -1740,17 +1945,9 @@ async def run_tui_demo(
     # RUN TUI
     # =========================================================================
 
-    # Configure radar scope for the JFK area
-    radar_config = RadarScopeConfig(
-        width=60,
-        height=20,
-        lat_min=40.5,
-        lat_max=41.5,
-        lon_min=-74.5,
-        lon_max=-73.3,
-        show_data_blocks=True,
-        show_airport_marker=True,
-    )
+    # Use default radar config (120x34, centered on JFK/LGA/EWR)
+    # The default config in tui/config.py has proper bounds for NY TRACON
+    radar_config = None  # Will use DEFAULT_RADAR_CONFIG
 
     # Create TUI - use facility_controllers' inner controllers (they have tracked aircraft)
     # Also pass facility_controllers for simulation manager (phase progression, conflicts)
@@ -1762,6 +1959,7 @@ async def run_tui_demo(
         validation=validation,
         crew_scheduler=crew_scheduler,
         turnaround_manager=turnaround_manager,
+        arrival_scheduler=arrival_scheduler,
         radar_config=radar_config,
     )
 

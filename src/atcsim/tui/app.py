@@ -44,6 +44,7 @@ if TYPE_CHECKING:
     from atcsim.demo.event_scheduler import DemoEventScheduler
     from atcsim.demo.validation_collector import ValidationCollector
     from atcsim.demo.ground_demo import DemoTurnaroundManager
+    from atcsim.demo.arrival_scheduler import ArrivalScheduler
     from atcsim.agents.integration import FacilityController
 
 
@@ -67,6 +68,7 @@ class ATCSimTUI:
         validation: Optional["ValidationCollector"] = None,
         crew_scheduler: Optional["CrewScheduler"] = None,
         turnaround_manager: Optional["DemoTurnaroundManager"] = None,
+        arrival_scheduler: Optional["ArrivalScheduler"] = None,
         radar_config: Optional[RadarScopeConfig] = None,
         tui_config: Optional[TUIConfig] = None,
     ):
@@ -81,6 +83,7 @@ class ATCSimTUI:
             validation: Optional validation collector
             crew_scheduler: Optional crew scheduler
             turnaround_manager: Optional turnaround manager
+            arrival_scheduler: Optional arrival scheduler for staggered arrivals
             radar_config: Optional radar scope configuration
             tui_config: Optional TUI configuration
         """
@@ -91,12 +94,13 @@ class ATCSimTUI:
         self.validation = validation
         self.crew_scheduler = crew_scheduler
         self.turnaround_manager = turnaround_manager
+        self.arrival_scheduler = arrival_scheduler
 
         self.radar_config = radar_config or DEFAULT_RADAR_CONFIG
         self.tui_config = tui_config or DEFAULT_TUI_CONFIG
 
         self.console = Console()
-        self.radar_scope = RadarScope(self.radar_config)
+        self.radar_scope = RadarScope(self.radar_config, console=self.console)
         self.event_log = EventLog(max_entries=self.tui_config.max_event_entries)
         self.event_adapter = SimulationEventAdapter(self.event_log)
 
@@ -346,6 +350,7 @@ class ATCSimTUI:
             engine=self.engine,
             facility_controllers=self.facility_controllers,
             crew_scheduler=self.crew_scheduler,
+            arrival_scheduler=self.arrival_scheduler,
         )
 
         # Register event callback to log to TUI

@@ -453,3 +453,282 @@ def create_kjfk() -> Airport:
         operating_hours="24HR",
         time_zone="America/New_York",
     )
+
+
+def create_kewr() -> Airport:
+    """
+    Create the EWR airport model with accurate data.
+
+    Newark Liberty International Airport - second busiest in NY metro area.
+    Two parallel runway pairs (04L/22R, 04R/22L). No 11/29 runway exists.
+
+    Data verified by airline captain and ATC specialist review.
+    """
+    # EWR reference position (airport reference point)
+    ewr_arp = Position3D(
+        latitude=40.6895,
+        longitude=-74.1745,
+        altitude_msl=18.0,
+    )
+
+    # Create runway 04L/22R (primary parallel - 11,000 ft)
+    rwy_04l_22r = Runway(
+        identifier="04L/22R",
+        length=11000,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="04L",
+            heading=44.0,
+            threshold_position=Position3D(40.6703, -74.2075, 18),
+            threshold_elevation=18,
+            ils=ILSData(frequency="110.75", course=44.0, identifier="IEWR"),
+        ),
+        secondary_end=RunwayEnd(
+            designator="22R",
+            heading=224.0,
+            threshold_position=Position3D(40.7078, -74.1412, 17),
+            threshold_elevation=17,
+            ils=ILSData(frequency="108.95", course=224.0, identifier="IESS"),
+        ),
+    )
+
+    # Create runway 04R/22L (secondary parallel - 10,000 ft)
+    rwy_04r_22l = Runway(
+        identifier="04R/22L",
+        length=10000,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="04R",
+            heading=44.0,
+            threshold_position=Position3D(40.6760, -74.2017, 18),
+            threshold_elevation=18,
+            ils=ILSData(frequency="111.30", course=44.0, identifier="IEQS"),
+        ),
+        secondary_end=RunwayEnd(
+            designator="22L",
+            heading=224.0,
+            threshold_position=Position3D(40.7135, -74.1358, 17),
+            threshold_elevation=17,
+            ils=ILSData(frequency="110.30", course=224.0, identifier="IJBX"),
+        ),
+    )
+
+    # Frequencies (verified by airline captain)
+    frequencies = [
+        AirportFrequency("115.10", "EWR ATIS", "ATIS"),
+        AirportFrequency("118.85", "Newark Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.80", "Newark Ground", "GROUND"),
+        AirportFrequency("118.30", "Newark Tower", "TOWER"),
+        AirportFrequency("127.85", "Newark Approach", "APPROACH"),
+        AirportFrequency("119.20", "Newark Departure", "DEPARTURE"),
+    ]
+
+    return Airport(
+        icao="KEWR",
+        iata="EWR",
+        faa_id="EWR",
+        name="Newark Liberty International Airport",
+        position=ewr_arp,
+        elevation=18.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_B,
+        runways={
+            "04L/22R": rwy_04l_22r,
+            "04R/22L": rwy_04r_22l,
+        },
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_klga() -> Airport:
+    """
+    Create the LGA airport model with accurate data.
+
+    LaGuardia Airport - primarily serves domestic traffic.
+    Two intersecting runways (04/22, 13/31). No ILS on runway 04.
+
+    Data verified by airline captain and ATC specialist review.
+    """
+    # LGA reference position (airport reference point)
+    lga_arp = Position3D(
+        latitude=40.7769,
+        longitude=-73.8740,
+        altitude_msl=22.0,
+    )
+
+    # Create runway 04/22 (7,001 ft) - NO ILS on 04, ILS on 22 only
+    rwy_04_22 = Runway(
+        identifier="04/22",
+        length=7001,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="04",
+            heading=44.0,
+            threshold_position=Position3D(40.7672, -73.8917, 22),
+            threshold_elevation=22,
+            ils=None,  # No ILS on runway 04 - RNAV only
+        ),
+        secondary_end=RunwayEnd(
+            designator="22",
+            heading=224.0,
+            threshold_position=Position3D(40.7865, -73.8563, 22),
+            threshold_elevation=22,
+            ils=ILSData(frequency="111.10", course=224.0, identifier="ILGA"),
+        ),
+    )
+
+    # Create runway 13/31 (7,003 ft)
+    rwy_13_31 = Runway(
+        identifier="13/31",
+        length=7003,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="13",
+            heading=134.0,
+            threshold_position=Position3D(40.7892, -73.8883, 22),
+            threshold_elevation=22,
+            ils=ILSData(frequency="108.50", course=134.0, identifier="IBLI"),
+        ),
+        secondary_end=RunwayEnd(
+            designator="31",
+            heading=314.0,
+            threshold_position=Position3D(40.7645, -73.8597, 22),
+            threshold_elevation=22,
+            ils=ILSData(frequency="110.90", course=314.0, identifier="IRVR"),
+        ),
+    )
+
+    # Frequencies (verified by airline captain - ATIS is 127.60, not 125.95)
+    frequencies = [
+        AirportFrequency("127.60", "LGA ATIS", "ATIS"),
+        AirportFrequency("135.20", "LaGuardia Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.70", "LaGuardia Ground", "GROUND"),
+        AirportFrequency("118.70", "LaGuardia Tower", "TOWER"),
+        AirportFrequency("120.80", "LaGuardia Approach", "APPROACH"),
+        AirportFrequency("125.95", "LaGuardia Departure", "DEPARTURE"),
+    ]
+
+    return Airport(
+        icao="KLGA",
+        iata="LGA",
+        faa_id="LGA",
+        name="LaGuardia Airport",
+        position=lga_arp,
+        elevation=22.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_B,
+        runways={
+            "04/22": rwy_04_22,
+            "13/31": rwy_13_31,
+        },
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_kteb() -> Airport:
+    """
+    Create the TEB airport model with accurate data.
+
+    Teterboro Airport - busiest general aviation airport in the US.
+    Handles corporate jets, business aviation, and private aircraft.
+    Two runways (01/19, 06/24). No ILS - VOR/RNAV approaches only.
+
+    Class D airspace within Class B (NYC).
+    """
+    # TEB reference position (airport reference point)
+    teb_arp = Position3D(
+        latitude=40.8501,
+        longitude=-74.0608,
+        altitude_msl=9.0,
+    )
+
+    # Create runway 01/19 (7,000 ft) - primary runway
+    rwy_01_19 = Runway(
+        identifier="01/19",
+        length=7000,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="01",
+            heading=10.0,
+            threshold_position=Position3D(40.8401, -74.0638, 9),
+            threshold_elevation=9,
+            ils=None,  # No ILS - RNAV and VOR approaches only
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="19",
+            heading=190.0,
+            threshold_position=Position3D(40.8601, -74.0578, 9),
+            threshold_elevation=9,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 06/24 (6,013 ft)
+    rwy_06_24 = Runway(
+        identifier="06/24",
+        length=6013,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="06",
+            heading=60.0,
+            threshold_position=Position3D(40.8467, -74.0708, 9),
+            threshold_elevation=9,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="24",
+            heading=240.0,
+            threshold_position=Position3D(40.8535, -74.0508, 9),
+            threshold_elevation=9,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("114.20", "TEB ATIS", "ATIS"),
+        AirportFrequency("118.15", "Teterboro Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.90", "Teterboro Ground", "GROUND"),
+        AirportFrequency("119.50", "Teterboro Tower", "TOWER"),
+        AirportFrequency("120.80", "New York Approach (TEB)", "APPROACH"),
+        AirportFrequency("125.05", "New York Departure (TEB)", "DEPARTURE"),
+    ]
+
+    return Airport(
+        icao="KTEB",
+        iata="TEB",
+        faa_id="TEB",
+        name="Teterboro Airport",
+        position=teb_arp,
+        elevation=9.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_D,  # Class D within Class B
+        runways={
+            "01/19": rwy_01_19,
+            "06/24": rwy_06_24,
+        },
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
