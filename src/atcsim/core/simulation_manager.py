@@ -35,6 +35,7 @@ from atcsim.atc.geometric_cd import (
 from atcsim.atc.safety_alerts import SafetyAlert, AlertType, AlertSeverity
 from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
 from atcsim.entities.clearance import ClearanceDelivery, Clearance, ClearanceType
+import math
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
@@ -43,6 +44,17 @@ if TYPE_CHECKING:
     from atcsim.demo.arrival_scheduler import ArrivalScheduler
 
 logger = logging.getLogger(__name__)
+
+# Airport positions for controller routing (lat, lon)
+AIRPORT_POSITIONS = {
+    "JFK": (40.6398, -73.7789),
+    "EWR": (40.6895, -74.1745),
+    "LGA": (40.7769, -73.8740),
+    "TEB": (40.8501, -74.0608),
+    "HPN": (41.0670, -73.7076),
+    "FRG": (40.7288, -73.4134),
+    "CDW": (40.8752, -74.2814),
+}
 
 
 @dataclass
@@ -121,6 +133,54 @@ class SimulationManager:
         # Last update tracking
         self._last_conflict_check = 0.0
         self._conflict_check_interval = 5.0  # Check every 5 sim seconds
+
+        # Build controller lookup for request routing
+        self._controller_lookup: dict[str, dict[str, "FacilityController"]] = {}
+        self._tracon_approach: Optional["FacilityController"] = None
+        self._tracon_departure: Optional["FacilityController"] = None
+        self._build_controller_lookup()
+
+    def _build_controller_lookup(self) -> None:
+        """Build lookup dictionary for routing requests to controllers by facility."""
+        self._controller_lookup.clear()
+
+        for fc in self.facility_controllers:
+            facility = fc.controller.facility
+            pos_id = fc.position_id
+
+            # Categorize by position type
+            if "APP" in pos_id:
+                if self._tracon_approach is None:
+                    self._tracon_approach = fc
+            elif "DEP" in pos_id:
+                if self._tracon_departure is None:
+                    self._tracon_departure = fc
+            else:
+                # Tower controller - categorize by LC/GC/TWR
+                if facility not in self._controller_lookup:
+                    self._controller_lookup[facility] = {}
+                if "_LC" in pos_id:
+                    self._controller_lookup[facility]["LC"] = fc
+                elif "_GC" in pos_id:
+                    self._controller_lookup[facility]["GC"] = fc
+                elif "_TWR" in pos_id:
+                    self._controller_lookup[facility]["TWR"] = fc
+
+    def _determine_nearest_airport(self, aircraft: Aircraft) -> str:
+        """Determine the nearest airport for an aircraft based on its position."""
+        pos = aircraft.state.position
+        ac_lat, ac_lon = pos.latitude, pos.longitude
+
+        min_dist = float('inf')
+        nearest = "JFK"  # Default
+
+        for airport, (apt_lat, apt_lon) in AIRPORT_POSITIONS.items():
+            dist = math.sqrt((ac_lat - apt_lat) ** 2 + (ac_lon - apt_lon) ** 2)
+            if dist < min_dist:
+                min_dist = dist
+                nearest = airport
+
+        return nearest
 
     def _add_event(
         self,
@@ -246,44 +306,55 @@ class SimulationManager:
         return results
 
     def _route_request_to_controller(self, request: PendingRequest) -> None:
-        """Route a pilot request to the appropriate controller."""
+        """Route a pilot request to the appropriate controller based on aircraft location."""
         if not self.facility_controllers:
             return
 
-        # Determine which controller should handle this request
-        # based on request type
         from atcsim.agents.proactive_behavior import RequestType
 
-        controller_idx = 1  # Default to ground
+        # Find the aircraft to determine its airport
+        aircraft = self.engine.get_aircraft(request.callsign)
+        if not aircraft:
+            return
 
-        if request.request_type == RequestType.PUSHBACK:
-            controller_idx = 1  # Ground
-        elif request.request_type == RequestType.TAXI:
-            controller_idx = 1  # Ground
-        elif request.request_type == RequestType.TAKEOFF:
-            controller_idx = 0  # Local/Tower
+        airport = self._determine_nearest_airport(aircraft)
+        fc: Optional["FacilityController"] = None
+
+        # Route to appropriate controller based on request type and airport
+        if request.request_type in (RequestType.PUSHBACK, RequestType.TAXI):
+            # Ground controller at this airport
+            fc = self._controller_lookup.get(airport, {}).get("GC")
+            if not fc:
+                fc = self._controller_lookup.get(airport, {}).get("TWR")
+        elif request.request_type in (RequestType.TAKEOFF, RequestType.LANDING):
+            # Local/Tower controller at this airport
+            fc = self._controller_lookup.get(airport, {}).get("LC")
+            if not fc:
+                fc = self._controller_lookup.get(airport, {}).get("TWR")
         elif request.request_type == RequestType.ALTITUDE:
-            controller_idx = 3  # Departure
-        elif request.request_type == RequestType.DESCENT:
-            controller_idx = 2  # Approach
-        elif request.request_type == RequestType.APPROACH:
-            controller_idx = 2  # Approach
-        elif request.request_type == RequestType.LANDING:
-            controller_idx = 0  # Local/Tower
+            # Departure controller (TRACON)
+            fc = self._tracon_departure
+        elif request.request_type in (RequestType.DESCENT, RequestType.APPROACH):
+            # Approach controller (TRACON)
+            fc = self._tracon_approach
 
-        if controller_idx < len(self.facility_controllers):
-            fc = self.facility_controllers[controller_idx]
+        if not fc:
+            # Fallback to first available controller
+            if self.facility_controllers:
+                fc = self.facility_controllers[0]
+            else:
+                return
 
-            # Convert to PilotRequest and add to controller's queue
-            pilot_request = create_pilot_request_from_pending(request)
+        # Convert to PilotRequest and add to controller's queue
+        pilot_request = create_pilot_request_from_pending(request)
 
-            # Queue the request for the controller
-            fc.controller.receive_request(pilot_request)
+        # Queue the request for the controller
+        fc.controller.receive_request(pilot_request)
 
-            logger.debug(
-                f"Routed {request.request_type.name} request from "
-                f"{request.callsign} to {fc.position_id}"
-            )
+        logger.debug(
+            f"Routed {request.request_type.name} request from "
+            f"{request.callsign} to {fc.position_id}"
+        )
 
     def _handle_conflict(self, conflict: ConflictResult) -> None:
         """Handle a detected conflict."""

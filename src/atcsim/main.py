@@ -57,7 +57,9 @@ try:
         DemoTurnaroundManager,
         create_demo_turnaround_manager,
     )
+    from atcsim.demo.arrival_scheduler import ArrivalScheduler, ArrivalSchedulerConfig
     from atcsim.atc.safety_alerts import SafetyAlert, AlertType, AlertSeverity
+    from atcsim.core.simulation_manager import SimulationManager
     MAS_DEMO_AVAILABLE = True
 except ImportError:
     pass  # MAS_DEMO_AVAILABLE stays False
@@ -3023,16 +3025,15 @@ async def run_mas_demo(
     def handle_weather_change(event: DemoEvent) -> None:
         """Update weather state based on event."""
         logger.info(f"WEATHER: {event.description}")
-        if coordinator.weather_model:
-            # Transition weather based on event type
-            if event.event_type == DemoEventType.IFR_CONDITIONS:
-                # Force weather to IFR
-                coordinator.weather_model.state.ceiling_ft = event.data.get("ceiling_ft", 800)
-                coordinator.weather_model.state.visibility_sm = event.data.get("visibility_sm", 2)
-            elif event.event_type == DemoEventType.VFR_RESTORED:
-                # Force weather to VFR
-                coordinator.weather_model.state.ceiling_ft = event.data.get("ceiling_ft", 5000)
-                coordinator.weather_model.state.visibility_sm = event.data.get("visibility_sm", 10)
+        # Log weather transition (actual weather model integration TBD)
+        if event.event_type == DemoEventType.IFR_CONDITIONS:
+            ceiling = event.data.get("ceiling_ft", 800)
+            visibility = event.data.get("visibility_sm", 2)
+            logger.warning(f"IFR CONDITIONS: Ceiling {ceiling}ft, Visibility {visibility}sm")
+        elif event.event_type == DemoEventType.VFR_RESTORED:
+            ceiling = event.data.get("ceiling_ft", 5000)
+            visibility = event.data.get("visibility_sm", 10)
+            logger.info(f"VFR RESTORED: Ceiling {ceiling}ft, Visibility {visibility}sm")
 
     def handle_irops(event: DemoEvent) -> None:
         """Handle irregular operations declaration."""
@@ -3073,6 +3074,37 @@ async def run_mas_demo(
     )
     console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active (JFK/EWR/LGA/TEB)")
 
+    # Create arrival scheduler for dynamic arrivals
+    arrival_config = ArrivalSchedulerConfig(
+        min_spawn_interval=90.0,   # 1.5 minutes between spawns
+        max_spawn_interval=180.0,  # 3 minutes between spawns
+        max_arrivals=25,           # Max concurrent arrivals
+    )
+    arrival_scheduler = ArrivalScheduler(config=arrival_config)
+    existing_callsigns = [ac.callsign for ac in aircraft_list]
+    arrival_scheduler.add_existing_callsigns(existing_callsigns)
+    arrival_scheduler.pre_schedule(count=5, start_time=60.0)
+    console.print(f"[green]+ Arrivals:[/green] Scheduler ready (max {arrival_config.max_arrivals} concurrent)")
+
+    # Create simulation manager for flight progression and conflict detection
+    sim_manager = SimulationManager(
+        engine=engine,
+        facility_controllers=facility_controllers,
+        crew_scheduler=crew_scheduler,
+        arrival_scheduler=arrival_scheduler,
+    )
+
+    # Issue initial clearances so aircraft can progress
+    clearances_issued = sim_manager.issue_initial_clearances(aircraft_list)
+    console.print(f"[green]+ Clearances:[/green] {clearances_issued} initial clearances issued")
+
+    # Register event callback for simulation events
+    def on_sim_event(event):
+        if event.severity in ("WARNING", "CRITICAL"):
+            logger.warning(f"SIM_EVENT: {event.description}")
+
+    sim_manager.on_event = on_sim_event
+
     console.print()
     console.print(f"[bold]MAS Status:[/bold] {engine.agent_count} agents registered")
     console.print()
@@ -3099,6 +3131,9 @@ async def run_mas_demo(
             crew_scheduler.update_time(
                 start_time + timedelta(seconds=elapsed)
             )
+
+            # Update simulation manager (flight progression, conflicts, pilot requests)
+            sim_manager.update(elapsed)
 
             # Check for triggered events
             triggered = event_scheduler.check_and_trigger(elapsed)
