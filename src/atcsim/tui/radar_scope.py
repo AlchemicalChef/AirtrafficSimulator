@@ -1,0 +1,397 @@
+"""
+Radar scope renderer for TUI display.
+
+Renders an ASCII radar display showing aircraft positions, headings,
+altitudes, and conflict warnings.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Optional
+
+from rich.text import Text
+from rich.panel import Panel
+
+from atcsim.tui.config import (
+    RadarScopeConfig,
+    DEFAULT_RADAR_CONFIG,
+    heading_to_arrow,
+    altitude_to_display,
+    vertical_speed_trend,
+    SYMBOL_DEPARTURE_GROUND,
+    SYMBOL_DEPARTURE_AIRBORNE,
+    SYMBOL_ARRIVAL,
+    SYMBOL_FINAL_APPROACH,
+    SYMBOL_HOLDING,
+    SYMBOL_EMERGENCY,
+    SYMBOL_OVERFLIGHT,
+    SYMBOL_CRUISE,
+    COLOR_DEPARTURE_GROUND,
+    COLOR_DEPARTURE_AIRBORNE,
+    COLOR_ARRIVAL,
+    COLOR_FINAL_APPROACH,
+    COLOR_HOLDING,
+    COLOR_EMERGENCY,
+    COLOR_OVERFLIGHT,
+    COLOR_CRUISE,
+    COLOR_CONFLICT,
+    COLOR_AIRPORT,
+    AIRPORTS,
+)
+
+if TYPE_CHECKING:
+    from atcsim.entities.aircraft import Aircraft, FlightPhase
+
+
+@dataclass
+class RadarTarget:
+    """A single radar target (aircraft) for rendering."""
+
+    callsign: str
+    x: int  # Screen X coordinate
+    y: int  # Screen Y coordinate
+    symbol: str
+    color: str
+    heading: float
+    altitude: float
+    vertical_speed: float
+    is_emergency: bool = False
+    is_conflict: bool = False
+    show_data_block: bool = True
+
+
+class RadarScope:
+    """
+    ASCII radar scope renderer.
+
+    Renders aircraft positions on a 2D grid with symbols, data blocks,
+    and conflict warnings.
+    """
+
+    def __init__(self, config: Optional[RadarScopeConfig] = None):
+        """
+        Initialize the radar scope.
+
+        Args:
+            config: Radar scope configuration (uses defaults if not provided)
+        """
+        self.config = config or DEFAULT_RADAR_CONFIG
+        self._canvas: list[list[str]] = []
+        self._colors: list[list[str]] = []
+        self._clear_canvas()
+
+    def _clear_canvas(self) -> None:
+        """Clear the canvas to background characters."""
+        self._canvas = [
+            [self.config.background_char] * self.config.width
+            for _ in range(self.config.height)
+        ]
+        self._colors = [
+            [''] * self.config.width
+            for _ in range(self.config.height)
+        ]
+
+    def _lat_lon_to_screen(self, lat: float, lon: float) -> tuple[int, int]:
+        """
+        Convert lat/lon coordinates to screen coordinates.
+
+        Args:
+            lat: Latitude in degrees
+            lon: Longitude in degrees
+
+        Returns:
+            (x, y) screen coordinates
+        """
+        # Normalize to 0-1 range
+        norm_lat = (lat - self.config.lat_min) / (self.config.lat_max - self.config.lat_min)
+        norm_lon = (lon - self.config.lon_min) / (self.config.lon_max - self.config.lon_min)
+
+        # Clamp to bounds
+        norm_lat = max(0.0, min(1.0, norm_lat))
+        norm_lon = max(0.0, min(1.0, norm_lon))
+
+        # Map to screen (invert Y because terminal Y grows downward)
+        x = int(norm_lon * (self.config.width - 1))
+        y = int((1.0 - norm_lat) * (self.config.height - 1))
+
+        return (x, y)
+
+    def _in_bounds(self, x: int, y: int) -> bool:
+        """Check if coordinates are within canvas bounds."""
+        return 0 <= x < self.config.width and 0 <= y < self.config.height
+
+    def _plot(self, x: int, y: int, char: str, color: str = '') -> None:
+        """Plot a character at the given position."""
+        if self._in_bounds(x, y):
+            self._canvas[y][x] = char
+            self._colors[y][x] = color
+
+    def _plot_string(self, x: int, y: int, text: str, color: str = '') -> None:
+        """Plot a string starting at the given position."""
+        for i, char in enumerate(text):
+            if self._in_bounds(x + i, y):
+                self._canvas[y][x + i] = char
+                self._colors[y][x + i] = color
+
+    def _get_aircraft_symbol(self, aircraft: "Aircraft") -> tuple[str, str]:
+        """
+        Get the symbol and color for an aircraft based on its state.
+
+        Args:
+            aircraft: The aircraft entity
+
+        Returns:
+            (symbol, color) tuple
+        """
+        from atcsim.entities.aircraft import FlightPhase
+
+        phase = aircraft.phase
+        squawk = aircraft.squawk_code
+
+        # Emergency always takes priority
+        if squawk == "7700":
+            return (SYMBOL_EMERGENCY, COLOR_EMERGENCY)
+
+        # Map flight phase to symbol and color
+        if phase in (FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+                     FlightPhase.HOLDING_SHORT):
+            return (SYMBOL_DEPARTURE_GROUND, COLOR_DEPARTURE_GROUND)
+
+        elif phase in (FlightPhase.TAKEOFF_ROLL, FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+            return (SYMBOL_DEPARTURE_AIRBORNE, COLOR_DEPARTURE_AIRBORNE)
+
+        elif phase == FlightPhase.CRUISE:
+            return (SYMBOL_CRUISE, COLOR_CRUISE)
+
+        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH):
+            return (SYMBOL_ARRIVAL, COLOR_ARRIVAL)
+
+        elif phase == FlightPhase.FINAL_APPROACH:
+            return (SYMBOL_FINAL_APPROACH, COLOR_FINAL_APPROACH)
+
+        elif phase in (FlightPhase.LANDING_ROLL, FlightPhase.TAXI_IN, FlightPhase.PARKED):
+            return (SYMBOL_DEPARTURE_GROUND, COLOR_DEPARTURE_GROUND)
+
+        elif phase == FlightPhase.HOLDING:
+            return (SYMBOL_HOLDING, COLOR_HOLDING)
+
+        else:
+            return (SYMBOL_OVERFLIGHT, COLOR_OVERFLIGHT)
+
+    def _draw_airport_markers(self) -> None:
+        """Draw airport reference markers for JFK, LGA, and EWR."""
+        if not self.config.show_airport_marker:
+            return
+
+        for airport_code, (lat, lon, marker) in AIRPORTS.items():
+            x, y = self._lat_lon_to_screen(lat, lon)
+
+            # Draw the marker centered
+            marker_start = x - len(marker) // 2
+            self._plot_string(marker_start, y, marker, COLOR_AIRPORT)
+
+    def _draw_data_block(
+        self,
+        target: RadarTarget,
+        offset_x: int = 1,
+        offset_y: int = 0,
+    ) -> None:
+        """
+        Draw the data block for an aircraft.
+
+        Data block format:
+            AAL123↗     (callsign + direction)
+            350↑        (altitude + trend)
+        """
+        if not target.show_data_block:
+            return
+
+        # Line 1: Callsign + direction arrow
+        arrow = heading_to_arrow(target.heading)
+        line1 = f"{target.callsign}{arrow}"
+
+        # Line 2: Altitude + trend
+        alt_str = altitude_to_display(target.altitude)
+        trend = vertical_speed_trend(target.vertical_speed)
+        line2 = f"{alt_str}{trend}"
+
+        # Determine position (to the right of symbol by default)
+        block_x = target.x + offset_x
+        block_y = target.y + offset_y
+
+        # Adjust if too close to right edge
+        if block_x + len(line1) >= self.config.width:
+            block_x = target.x - len(line1) - 1
+
+        # Draw lines
+        color = COLOR_CONFLICT if target.is_conflict else target.color
+        if target.is_emergency:
+            color = COLOR_EMERGENCY
+
+        self._plot_string(block_x, block_y, line1, color)
+        if self._in_bounds(block_x, block_y + 1):
+            self._plot_string(block_x, block_y + 1, line2, color)
+
+    def render(
+        self,
+        aircraft_list: list["Aircraft"],
+        conflict_callsigns: Optional[set[str]] = None,
+    ) -> Panel:
+        """
+        Render the radar scope with all aircraft.
+
+        Args:
+            aircraft_list: List of aircraft to display
+            conflict_callsigns: Set of callsigns currently in conflict
+
+        Returns:
+            Rich Panel containing the rendered scope
+        """
+        conflict_callsigns = conflict_callsigns or set()
+
+        # Clear canvas
+        self._clear_canvas()
+
+        # Draw airport markers
+        self._draw_airport_markers()
+
+        # Sort aircraft by altitude (draw low first, high on top)
+        sorted_aircraft = sorted(
+            aircraft_list,
+            key=lambda a: a.state.position.altitude_msl
+        )
+
+        # Build radar targets
+        targets: list[RadarTarget] = []
+
+        for ac in sorted_aircraft:
+            x, y = self._lat_lon_to_screen(
+                ac.state.position.latitude,
+                ac.state.position.longitude,
+            )
+
+            # Skip if outside viewport (with some margin)
+            if not self._in_bounds(x, y):
+                continue
+
+            symbol, color = self._get_aircraft_symbol(ac)
+            is_conflict = ac.callsign in conflict_callsigns
+            is_emergency = ac.squawk_code == "7700"
+
+            target = RadarTarget(
+                callsign=ac.callsign,
+                x=x,
+                y=y,
+                symbol=symbol,
+                color=color,
+                heading=ac.state.heading,
+                altitude=ac.state.position.altitude_msl,
+                vertical_speed=ac.state.velocity.vertical_speed,
+                is_emergency=is_emergency,
+                is_conflict=is_conflict,
+                show_data_block=self.config.show_data_blocks,
+            )
+            targets.append(target)
+
+        # Draw targets (symbols first, then data blocks to avoid overlap)
+        for target in targets:
+            # Use conflict color if in conflict
+            color = COLOR_CONFLICT if target.is_conflict else target.color
+            if target.is_emergency:
+                color = COLOR_EMERGENCY
+
+            self._plot(target.x, target.y, target.symbol, color)
+
+        # Draw data blocks (on second pass to layer on top)
+        for target in targets:
+            self._draw_data_block(target)
+
+        # Convert canvas to Rich Text
+        return self._canvas_to_panel()
+
+    def _canvas_to_panel(self) -> Panel:
+        """Convert the canvas to a Rich Panel with Text."""
+        text = Text()
+
+        for y, row in enumerate(self._canvas):
+            for x, char in enumerate(row):
+                color = self._colors[y][x]
+                if color:
+                    text.append(char, style=color)
+                else:
+                    text.append(char)
+
+            # Add newline except for last row
+            if y < len(self._canvas) - 1:
+                text.append('\n')
+
+        return Panel(
+            text,
+            title="NY TRACON (JFK/LGA/EWR)",
+            border_style="green",
+            padding=(0, 0),
+        )
+
+    def render_simple(
+        self,
+        aircraft_list: list["Aircraft"],
+        conflict_callsigns: Optional[set[str]] = None,
+    ) -> Text:
+        """
+        Render just the Text content without Panel wrapper.
+
+        Useful for embedding in other layouts.
+        """
+        conflict_callsigns = conflict_callsigns or set()
+
+        # Clear and render
+        self._clear_canvas()
+        self._draw_airport_markers()
+
+        sorted_aircraft = sorted(
+            aircraft_list,
+            key=lambda a: a.state.position.altitude_msl
+        )
+
+        for ac in sorted_aircraft:
+            x, y = self._lat_lon_to_screen(
+                ac.state.position.latitude,
+                ac.state.position.longitude,
+            )
+
+            if not self._in_bounds(x, y):
+                continue
+
+            symbol, color = self._get_aircraft_symbol(ac)
+            is_conflict = ac.callsign in conflict_callsigns
+            is_emergency = ac.squawk_code == "7700"
+
+            # Plot with appropriate color
+            plot_color = color
+            if is_conflict:
+                plot_color = COLOR_CONFLICT
+            if is_emergency:
+                plot_color = COLOR_EMERGENCY
+
+            self._plot(x, y, symbol, plot_color)
+
+            # Simplified data block (just callsign)
+            if self.config.show_data_blocks:
+                arrow = heading_to_arrow(ac.state.heading)
+                label = f"{ac.callsign[:6]}{arrow}"
+                self._plot_string(x + 1, y, label, plot_color)
+
+        # Convert to Text
+        text = Text()
+        for y, row in enumerate(self._canvas):
+            for x, char in enumerate(row):
+                color = self._colors[y][x]
+                if color:
+                    text.append(char, style=color)
+                else:
+                    text.append(char)
+            if y < len(self._canvas) - 1:
+                text.append('\n')
+
+        return text

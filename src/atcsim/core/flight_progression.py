@@ -1,0 +1,287 @@
+"""
+Flight Progression Manager.
+
+Handles automatic flight phase transitions based on aircraft state,
+position, altitude, and speed. Makes the simulation actually progress
+through realistic flight phases.
+"""
+
+from __future__ import annotations
+
+import logging
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Optional, Callable
+from enum import Enum
+
+from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
+
+if TYPE_CHECKING:
+    from atcsim.core.engine import SimulationEngine
+
+logger = logging.getLogger(__name__)
+
+
+# JFK reference point for distance calculations
+JFK_POSITION = Position3D(latitude=40.6413, longitude=-73.7781, altitude_msl=13.0)
+
+# Runway thresholds (approximate)
+RUNWAY_13L_THRESHOLD = Position3D(latitude=40.6505, longitude=-73.7945, altitude_msl=13.0)
+RUNWAY_31L_THRESHOLD = Position3D(latitude=40.6275, longitude=-73.7615, altitude_msl=13.0)
+
+
+@dataclass
+class ProgressionConfig:
+    """Configuration for flight progression."""
+
+    # Ground operations timing (seconds)
+    min_pushback_time: float = 120.0  # 2 minutes
+    min_taxi_time: float = 180.0  # 3 minutes
+
+    # Altitude thresholds (feet)
+    initial_climb_altitude: float = 1500.0
+    climb_altitude: float = 10000.0
+    cruise_altitude: float = 18000.0
+    descent_start_distance: float = 80.0  # nm from destination
+    approach_altitude: float = 6000.0
+    final_approach_altitude: float = 2500.0
+
+    # Speed thresholds (knots)
+    rotation_speed: float = 150.0
+    landing_rollout_speed: float = 60.0
+    taxi_speed: float = 25.0
+
+    # Distance thresholds (nm)
+    final_approach_distance: float = 8.0
+    runway_threshold_distance: float = 0.5
+
+
+class FlightProgressionManager:
+    """
+    Manages automatic flight phase transitions.
+
+    Monitors aircraft state and transitions phases based on:
+    - Position relative to airport/runway
+    - Altitude
+    - Speed
+    - Time in phase
+    """
+
+    def __init__(
+        self,
+        config: Optional[ProgressionConfig] = None,
+        airport_position: Optional[Position3D] = None,
+    ):
+        """
+        Initialize the progression manager.
+
+        Args:
+            config: Progression configuration
+            airport_position: Reference airport position
+        """
+        self.config = config or ProgressionConfig()
+        self.airport_position = airport_position or JFK_POSITION
+
+        # Track time in current phase for each aircraft
+        self._phase_start_times: dict[str, float] = {}
+
+        # Callbacks for phase changes
+        self._on_phase_change: list[Callable[[Aircraft, FlightPhase, FlightPhase], None]] = []
+
+    def register_phase_change_callback(
+        self,
+        callback: Callable[[Aircraft, FlightPhase, FlightPhase], None],
+    ) -> None:
+        """Register a callback for phase changes."""
+        self._on_phase_change.append(callback)
+
+    def update(self, aircraft: Aircraft, sim_time: float) -> Optional[FlightPhase]:
+        """
+        Check and update aircraft phase if transition is needed.
+
+        Args:
+            aircraft: Aircraft to check
+            sim_time: Current simulation time in seconds
+
+        Returns:
+            New phase if transition occurred, None otherwise
+        """
+        callsign = aircraft.callsign
+        current_phase = aircraft.phase
+
+        # Track phase start time
+        if callsign not in self._phase_start_times:
+            self._phase_start_times[callsign] = sim_time
+
+        time_in_phase = sim_time - self._phase_start_times[callsign]
+
+        # Determine new phase based on current phase
+        new_phase = self._check_transition(aircraft, time_in_phase)
+
+        if new_phase and new_phase != current_phase:
+            old_phase = aircraft.phase
+            aircraft.phase = new_phase
+            self._phase_start_times[callsign] = sim_time
+
+            logger.info(f"{callsign}: {old_phase.name} → {new_phase.name}")
+
+            # Notify callbacks
+            for callback in self._on_phase_change:
+                try:
+                    callback(aircraft, old_phase, new_phase)
+                except Exception as e:
+                    logger.error(f"Phase change callback error: {e}")
+
+            return new_phase
+
+        return None
+
+    def _check_transition(
+        self,
+        aircraft: Aircraft,
+        time_in_phase: float,
+    ) -> Optional[FlightPhase]:
+        """
+        Check if aircraft should transition to a new phase.
+
+        Args:
+            aircraft: Aircraft to check
+            time_in_phase: Time spent in current phase (seconds)
+
+        Returns:
+            New phase if transition needed, None otherwise
+        """
+        phase = aircraft.phase
+        state = aircraft.state
+        altitude = state.position.altitude_msl
+        speed = state.velocity.ground_speed
+
+        # Calculate distance to airport
+        distance_to_airport = state.position.distance_to(self.airport_position)
+
+        # =====================================================================
+        # DEPARTURE PROGRESSION
+        # =====================================================================
+
+        if phase == FlightPhase.PREFLIGHT:
+            # Ready for pushback after some preflight time
+            if time_in_phase >= 60.0:  # 1 minute preflight
+                return FlightPhase.PUSHBACK
+
+        elif phase == FlightPhase.PUSHBACK:
+            # Pushback complete after min time and moving slowly
+            if time_in_phase >= self.config.min_pushback_time:
+                return FlightPhase.TAXI_OUT
+
+        elif phase == FlightPhase.TAXI_OUT:
+            # Reached hold short line (simplified: after min taxi time)
+            if time_in_phase >= self.config.min_taxi_time:
+                return FlightPhase.HOLDING_SHORT
+
+        elif phase == FlightPhase.HOLDING_SHORT:
+            # Cleared for takeoff (after brief hold)
+            # In real sim, this would wait for ATC clearance
+            if time_in_phase >= 30.0:  # 30 second hold
+                return FlightPhase.TAKEOFF_ROLL
+
+        elif phase == FlightPhase.TAKEOFF_ROLL:
+            # Rotation when speed exceeds rotation speed
+            if speed >= self.config.rotation_speed:
+                return FlightPhase.INITIAL_CLIMB
+
+        elif phase == FlightPhase.INITIAL_CLIMB:
+            # Transition to climb above initial climb altitude
+            if altitude >= self.config.initial_climb_altitude:
+                return FlightPhase.CLIMB
+
+        elif phase == FlightPhase.CLIMB:
+            # Transition to cruise at cruise altitude
+            target_alt = aircraft.assigned_altitude or self.config.cruise_altitude
+            if altitude >= target_alt - 500:  # Within 500ft of target
+                return FlightPhase.CRUISE
+
+        # =====================================================================
+        # ARRIVAL PROGRESSION
+        # =====================================================================
+
+        elif phase == FlightPhase.CRUISE:
+            # Start descent when approaching destination
+            if distance_to_airport <= self.config.descent_start_distance:
+                return FlightPhase.DESCENT
+
+        elif phase == FlightPhase.DESCENT:
+            # Transition to approach at approach altitude
+            if altitude <= self.config.approach_altitude:
+                return FlightPhase.APPROACH
+
+        elif phase == FlightPhase.APPROACH:
+            # Transition to final approach
+            if altitude <= self.config.final_approach_altitude or \
+               distance_to_airport <= self.config.final_approach_distance:
+                return FlightPhase.FINAL_APPROACH
+
+        elif phase == FlightPhase.FINAL_APPROACH:
+            # Touchdown when very close to runway and low altitude
+            if distance_to_airport <= self.config.runway_threshold_distance and \
+               altitude <= 100:
+                return FlightPhase.LANDING_ROLL
+            # Also transition if altitude is essentially ground level
+            if altitude <= 50 and speed > 50:
+                return FlightPhase.LANDING_ROLL
+
+        elif phase == FlightPhase.LANDING_ROLL:
+            # Transition to taxi when slowed down
+            if speed <= self.config.taxi_speed:
+                return FlightPhase.TAXI_IN
+
+        elif phase == FlightPhase.TAXI_IN:
+            # Parked when very slow and after min taxi time
+            if speed <= 5 and time_in_phase >= self.config.min_taxi_time:
+                return FlightPhase.PARKED
+
+        # =====================================================================
+        # HOLDING
+        # =====================================================================
+
+        elif phase == FlightPhase.HOLDING:
+            # Exit holding when cleared (check for clearance)
+            # For now, exit after 5 minutes
+            if time_in_phase >= 300.0:
+                if altitude > self.config.approach_altitude:
+                    return FlightPhase.DESCENT
+                else:
+                    return FlightPhase.APPROACH
+
+        return None
+
+    def update_all(
+        self,
+        aircraft_list: list[Aircraft],
+        sim_time: float,
+    ) -> dict[str, FlightPhase]:
+        """
+        Update all aircraft phases.
+
+        Args:
+            aircraft_list: List of aircraft to update
+            sim_time: Current simulation time
+
+        Returns:
+            Dict of callsign -> new phase for aircraft that transitioned
+        """
+        transitions = {}
+        for aircraft in aircraft_list:
+            new_phase = self.update(aircraft, sim_time)
+            if new_phase:
+                transitions[aircraft.callsign] = new_phase
+        return transitions
+
+    def set_cleared_for_takeoff(self, callsign: str) -> None:
+        """Mark an aircraft as cleared for takeoff."""
+        # Reset phase timer to trigger immediate transition
+        if callsign in self._phase_start_times:
+            self._phase_start_times[callsign] -= 1000  # Force transition
+
+    def set_cleared_to_land(self, callsign: str) -> None:
+        """Mark an aircraft as cleared to land."""
+        if callsign in self._phase_start_times:
+            self._phase_start_times[callsign] -= 1000

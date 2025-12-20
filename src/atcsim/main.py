@@ -9,13 +9,16 @@ from __future__ import annotations
 import asyncio
 import logging
 import sys
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+from dataclasses import dataclass
+from typing import Optional
 
 from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 from rich.panel import Panel
 from rich.layout import Layout
+from rich.text import Text
 
 from atcsim.core.engine import SimulationEngine, SimulationConfig
 from atcsim.core.time_manager import TimeManagerConfig, TimeMode
@@ -28,17 +31,571 @@ from atcsim.entities.aircraft import (
     Velocity3D,
 )
 from atcsim.entities.airport import create_kjfk
+from atcsim.agents.controller.core import ControllerAgent
+from atcsim.agents.human_factors import ExperienceLevel, FatigueLevel
+
+# MAS and demo imports (optional, graceful fallback)
+MAS_DEMO_AVAILABLE = False
+try:
+    from atcsim.agents.integration import (
+        AircraftPilot,
+        AircraftCrewIntegration,
+        FacilityController,
+    )
+    from atcsim.agents.crew_scheduling import (
+        CrewScheduler, CrewDutyState, CrewBase, CrewStatus,
+        create_crew_member, create_crew_base,
+    )
+    from atcsim.demo.event_scheduler import DemoEventScheduler, DemoEvent, EventPhase
+    from atcsim.demo.validation_collector import ValidationCollector
+    from atcsim.demo.ground_demo import (
+        DemoTurnaroundManager,
+        create_demo_turnaround_manager,
+    )
+    MAS_DEMO_AVAILABLE = True
+except ImportError:
+    pass  # MAS_DEMO_AVAILABLE stays False
 
 
 # Setup logging
 logging.basicConfig(
-    level=logging.INFO,
+    level=logging.WARNING,  # Reduced noise for demo
     format="%(asctime)s - %(name)s - %(levelname)s - %(message)s",
 )
 logger = logging.getLogger(__name__)
 
 
 console = Console()
+
+
+@dataclass
+class GroundOperation:
+    """Represents an active ground operation at a gate."""
+
+    gate: str
+    registration: str
+    activity: str
+    minutes_remaining: int
+
+
+@dataclass
+class ControllerStatus:
+    """Status of a controller position."""
+
+    position_id: str
+    facility: str
+    tracked_count: int
+    workload: str
+
+
+def create_expanded_aircraft() -> list[Aircraft]:
+    """
+    Create an expanded aircraft fleet for the simulation.
+
+    Returns 16 aircraft at various flight phases:
+    - 6 departures (preflight to initial climb)
+    - 6 arrivals (cruise to taxi in)
+    - 2 overflights (cargo)
+    - 1 holding
+    - 1 emergency
+    """
+    aircraft_list = []
+
+    # ========== DEPARTURES (6) ==========
+
+    # AAL123 - Preflight at gate (push in 5 min)
+    aircraft_list.append(
+        Aircraft(
+            callsign="AAL123",
+            aircraft_type="B738",
+            category=AircraftCategory.LARGE,
+            airline_icao="AAL",
+            registration="N123AA",
+            state=AircraftState(
+                position=Position3D(latitude=40.6398, longitude=-73.7789, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=0, vertical_speed=0, track=134),
+                heading=134.0,
+                indicated_airspeed=0,
+                fuel_remaining=35000,
+                gross_weight=155000,
+            ),
+            phase=FlightPhase.PREFLIGHT,
+            squawk_code="1234",
+        )
+    )
+
+    # UAL201 - Pushback in progress
+    aircraft_list.append(
+        Aircraft(
+            callsign="UAL201",
+            aircraft_type="A320",
+            category=AircraftCategory.LARGE,
+            airline_icao="UAL",
+            registration="N201UA",
+            state=AircraftState(
+                position=Position3D(latitude=40.6405, longitude=-73.7795, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=3, vertical_speed=0, track=314),
+                heading=314.0,
+                indicated_airspeed=0,
+                fuel_remaining=28000,
+                gross_weight=150000,
+            ),
+            phase=FlightPhase.PUSHBACK,
+            squawk_code="1235",
+        )
+    )
+
+    # DAL789 - Taxi out to runway 31L
+    aircraft_list.append(
+        Aircraft(
+            callsign="DAL789",
+            aircraft_type="B739",
+            category=AircraftCategory.LARGE,
+            airline_icao="DAL",
+            registration="N789DL",
+            state=AircraftState(
+                position=Position3D(latitude=40.6420, longitude=-73.7820, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=15, vertical_speed=0, track=310),
+                heading=310.0,
+                indicated_airspeed=0,
+                fuel_remaining=32000,
+                gross_weight=158000,
+            ),
+            phase=FlightPhase.TAXI_OUT,
+            squawk_code="1236",
+        )
+    )
+
+    # JBU415 - Holding short runway 31L
+    aircraft_list.append(
+        Aircraft(
+            callsign="JBU415",
+            aircraft_type="A321",
+            category=AircraftCategory.LARGE,
+            airline_icao="JBU",
+            registration="N415JB",
+            state=AircraftState(
+                position=Position3D(latitude=40.6350, longitude=-73.7700, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=0, vertical_speed=0, track=310),
+                heading=310.0,
+                indicated_airspeed=0,
+                fuel_remaining=30000,
+                gross_weight=175000,
+            ),
+            phase=FlightPhase.HOLDING_SHORT,
+            squawk_code="1237",
+        )
+    )
+
+    # SWA892 - Takeoff roll on 31L
+    aircraft_list.append(
+        Aircraft(
+            callsign="SWA892",
+            aircraft_type="B738",
+            category=AircraftCategory.LARGE,
+            airline_icao="SWA",
+            registration="N892WN",
+            state=AircraftState(
+                position=Position3D(latitude=40.6380, longitude=-73.7750, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=120, vertical_speed=0, track=310),
+                heading=310.0,
+                indicated_airspeed=120,
+                fuel_remaining=35000,
+                gross_weight=155000,
+            ),
+            phase=FlightPhase.TAKEOFF_ROLL,
+            squawk_code="1238",
+        )
+    )
+
+    # FFT102 - Initial climb 3000ft
+    aircraft_list.append(
+        Aircraft(
+            callsign="FFT102",
+            aircraft_type="A320",
+            category=AircraftCategory.LARGE,
+            airline_icao="FFT",
+            registration="N102FR",
+            state=AircraftState(
+                position=Position3D(latitude=40.6500, longitude=-73.8000, altitude_msl=3000),
+                velocity=Velocity3D(ground_speed=200, vertical_speed=2500, track=310),
+                heading=310.0,
+                indicated_airspeed=200,
+                fuel_remaining=28000,
+                gross_weight=152000,
+            ),
+            phase=FlightPhase.INITIAL_CLIMB,
+            squawk_code="1239",
+            assigned_altitude=5000,
+            cleared_altitude=5000,
+        )
+    )
+
+    # ========== ARRIVALS (6) ==========
+
+    # UAL456 - Cruise at FL350, 80nm out
+    aircraft_list.append(
+        Aircraft(
+            callsign="UAL456",
+            aircraft_type="B739",
+            category=AircraftCategory.LARGE,
+            airline_icao="UAL",
+            registration="N456UA",
+            state=AircraftState(
+                position=Position3D(latitude=41.5, longitude=-73.5, altitude_msl=35000),
+                velocity=Velocity3D(ground_speed=450, vertical_speed=0, track=180),
+                heading=180.0,
+                indicated_airspeed=280,
+                true_airspeed=450,
+                mach=0.78,
+                fuel_remaining=25000,
+                gross_weight=145000,
+            ),
+            phase=FlightPhase.CRUISE,
+            squawk_code="2345",
+            assigned_altitude=35000,
+        )
+    )
+
+    # DAL567 - Descent through FL240
+    aircraft_list.append(
+        Aircraft(
+            callsign="DAL567",
+            aircraft_type="B763",
+            category=AircraftCategory.HEAVY,
+            airline_icao="DAL",
+            registration="N567DL",
+            state=AircraftState(
+                position=Position3D(latitude=41.2, longitude=-73.6, altitude_msl=24000),
+                velocity=Velocity3D(ground_speed=380, vertical_speed=-1800, track=200),
+                heading=200.0,
+                indicated_airspeed=300,
+                true_airspeed=380,
+                fuel_remaining=35000,
+                gross_weight=280000,
+            ),
+            phase=FlightPhase.DESCENT,
+            squawk_code="2346",
+            assigned_altitude=11000,
+            cleared_altitude=11000,
+        )
+    )
+
+    # AAL890 - Approach 15nm final
+    aircraft_list.append(
+        Aircraft(
+            callsign="AAL890",
+            aircraft_type="B738",
+            category=AircraftCategory.LARGE,
+            airline_icao="AAL",
+            registration="N890AA",
+            state=AircraftState(
+                position=Position3D(latitude=40.85, longitude=-73.6, altitude_msl=4000),
+                velocity=Velocity3D(ground_speed=200, vertical_speed=-800, track=220),
+                heading=220.0,
+                indicated_airspeed=180,
+                fuel_remaining=12000,
+                gross_weight=135000,
+            ),
+            phase=FlightPhase.APPROACH,
+            squawk_code="2347",
+            assigned_altitude=2500,
+            cleared_altitude=2500,
+        )
+    )
+
+    # JBU234 - Final approach 5nm
+    aircraft_list.append(
+        Aircraft(
+            callsign="JBU234",
+            aircraft_type="A320",
+            category=AircraftCategory.LARGE,
+            airline_icao="JBU",
+            registration="N234JB",
+            state=AircraftState(
+                position=Position3D(latitude=40.72, longitude=-73.7, altitude_msl=1500),
+                velocity=Velocity3D(ground_speed=140, vertical_speed=-700, track=130),
+                heading=130.0,
+                indicated_airspeed=140,
+                fuel_remaining=10000,
+                gross_weight=140000,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="2348",
+            assigned_altitude=0,
+        )
+    )
+
+    # SKW4521 - Landing roll
+    aircraft_list.append(
+        Aircraft(
+            callsign="SKW4521",
+            aircraft_type="E175",
+            category=AircraftCategory.LARGE,
+            airline_icao="SKW",
+            registration="N521SY",
+            state=AircraftState(
+                position=Position3D(latitude=40.6450, longitude=-73.7850, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=80, vertical_speed=0, track=130),
+                heading=130.0,
+                indicated_airspeed=80,
+                fuel_remaining=5000,
+                gross_weight=75000,
+            ),
+            phase=FlightPhase.LANDING_ROLL,
+            squawk_code="2349",
+        )
+    )
+
+    # ENY3892 - Taxi in to gate
+    aircraft_list.append(
+        Aircraft(
+            callsign="ENY3892",
+            aircraft_type="E145",
+            category=AircraftCategory.LARGE,
+            airline_icao="ENY",
+            registration="N892EV",
+            state=AircraftState(
+                position=Position3D(latitude=40.6410, longitude=-73.7800, altitude_msl=13.0),
+                velocity=Velocity3D(ground_speed=12, vertical_speed=0, track=90),
+                heading=90.0,
+                indicated_airspeed=0,
+                fuel_remaining=3000,
+                gross_weight=42000,
+            ),
+            phase=FlightPhase.TAXI_IN,
+            squawk_code="2350",
+        )
+    )
+
+    # ========== OVERFLIGHTS (2) ==========
+
+    # FDX301 - Cargo, Memphis-Boston, FL370
+    aircraft_list.append(
+        Aircraft(
+            callsign="FDX301",
+            aircraft_type="B763",
+            category=AircraftCategory.HEAVY,
+            airline_icao="FDX",
+            registration="N301FE",
+            state=AircraftState(
+                position=Position3D(latitude=40.8, longitude=-74.2, altitude_msl=37000),
+                velocity=Velocity3D(ground_speed=480, vertical_speed=0, track=45),
+                heading=45.0,
+                indicated_airspeed=290,
+                true_airspeed=480,
+                mach=0.82,
+                fuel_remaining=45000,
+                gross_weight=320000,
+            ),
+            phase=FlightPhase.CRUISE,
+            squawk_code="3001",
+            assigned_altitude=37000,
+        )
+    )
+
+    # UPS892 - Cargo, Louisville-EWR, FL390
+    aircraft_list.append(
+        Aircraft(
+            callsign="UPS892",
+            aircraft_type="B748",
+            category=AircraftCategory.SUPER,
+            airline_icao="UPS",
+            registration="N892UP",
+            state=AircraftState(
+                position=Position3D(latitude=40.5, longitude=-74.5, altitude_msl=39000),
+                velocity=Velocity3D(ground_speed=500, vertical_speed=0, track=60),
+                heading=60.0,
+                indicated_airspeed=285,
+                true_airspeed=500,
+                mach=0.85,
+                fuel_remaining=120000,
+                gross_weight=750000,
+            ),
+            phase=FlightPhase.CRUISE,
+            squawk_code="3002",
+            assigned_altitude=39000,
+        )
+    )
+
+    # ========== HOLDING (1) ==========
+
+    # AWE445 - Holding at CAMRN, FL110
+    aircraft_list.append(
+        Aircraft(
+            callsign="AWE445",
+            aircraft_type="A321",
+            category=AircraftCategory.LARGE,
+            airline_icao="AWE",
+            registration="N445US",
+            state=AircraftState(
+                position=Position3D(latitude=40.9, longitude=-73.3, altitude_msl=11000),
+                velocity=Velocity3D(ground_speed=220, vertical_speed=0, track=270),
+                heading=270.0,
+                indicated_airspeed=210,
+                fuel_remaining=18000,
+                gross_weight=165000,
+            ),
+            phase=FlightPhase.HOLDING,
+            squawk_code="4001",
+            assigned_altitude=11000,
+        )
+    )
+
+    # ========== EMERGENCY (1) ==========
+
+    # DAL911 - Fuel emergency, priority approach
+    aircraft_list.append(
+        Aircraft(
+            callsign="DAL911",
+            aircraft_type="B738",
+            category=AircraftCategory.LARGE,
+            airline_icao="DAL",
+            registration="N911DL",
+            state=AircraftState(
+                position=Position3D(latitude=40.78, longitude=-73.55, altitude_msl=3000),
+                velocity=Velocity3D(ground_speed=180, vertical_speed=-500, track=250),
+                heading=250.0,
+                indicated_airspeed=160,
+                fuel_remaining=2500,  # Low fuel!
+                gross_weight=130000,
+            ),
+            phase=FlightPhase.APPROACH,
+            squawk_code="7700",  # Emergency squawk
+            assigned_altitude=2500,
+            cleared_altitude=2500,
+        )
+    )
+
+    # ========== ADDITIONAL ARRIVALS (2) ==========
+    # These are prominent arrivals on final approach, clearly visible on radar
+
+    # DAL2024 - On final approach runway 13L, 8nm out, descending through 2500ft
+    aircraft_list.append(
+        Aircraft(
+            callsign="DAL2024",
+            aircraft_type="B739",
+            category=AircraftCategory.LARGE,
+            airline_icao="DAL",
+            registration="N2024DL",
+            state=AircraftState(
+                position=Position3D(latitude=40.75, longitude=-73.88, altitude_msl=2500),
+                velocity=Velocity3D(ground_speed=160, vertical_speed=-700, track=130),
+                heading=130.0,
+                indicated_airspeed=150,
+                fuel_remaining=8000,
+                gross_weight=138000,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="2401",
+            assigned_altitude=0,
+            cleared_altitude=0,
+        )
+    )
+
+    # UAL2025 - On final approach runway 31L, 10nm out, descending through 3000ft
+    aircraft_list.append(
+        Aircraft(
+            callsign="UAL2025",
+            aircraft_type="A320",
+            category=AircraftCategory.LARGE,
+            airline_icao="UAL",
+            registration="N2025UA",
+            state=AircraftState(
+                position=Position3D(latitude=40.55, longitude=-73.65, altitude_msl=3000),
+                velocity=Velocity3D(ground_speed=150, vertical_speed=-700, track=310),
+                heading=310.0,
+                indicated_airspeed=145,
+                fuel_remaining=9000,
+                gross_weight=142000,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="2402",
+            assigned_altitude=0,
+            cleared_altitude=0,
+        )
+    )
+
+    return aircraft_list
+
+
+def create_controllers() -> list[ControllerAgent]:
+    """
+    Create controller agents for the simulation.
+
+    Returns 4 controllers:
+    - JFK_LC: Local Control (Tower)
+    - JFK_GC: Ground Control
+    - N90_APP: Approach Control (TRACON)
+    - N90_DEP: Departure Control (TRACON)
+    """
+    controllers = []
+
+    # JFK Tower - Local Control
+    jfk_lc = ControllerAgent(
+        position_id="JFK_LC",
+        facility="JFK",
+        experience=ExperienceLevel.SENIOR,
+        fatigue=FatigueLevel.NORMAL,
+        max_aircraft=15,
+    )
+    controllers.append(jfk_lc)
+
+    # JFK Tower - Ground Control
+    jfk_gc = ControllerAgent(
+        position_id="JFK_GC",
+        facility="JFK",
+        experience=ExperienceLevel.STANDARD,
+        fatigue=FatigueLevel.NORMAL,
+        max_aircraft=20,
+    )
+    controllers.append(jfk_gc)
+
+    # N90 TRACON - Approach
+    n90_app = ControllerAgent(
+        position_id="N90_APP",
+        facility="N90",
+        experience=ExperienceLevel.SENIOR,
+        fatigue=FatigueLevel.NORMAL,
+        max_aircraft=18,
+    )
+    controllers.append(n90_app)
+
+    # N90 TRACON - Departure
+    n90_dep = ControllerAgent(
+        position_id="N90_DEP",
+        facility="N90",
+        experience=ExperienceLevel.STANDARD,
+        fatigue=FatigueLevel.RESTED,
+        max_aircraft=18,
+    )
+    controllers.append(n90_dep)
+
+    return controllers
+
+
+def create_ground_operations() -> list[GroundOperation]:
+    """Create active ground operations for display."""
+    return [
+        GroundOperation(
+            gate="B32",
+            registration="N789DL",
+            activity="Deplaning",
+            minutes_remaining=8,
+        ),
+        GroundOperation(
+            gate="B28",
+            registration="N456UA",
+            activity="Fueling + Catering",
+            minutes_remaining=15,
+        ),
+        GroundOperation(
+            gate="B24",
+            registration="N123AA",
+            activity="Boarding complete",
+            minutes_remaining=2,
+        ),
+    ]
 
 
 def create_demo_aircraft() -> list[Aircraft]:
@@ -153,6 +710,110 @@ def create_status_table(engine: SimulationEngine) -> Table:
     return table
 
 
+def create_expanded_status_table(engine: SimulationEngine) -> Table:
+    """Create an expanded status table with emergency highlighting."""
+    table = Table(title="Aircraft Status", show_lines=False)
+
+    table.add_column("Callsign", style="cyan", no_wrap=True, width=10)
+    table.add_column("Type", style="magenta", width=5)
+    table.add_column("Phase", style="green", width=14)
+    table.add_column("Alt", justify="right", style="yellow", width=10)
+    table.add_column("Spd", justify="right", width=6)
+    table.add_column("VS", justify="right", width=7)
+    table.add_column("Hdg", justify="right", width=4)
+
+    for aircraft in sorted(engine.get_all_aircraft(), key=lambda a: a.callsign):
+        state = aircraft.state
+
+        # Highlight emergencies
+        callsign_style = "bold red" if aircraft.squawk_code == "7700" else "cyan"
+        emergency_marker = " [red]![/red]" if aircraft.squawk_code == "7700" else ""
+
+        # Format vertical speed
+        vs = state.velocity.vertical_speed
+        if vs > 100:
+            vs_str = f"[green]+{vs:.0f}[/green]"
+        elif vs < -100:
+            vs_str = f"[red]{vs:.0f}[/red]"
+        else:
+            vs_str = "0"
+
+        table.add_row(
+            f"[{callsign_style}]{aircraft.callsign}{emergency_marker}[/{callsign_style}]",
+            aircraft.aircraft_type,
+            aircraft.phase.name,
+            f"{state.position.altitude_msl:,.0f}",
+            f"{state.velocity.ground_speed:.0f}",
+            vs_str,
+            f"{state.heading:.0f}",
+        )
+
+    return table
+
+
+def create_controller_table(controllers: list[ControllerAgent]) -> Table:
+    """Create a controller status table."""
+    table = Table(title="Controller Status", show_lines=False)
+
+    table.add_column("Position", style="cyan", width=10)
+    table.add_column("Facility", style="magenta", width=6)
+    table.add_column("Aircraft", justify="right", width=8)
+    table.add_column("Workload", style="yellow", width=12)
+
+    for controller in controllers:
+        tracked = len(controller.tracked_aircraft)
+        max_ac = controller._max_aircraft if hasattr(controller, '_max_aircraft') else 20
+
+        # Determine workload indicator
+        ratio = tracked / max_ac if max_ac > 0 else 0
+        if ratio < 0.3:
+            workload = "[green]NORMAL[/green]"
+        elif ratio < 0.6:
+            workload = "[yellow]MODERATE[/yellow]"
+        elif ratio < 0.8:
+            workload = "[orange1]HIGH[/orange1]"
+        else:
+            workload = "[red]OVERLOAD[/red]"
+
+        table.add_row(
+            controller.position_id,
+            controller.facility,
+            f"{tracked}/{max_ac}",
+            workload,
+        )
+
+    return table
+
+
+def create_ground_ops_table(operations: list[GroundOperation], elapsed_minutes: int) -> Table:
+    """Create a ground operations status table."""
+    table = Table(title="Ground Operations", show_lines=False)
+
+    table.add_column("Gate", style="cyan", width=6)
+    table.add_column("Aircraft", style="magenta", width=8)
+    table.add_column("Activity", style="green", width=18)
+    table.add_column("Remaining", justify="right", style="yellow", width=10)
+
+    for op in operations:
+        # Simulate time passing
+        remaining = max(0, op.minutes_remaining - elapsed_minutes)
+        if remaining == 0:
+            status = "[green]Complete[/green]"
+        elif remaining <= 2:
+            status = f"[yellow]{remaining} min[/yellow]"
+        else:
+            status = f"{remaining} min"
+
+        table.add_row(
+            op.gate,
+            op.registration,
+            op.activity,
+            status,
+        )
+
+    return table
+
+
 def create_simulation_panel(engine: SimulationEngine) -> Panel:
     """Create a simulation status panel."""
     stats = engine.get_statistics()
@@ -171,6 +832,52 @@ def create_simulation_panel(engine: SimulationEngine) -> Panel:
 [bold]Events:[/bold]
   Processed: {stats['events_processed']:,}
   Pending: {stats['events_pending']}
+"""
+    return Panel(content, title="Simulation Status", border_style="blue")
+
+
+def create_expanded_simulation_panel(
+    engine: SimulationEngine,
+    elapsed_sim_seconds: float,
+    duration_seconds: float,
+) -> Panel:
+    """Create an expanded simulation status panel with progress."""
+    stats = engine.get_statistics()
+
+    # Calculate progress
+    progress_pct = min(100, (elapsed_sim_seconds / duration_seconds) * 100)
+    elapsed_min = int(elapsed_sim_seconds // 60)
+    elapsed_sec = int(elapsed_sim_seconds % 60)
+    total_min = int(duration_seconds // 60)
+
+    # Count aircraft by category
+    departures = arrivals = overflights = ground = 0
+    emergency = False
+    for ac in engine.get_all_aircraft():
+        if ac.squawk_code == "7700":
+            emergency = True
+        phase = ac.phase
+        if phase in (FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+                     FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                     FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+            departures += 1
+        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH,
+                       FlightPhase.FINAL_APPROACH, FlightPhase.LANDING_ROLL,
+                       FlightPhase.TAXI_IN):
+            arrivals += 1
+        elif phase == FlightPhase.CRUISE:
+            overflights += 1
+        elif phase in (FlightPhase.PARKED, FlightPhase.HOLDING):
+            ground += 1
+
+    emergency_str = "[bold red] EMERGENCY ACTIVE[/bold red]" if emergency else ""
+
+    content = f"""[bold]Time:[/bold] {elapsed_min:02d}:{elapsed_sec:02d} / {total_min:02d}:00  [dim]({progress_pct:.0f}%)[/dim]{emergency_str}
+[bold]Scale:[/bold] {stats['time_scale']}x  [bold]Ticks:[/bold] {stats['tick_count']:,}
+
+[bold]Aircraft:[/bold] {stats['active_flights']} active
+  Departures: {departures}  Arrivals: {arrivals}
+  Overflights: {overflights}  Ground/Hold: {ground}
 """
     return Panel(content, title="Simulation Status", border_style="blue")
 
@@ -237,10 +944,867 @@ async def run_demo(duration_seconds: float = 60.0, time_scale: float = 10.0) -> 
     console.print(f"Final statistics: {engine.get_statistics()}")
 
 
+async def run_expanded_demo(
+    duration_seconds: float = 3600.0,
+    time_scale: float = 60.0,
+) -> None:
+    """
+    Run an expanded demo simulation with multiple actor types.
+
+    Args:
+        duration_seconds: How long to run (in simulation time) - default 1 hour
+        time_scale: Time acceleration factor - default 60x (~1 minute real time)
+    """
+    console.print("[bold green]ATC Simulator - Expanded Demo[/bold green]")
+    console.print(f"Duration: {duration_seconds/60:.0f} minutes simulation time")
+    console.print(f"Speed: {time_scale}x (real time: ~{duration_seconds/time_scale:.0f}s)\n")
+
+    # Create simulation config
+    config = SimulationConfig(
+        time_config=TimeManagerConfig(
+            initial_time=datetime.now(timezone.utc),
+            time_scale=time_scale,
+            mode=TimeMode.ACCELERATED,
+        ),
+    )
+
+    # Create engine
+    engine = SimulationEngine(config)
+
+    # Add JFK
+    jfk = create_kjfk()
+    engine.add_airport(jfk)
+    console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    # Create and add expanded aircraft fleet
+    aircraft_list = create_expanded_aircraft()
+    for aircraft in aircraft_list:
+        engine.add_aircraft(aircraft)
+
+    console.print(f"[green]+ Aircraft:[/green] {len(aircraft_list)} active")
+
+    # Count by category
+    deps = sum(1 for a in aircraft_list if a.phase in (
+        FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+        FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+        FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB
+    ))
+    arrs = sum(1 for a in aircraft_list if a.phase in (
+        FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH,
+        FlightPhase.LANDING_ROLL, FlightPhase.TAXI_IN
+    ))
+    ovfl = sum(1 for a in aircraft_list if a.phase == FlightPhase.CRUISE)
+    hold = sum(1 for a in aircraft_list if a.phase == FlightPhase.HOLDING)
+    emrg = sum(1 for a in aircraft_list if a.squawk_code == "7700")
+
+    console.print(f"  [dim]Departures: {deps}, Arrivals: {arrs}, Overflights: {ovfl}[/dim]")
+    console.print(f"  [dim]Holding: {hold}, Emergency: {emrg}[/dim]")
+
+    # Create controllers
+    controllers = create_controllers()
+    console.print(f"[green]+ Controllers:[/green] {len(controllers)} positions")
+    for ctrl in controllers:
+        console.print(f"  [dim]{ctrl.position_id} ({ctrl.facility})[/dim]")
+
+    # Assign aircraft to controllers based on phase
+    for aircraft in aircraft_list:
+        phase = aircraft.phase
+        if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
+            # Ground control
+            controllers[1].tracked_aircraft.add(aircraft.callsign)
+        elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                       FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
+            # Local control
+            controllers[0].tracked_aircraft.add(aircraft.callsign)
+        elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+            # Departure control
+            controllers[3].tracked_aircraft.add(aircraft.callsign)
+        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
+            # Approach control
+            controllers[2].tracked_aircraft.add(aircraft.callsign)
+
+    # Create ground operations
+    ground_ops = create_ground_operations()
+    console.print(f"[green]+ Ground Ops:[/green] {len(ground_ops)} active turnarounds")
+
+    console.print()
+
+    # Run simulation with live display
+    await engine.start()
+
+    start_time = engine.sim_time.epoch_seconds
+    end_time = start_time + duration_seconds
+
+    with Live(console=console, refresh_per_second=4) as live:
+        while engine.sim_time.epoch_seconds < end_time:
+            await engine.tick()
+
+            # Calculate elapsed simulation time
+            elapsed = engine.sim_time.epoch_seconds - start_time
+            elapsed_minutes = int(elapsed // 60)
+
+            # Build the display layout
+            layout = Layout()
+
+            # Top row: simulation panel and controller status
+            top_row = Layout()
+            top_row.split_row(
+                Layout(create_expanded_simulation_panel(engine, elapsed, duration_seconds), name="sim", ratio=2),
+                Layout(create_controller_table(controllers), name="ctrl", ratio=1),
+            )
+
+            # Bottom row: aircraft status and ground ops
+            bottom_row = Layout()
+            bottom_row.split_row(
+                Layout(create_expanded_status_table(engine), name="aircraft", ratio=2),
+                Layout(create_ground_ops_table(ground_ops, elapsed_minutes), name="ground", ratio=1),
+            )
+
+            layout.split_column(
+                Layout(top_row, name="top", size=12),
+                Layout(bottom_row, name="bottom"),
+            )
+
+            live.update(layout)
+
+            # Yield to allow display updates
+            await asyncio.sleep(0.05)
+
+    await engine.stop()
+
+    # Final summary
+    console.print("\n[bold green]Simulation complete![/bold green]")
+    stats = engine.get_statistics()
+    console.print(f"Duration: {duration_seconds/60:.0f} minutes simulation time")
+    console.print(f"Ticks: {stats['tick_count']:,}")
+    console.print(f"Events processed: {stats['events_processed']:,}")
+
+
+# =============================================================================
+# 4-HOUR MAS DEMO
+# =============================================================================
+
+
+def create_mas_display_panel(
+    engine: SimulationEngine,
+    event_scheduler: "DemoEventScheduler",
+    validation: "ValidationCollector",
+    turnaround_manager: "DemoTurnaroundManager",
+    crew_scheduler: "CrewScheduler",
+    elapsed_sim_seconds: float,
+    duration_seconds: float,
+) -> Panel:
+    """Create the MAS demo status panel with all systems."""
+    stats = engine.get_statistics()
+    agent_metrics = engine.get_agent_metrics()
+
+    # Calculate progress
+    progress_pct = min(100, (elapsed_sim_seconds / duration_seconds) * 100)
+    elapsed_hours = elapsed_sim_seconds / 3600
+    elapsed_min = int((elapsed_sim_seconds % 3600) // 60)
+    elapsed_sec = int(elapsed_sim_seconds % 60)
+    total_hours = int(duration_seconds // 3600)
+
+    # Current phase
+    phase = event_scheduler.current_phase
+    phase_colors = {
+        "NORMAL_OPS": "green",
+        "WEATHER": "yellow",
+        "IROPS": "red",
+        "RECOVERY": "cyan",
+    }
+    phase_color = phase_colors.get(phase.name, "white")
+
+    # Get upcoming events
+    upcoming = event_scheduler.get_upcoming(elapsed_sim_seconds, count=2)
+    upcoming_str = ""
+    for event in upcoming:
+        mins_until = (event.scheduled_time_seconds - elapsed_sim_seconds) / 60
+        upcoming_str += f"\n  [{phase_color}]{event.event_type.name}[/{phase_color}] in {mins_until:.0f}m"
+
+    # Crew metrics
+    crew_metrics = crew_scheduler.get_metrics()
+    flying = crew_metrics['status_counts'].get('FLYING', 0)
+    on_duty = crew_metrics['status_counts'].get('ON_DUTY', 0)
+    resting = crew_metrics['status_counts'].get('RESTING', 0)
+
+    # Turnaround metrics
+    turn_metrics = turnaround_manager.get_metrics()
+
+    # Agent count
+    agent_count = agent_metrics.get('agent_count', 0) if agent_metrics.get('mas_available') else 0
+
+    content = f"""[bold]Time:[/bold] {int(elapsed_hours)}:{elapsed_min:02d}:{elapsed_sec:02d} / {total_hours}:00:00  [dim]({progress_pct:.0f}%)[/dim]
+[bold]Phase:[/bold] [{phase_color}]{phase.name}[/{phase_color}]  [bold]Scale:[/bold] {stats['time_scale']}x
+[bold]Ticks:[/bold] {stats['tick_count']:,}  [bold]Events:[/bold] {stats['events_processed']:,}
+
+[bold]MAS Agents:[/bold] {agent_count} registered
+[bold]Aircraft:[/bold] {stats['active_flights']} active
+
+[bold]Crew Status:[/bold]
+  Flying: {flying}  On Duty: {on_duty}  Resting: {resting}
+
+[bold]Ground Ops:[/bold] {turn_metrics['active']} active turnarounds
+
+[bold]Upcoming Events:[/bold]{upcoming_str if upcoming_str else " None"}
+"""
+    return Panel(content, title="4-Hour MAS Demo", border_style="blue")
+
+
+def create_validation_panel(validation: "ValidationCollector") -> Panel:
+    """Create validation metrics panel."""
+    metrics = validation.metrics
+
+    # Calculate pilot averages
+    pilot_count = len(metrics.pilot_metrics)
+    if pilot_count > 0:
+        avg_compliance = sum(
+            pm.compliance_rate for pm in metrics.pilot_metrics.values()
+        ) / pilot_count
+        avg_readback = sum(
+            pm.readback_accuracy for pm in metrics.pilot_metrics.values()
+        ) / pilot_count
+    else:
+        avg_compliance = avg_readback = 1.0
+
+    # Calculate controller averages
+    ctrl_count = len(metrics.controller_metrics)
+    if ctrl_count > 0:
+        total_clearances = sum(
+            cm.clearances_issued for cm in metrics.controller_metrics.values()
+        )
+        avg_workload = sum(
+            cm.average_workload for cm in metrics.controller_metrics.values()
+        ) / ctrl_count
+    else:
+        total_clearances = 0
+        avg_workload = 0.0
+
+    # Safety
+    safety = metrics.safety
+
+    content = f"""[bold]Pilot Performance[/bold]
+  Compliance: {avg_compliance:.1%}
+  Readback: {avg_readback:.1%}
+
+[bold]Controller Performance[/bold]
+  Clearances: {total_clearances}
+  Avg Workload: {avg_workload:.2f}
+
+[bold]Safety[/bold]
+  Conflicts: {sum(safety.conflicts_by_severity.values())}
+  Violations: {safety.separation_violations}
+  TCAS RAs: {safety.tcas_ras_total}
+"""
+    return Panel(content, title="Validation Metrics", border_style="green")
+
+
+def create_crew_table(crew_scheduler: "CrewScheduler") -> Table:
+    """Create crew status table."""
+    table = Table(title="Crew Status", show_lines=False)
+
+    table.add_column("Crew ID", style="cyan", width=10)
+    table.add_column("Status", style="magenta", width=10)
+    table.add_column("FDP Rem", justify="right", width=8)
+    table.add_column("Fatigue", style="yellow", width=10)
+
+    for crew in list(crew_scheduler.get_all_crew())[:8]:  # Show first 8
+        status = crew.status.name
+        if status == "FLYING":
+            status_str = "[green]FLYING[/green]"
+        elif status == "ON_DUTY":
+            status_str = "[cyan]ON_DUTY[/cyan]"
+        elif status == "RESTING":
+            status_str = "[dim]RESTING[/dim]"
+        else:
+            status_str = status
+
+        fatigue = crew.to_fatigue_level().name
+        if fatigue == "EXHAUSTED":
+            fatigue_str = "[red]EXHAUSTED[/red]"
+        elif fatigue == "FATIGUED":
+            fatigue_str = "[yellow]FATIGUED[/yellow]"
+        else:
+            fatigue_str = fatigue
+
+        fdp_str = f"{crew.fdp_remaining_minutes}m" if crew.status == CrewStatus.ON_DUTY else "-"
+
+        table.add_row(
+            crew.crew_id[:10],
+            status_str,
+            fdp_str,
+            fatigue_str,
+        )
+
+    return table
+
+
+def create_turnaround_table(manager: "DemoTurnaroundManager") -> Table:
+    """Create turnaround operations table."""
+    table = Table(title="Ground Operations", show_lines=False)
+
+    table.add_column("Gate", style="cyan", width=6)
+    table.add_column("Aircraft", style="magenta", width=8)
+    table.add_column("Activity", style="green", width=12)
+    table.add_column("Remain", justify="right", width=6)
+    table.add_column("Crew", width=6)
+
+    for op in manager.get_active_operations()[:6]:  # Show first 6
+        crew_str = "[green]OK[/green]" if op['crew_arrived'] else "[yellow]Wait[/yellow]"
+
+        table.add_row(
+            op['gate'],
+            op['registration'][:8],
+            op['activity'][:12],
+            f"{op['remaining_min']}m",
+            crew_str,
+        )
+
+    return table
+
+
+async def run_mas_demo(
+    duration_seconds: float = 14400.0,  # 4 hours
+    time_scale: float = 60.0,
+    seed: Optional[int] = None,
+) -> None:
+    """
+    Run the 4-hour fully-implemented MAS demo.
+
+    This demo includes:
+    - All agents registered with MAS scheduler
+    - Crew scheduling with transfer time
+    - Real turnaround operations
+    - Dynamic event timeline (4 phases)
+    - Validation metrics collection
+
+    Args:
+        duration_seconds: Simulation duration (default 4 hours = 14400s)
+        time_scale: Time acceleration (default 60x = ~4 min real time)
+        seed: Random seed for reproducibility
+    """
+    if not MAS_DEMO_AVAILABLE:
+        console.print("[red]MAS demo components not available. Run standard demo.[/red]")
+        await run_expanded_demo(duration_seconds=3600.0, time_scale=60.0)
+        return
+
+    console.print("[bold green]ATC Simulator - 4-Hour MAS Demo[/bold green]")
+    console.print(f"Duration: {duration_seconds/3600:.0f} hours simulation time")
+    console.print(f"Speed: {time_scale}x (real time: ~{duration_seconds/time_scale/60:.1f} min)")
+    console.print()
+
+    # =========================================================================
+    # SETUP PHASE
+    # =========================================================================
+
+    # Create simulation config
+    start_time = datetime.now(timezone.utc)
+    config = SimulationConfig(
+        time_config=TimeManagerConfig(
+            initial_time=start_time,
+            time_scale=time_scale,
+            mode=TimeMode.ACCELERATED,
+        ),
+    )
+
+    # Create engine
+    engine = SimulationEngine(config)
+
+    # Add JFK
+    jfk = create_kjfk()
+    engine.add_airport(jfk)
+    console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    # Create and add expanded aircraft fleet
+    aircraft_list = create_expanded_aircraft()
+    for aircraft in aircraft_list:
+        engine.add_aircraft(aircraft)
+    console.print(f"[green]+ Aircraft:[/green] {len(aircraft_list)} active")
+
+    # =========================================================================
+    # MAS AGENT REGISTRATION
+    # =========================================================================
+
+    # Create crew scheduler
+    crew_scheduler = CrewScheduler()
+    jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
+    crew_scheduler.register_base(jfk_base)
+
+    # Create crew members (12 crew = 6 pairs)
+    for i in range(12):
+        crew = create_crew_member(
+            name=f"Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=jfk_base,
+            crew_id=f"crew_{i:02d}",
+        )
+        # Set initial state for some crew as on-duty
+        if i < 6:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 600  # 10 hours
+            crew.flight_time_remaining_minutes = 480  # 8 hours
+        crew_scheduler.register_crew(crew)
+
+    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members")
+
+    # Create controllers and register with MAS
+    controllers = create_controllers()
+    facility_controllers: list[FacilityController] = []
+
+    for ctrl in controllers:
+        fc = FacilityController.create(
+            position_id=ctrl.position_id,
+            facility_id=ctrl.facility,
+            experience=ctrl._experience if hasattr(ctrl, '_experience') else ExperienceLevel.STANDARD,
+            seed=seed,
+        )
+        facility_controllers.append(fc)
+
+        # Register with MAS scheduler
+        if engine.agent_scheduler:
+            engine.register_agent(fc.controller, priority=60, group="controllers")
+
+    console.print(f"[green]+ Controllers:[/green] {len(controllers)} registered with MAS")
+
+    # Create dual-pilot aircraft crews and register with MAS
+    aircraft_crews: list[AircraftCrewIntegration] = []
+    for aircraft in aircraft_list:
+        ac_crew = AircraftCrewIntegration.create(
+            aircraft=aircraft,
+            captain_experience=ExperienceLevel.CAPTAIN,
+            fo_experience=ExperienceLevel.STANDARD,
+            seed=seed,
+        )
+        aircraft_crews.append(ac_crew)
+
+        # Register BOTH Captain and FO with MAS scheduler
+        if engine.agent_scheduler:
+            engine.register_agent(ac_crew.captain, priority=50, group="pilots")
+            engine.register_agent(ac_crew.first_officer, priority=50, group="pilots")
+
+    console.print(f"[green]+ Crews:[/green] {len(aircraft_crews)} dual-pilot crews ({len(aircraft_crews) * 2} pilots) registered with MAS")
+
+    # Create legacy single-pilot mapping for controller assignment
+    # (Controllers still use AircraftPilot interface for now)
+    aircraft_pilots_for_controllers: list[AircraftPilot] = []
+    for ac_crew in aircraft_crews:
+        # Create AircraftPilot wrapper using PF for controller compatibility
+        ac_pilot = AircraftPilot(
+            aircraft_id=ac_crew.aircraft_id,
+            callsign=ac_crew.callsign,
+            pilot=ac_crew.pilot_flying,
+            _aircraft_ref=ac_crew._aircraft_ref,
+        )
+        aircraft_pilots_for_controllers.append(ac_pilot)
+
+    # Assign aircraft to controllers based on phase
+    for i, (aircraft, ac_pilot) in enumerate(zip(aircraft_list, aircraft_pilots_for_controllers)):
+        phase = aircraft.phase
+        ctrl_idx = 1  # Default to ground control
+
+        if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
+            ctrl_idx = 1  # Ground
+        elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                       FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
+            ctrl_idx = 0  # Local
+        elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+            ctrl_idx = 3  # Departure
+        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
+            ctrl_idx = 2  # Approach
+
+        if ctrl_idx < len(facility_controllers):
+            facility_controllers[ctrl_idx].accept_aircraft(ac_pilot)
+
+    # =========================================================================
+    # DEMO SYSTEMS SETUP
+    # =========================================================================
+
+    # Create event scheduler
+    event_scheduler = DemoEventScheduler(
+        duration_seconds=duration_seconds,
+        start_time=start_time,
+    )
+    console.print(f"[green]+ Events:[/green] {len(event_scheduler.events)} scheduled across 4 phases")
+
+    # Create validation collector
+    validation = ValidationCollector()
+
+    # Create turnaround manager
+    turnaround_manager = create_demo_turnaround_manager(
+        start_time=start_time,
+        num_turnarounds=4,
+    )
+    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active")
+
+    console.print()
+    console.print(f"[bold]MAS Status:[/bold] {engine.agent_count} agents registered")
+    console.print()
+
+    # =========================================================================
+    # SIMULATION LOOP
+    # =========================================================================
+
+    await engine.start()
+
+    sim_start_time = engine.sim_time.epoch_seconds
+    sim_end_time = sim_start_time + duration_seconds
+    last_minute = -1
+
+    with Live(console=console, refresh_per_second=4) as live:
+        while engine.sim_time.epoch_seconds < sim_end_time:
+            await engine.tick()
+
+            # Calculate elapsed simulation time
+            elapsed = engine.sim_time.epoch_seconds - sim_start_time
+            elapsed_minutes = int(elapsed // 60)
+
+            # Update crew scheduler time
+            crew_scheduler.update_time(
+                start_time + timedelta(seconds=elapsed)
+            )
+
+            # Check for triggered events
+            triggered = event_scheduler.check_and_trigger(elapsed)
+            for event in triggered:
+                # Log significant events
+                if event.event_type.name in ("GROUND_STOP", "TCAS_RA", "IROPS_DECLARED"):
+                    console.print(
+                        f"[yellow]EVENT:[/yellow] {event.description}"
+                    )
+
+            # Update turnarounds every simulated minute
+            if elapsed_minutes > last_minute:
+                last_minute = elapsed_minutes
+                turnaround_manager.update(
+                    start_time + timedelta(seconds=elapsed),
+                    1,  # 1 minute elapsed
+                )
+
+                # Update validation metrics
+                validation.update_time(elapsed)
+                for ac_crew in aircraft_crews:
+                    # Collect metrics from BOTH Captain and FO
+                    validation.collect_pilot_metrics(ac_crew.captain)
+                    validation.collect_pilot_metrics(ac_crew.first_officer)
+                for fc in facility_controllers:
+                    validation.collect_controller_metrics(fc.controller)
+
+            # Build the display layout
+            layout = Layout()
+
+            # Top row: main status and validation
+            top_row = Layout()
+            top_row.split_row(
+                Layout(
+                    create_mas_display_panel(
+                        engine, event_scheduler, validation,
+                        turnaround_manager, crew_scheduler,
+                        elapsed, duration_seconds,
+                    ),
+                    name="status",
+                    ratio=2,
+                ),
+                Layout(create_validation_panel(validation), name="validation", ratio=1),
+            )
+
+            # Middle row: aircraft and controllers
+            mid_row = Layout()
+            mid_row.split_row(
+                Layout(create_expanded_status_table(engine), name="aircraft", ratio=2),
+                Layout(create_controller_table(controllers), name="controllers", ratio=1),
+            )
+
+            # Bottom row: crew and turnarounds
+            bottom_row = Layout()
+            bottom_row.split_row(
+                Layout(create_crew_table(crew_scheduler), name="crew", ratio=1),
+                Layout(create_turnaround_table(turnaround_manager), name="ground", ratio=1),
+            )
+
+            layout.split_column(
+                Layout(top_row, name="top", size=16),
+                Layout(mid_row, name="middle"),
+                Layout(bottom_row, name="bottom", size=12),
+            )
+
+            live.update(layout)
+
+            # Yield to allow display updates
+            await asyncio.sleep(0.05)
+
+    await engine.stop()
+
+    # =========================================================================
+    # FINAL SUMMARY
+    # =========================================================================
+
+    console.print("\n[bold green]4-Hour MAS Demo Complete![/bold green]")
+    console.print()
+
+    # Engine stats
+    stats = engine.get_statistics()
+    console.print(f"[bold]Simulation:[/bold]")
+    console.print(f"  Duration: {duration_seconds/3600:.0f} hours")
+    console.print(f"  Ticks: {stats['tick_count']:,}")
+    console.print(f"  Events: {stats['events_processed']:,}")
+    console.print()
+
+    # Event scheduler stats
+    event_metrics = event_scheduler.get_metrics()
+    console.print(f"[bold]Demo Events:[/bold]")
+    console.print(f"  Triggered: {event_metrics['triggered']}/{event_metrics['total_events']}")
+    console.print()
+
+    # Validation summary
+    console.print("[bold]Validation Summary:[/bold]")
+    console.print(validation.format_summary_text())
+
+
+# =============================================================================
+# TUI DEMO (RADAR SCOPE)
+# =============================================================================
+
+
+async def run_tui_demo(
+    duration_seconds: float = 14400.0,  # 4 hours
+    time_scale: float = 60.0,
+    seed: Optional[int] = None,
+) -> None:
+    """
+    Run the simulation with the enhanced TUI (radar scope display).
+
+    This demo includes:
+    - ASCII radar scope with aircraft positions
+    - Real-time event log
+    - Controller, crew, and ground ops panels
+    - Status bar and metrics
+
+    Args:
+        duration_seconds: Simulation duration (default 4 hours = 14400s)
+        time_scale: Time acceleration (default 60x = ~4 min real time)
+        seed: Random seed for reproducibility
+    """
+    if not MAS_DEMO_AVAILABLE:
+        console.print("[red]MAS demo components not available. Run standard demo.[/red]")
+        await run_expanded_demo(duration_seconds=3600.0, time_scale=60.0)
+        return
+
+    # Import TUI
+    from atcsim.tui import ATCSimTUI, RadarScopeConfig
+
+    console.print("[bold green]ATC Simulator - TUI Demo (Radar Scope)[/bold green]")
+    console.print(f"Duration: {duration_seconds/3600:.0f} hours simulation time")
+    console.print(f"Speed: {time_scale}x (real time: ~{duration_seconds/time_scale/60:.1f} min)")
+    console.print()
+
+    # =========================================================================
+    # SETUP PHASE (same as run_mas_demo)
+    # =========================================================================
+
+    # Create simulation config
+    start_time = datetime.now(timezone.utc)
+    config = SimulationConfig(
+        time_config=TimeManagerConfig(
+            initial_time=start_time,
+            time_scale=time_scale,
+            mode=TimeMode.ACCELERATED,
+        ),
+    )
+
+    # Create engine
+    engine = SimulationEngine(config)
+
+    # Add JFK
+    jfk = create_kjfk()
+    engine.add_airport(jfk)
+    console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
+
+    # Create and add expanded aircraft fleet
+    aircraft_list = create_expanded_aircraft()
+    for aircraft in aircraft_list:
+        engine.add_aircraft(aircraft)
+    console.print(f"[green]+ Aircraft:[/green] {len(aircraft_list)} active")
+
+    # Create crew scheduler
+    crew_scheduler = CrewScheduler()
+    jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
+    crew_scheduler.register_base(jfk_base)
+
+    # Create crew members
+    for i in range(12):
+        crew = create_crew_member(
+            name=f"Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=jfk_base,
+            crew_id=f"crew_{i:02d}",
+        )
+        if i < 6:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 600
+            crew.flight_time_remaining_minutes = 480
+        crew_scheduler.register_crew(crew)
+
+    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members")
+
+    # Create controllers and register with MAS
+    controllers = create_controllers()
+    facility_controllers: list[FacilityController] = []
+
+    for ctrl in controllers:
+        fc = FacilityController.create(
+            position_id=ctrl.position_id,
+            facility_id=ctrl.facility,
+            experience=ctrl._experience if hasattr(ctrl, '_experience') else ExperienceLevel.STANDARD,
+            seed=seed,
+        )
+        facility_controllers.append(fc)
+
+        if engine.agent_scheduler:
+            engine.register_agent(fc.controller, priority=60, group="controllers")
+
+    console.print(f"[green]+ Controllers:[/green] {len(controllers)} registered with MAS")
+
+    # Create dual-pilot aircraft crews and register with MAS
+    aircraft_crews: list[AircraftCrewIntegration] = []
+    for aircraft in aircraft_list:
+        ac_crew = AircraftCrewIntegration.create(
+            aircraft=aircraft,
+            captain_experience=ExperienceLevel.CAPTAIN,
+            fo_experience=ExperienceLevel.STANDARD,
+            seed=seed,
+        )
+        aircraft_crews.append(ac_crew)
+
+        if engine.agent_scheduler:
+            engine.register_agent(ac_crew.captain, priority=50, group="pilots")
+            engine.register_agent(ac_crew.first_officer, priority=50, group="pilots")
+
+    console.print(f"[green]+ Crews:[/green] {len(aircraft_crews)} dual-pilot crews")
+
+    # Create legacy single-pilot mapping for controller assignment
+    aircraft_pilots_for_controllers: list[AircraftPilot] = []
+    for ac_crew in aircraft_crews:
+        ac_pilot = AircraftPilot(
+            aircraft_id=ac_crew.aircraft_id,
+            callsign=ac_crew.callsign,
+            pilot=ac_crew.pilot_flying,
+            _aircraft_ref=ac_crew._aircraft_ref,
+        )
+        aircraft_pilots_for_controllers.append(ac_pilot)
+
+    # Assign aircraft to controllers based on phase
+    for i, (aircraft, ac_pilot) in enumerate(zip(aircraft_list, aircraft_pilots_for_controllers)):
+        phase = aircraft.phase
+        ctrl_idx = 1
+
+        if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
+            ctrl_idx = 1
+        elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                       FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
+            ctrl_idx = 0
+        elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+            ctrl_idx = 3
+        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
+            ctrl_idx = 2
+
+        if ctrl_idx < len(facility_controllers):
+            facility_controllers[ctrl_idx].accept_aircraft(ac_pilot)
+
+    # Create event scheduler
+    event_scheduler = DemoEventScheduler(
+        duration_seconds=duration_seconds,
+        start_time=start_time,
+    )
+    console.print(f"[green]+ Events:[/green] {len(event_scheduler.events)} scheduled")
+
+    # Create validation collector
+    validation = ValidationCollector()
+
+    # Create turnaround manager
+    turnaround_manager = create_demo_turnaround_manager(
+        start_time=start_time,
+        num_turnarounds=4,
+    )
+    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active")
+
+    console.print()
+    console.print(f"[bold]MAS Status:[/bold] {engine.agent_count} agents registered")
+    console.print()
+    console.print("[bold cyan]Starting TUI... Press Ctrl+C to stop[/bold cyan]")
+    console.print()
+
+    # Small delay to let user see the setup
+    await asyncio.sleep(1.0)
+
+    # =========================================================================
+    # RUN TUI
+    # =========================================================================
+
+    # Configure radar scope for the JFK area
+    radar_config = RadarScopeConfig(
+        width=60,
+        height=20,
+        lat_min=40.5,
+        lat_max=41.5,
+        lon_min=-74.5,
+        lon_max=-73.3,
+        show_data_blocks=True,
+        show_airport_marker=True,
+    )
+
+    # Create TUI - use facility_controllers' inner controllers (they have tracked aircraft)
+    # Also pass facility_controllers for simulation manager (phase progression, conflicts)
+    tui = ATCSimTUI(
+        engine=engine,
+        controllers=[fc.controller for fc in facility_controllers],
+        facility_controllers=facility_controllers,
+        event_scheduler=event_scheduler,
+        validation=validation,
+        crew_scheduler=crew_scheduler,
+        turnaround_manager=turnaround_manager,
+        radar_config=radar_config,
+    )
+
+    # Run with engine control
+    await engine.start()
+
+    sim_start_time = engine.sim_time.epoch_seconds
+    last_minute = -1
+
+    try:
+        await tui.run(
+            duration_seconds=duration_seconds,
+            start_epoch=sim_start_time,
+        )
+    except KeyboardInterrupt:
+        console.print("\n[yellow]TUI interrupted by user[/yellow]")
+    finally:
+        await engine.stop()
+
+    # =========================================================================
+    # FINAL SUMMARY
+    # =========================================================================
+
+    console.print("\n[bold green]TUI Demo Complete![/bold green]")
+    console.print()
+
+    stats = engine.get_statistics()
+    console.print(f"[bold]Simulation:[/bold]")
+    console.print(f"  Duration: {duration_seconds/3600:.0f} hours")
+    console.print(f"  Ticks: {stats['tick_count']:,}")
+    console.print(f"  Events: {stats['events_processed']:,}")
+
+
 def main() -> int:
     """Main entry point."""
     try:
-        asyncio.run(run_demo(duration_seconds=120.0, time_scale=20.0))
+        # Run TUI demo by default (radar scope + dashboard)
+        # Use: duration_seconds=14400.0 (4 hours), time_scale=60.0 (~4 min real time)
+        if MAS_DEMO_AVAILABLE:
+            asyncio.run(run_tui_demo(duration_seconds=14400.0, time_scale=60.0))
+        else:
+            # Fallback to 1-hour expanded demo
+            asyncio.run(run_expanded_demo(duration_seconds=3600.0, time_scale=60.0))
         return 0
     except KeyboardInterrupt:
         console.print("\n[yellow]Simulation interrupted by user[/yellow]")

@@ -1,0 +1,94 @@
+"""
+TUI (Text User Interface) package for ATC Simulator.
+
+Provides a terminal-based radar scope display with:
+- ASCII radar scope showing aircraft positions and tracks
+- Real-time event log
+- Controller, crew, and ground operations panels
+- Status bar and metrics
+
+Usage:
+    from atcsim.tui import ATCSimTUI, RadarScope, EventLog
+
+    tui = ATCSimTUI(engine, controllers)
+    await tui.run(duration_seconds=14400.0)
+"""
+
+from atcsim.tui.config import (
+    RadarScopeConfig,
+    TUIConfig,
+    DEFAULT_RADAR_CONFIG,
+    DEFAULT_TUI_CONFIG,
+    heading_to_arrow,
+    altitude_to_display,
+    vertical_speed_trend,
+    make_progress_bar,
+    make_sparkline,
+    workload_to_color,
+)
+
+from atcsim.tui.radar_scope import (
+    RadarScope,
+    RadarTarget,
+)
+
+from atcsim.tui.event_log import (
+    EventLog,
+    EventLogEntry,
+    SimulationEventAdapter,
+)
+
+from atcsim.tui.panels import (
+    create_status_bar,
+    create_controller_panel,
+    create_controller_table,
+    create_crew_panel,
+    create_ground_ops_panel,
+    create_metrics_bar,
+    create_metrics_panel,
+    create_validation_panel,
+    create_side_panels,
+    MetricsSnapshot,
+)
+
+from atcsim.tui.app import (
+    ATCSimTUI,
+    create_tui,
+)
+
+
+__all__ = [
+    # Main application
+    "ATCSimTUI",
+    "create_tui",
+    # Configuration
+    "RadarScopeConfig",
+    "TUIConfig",
+    "DEFAULT_RADAR_CONFIG",
+    "DEFAULT_TUI_CONFIG",
+    # Radar scope
+    "RadarScope",
+    "RadarTarget",
+    # Event log
+    "EventLog",
+    "EventLogEntry",
+    "SimulationEventAdapter",
+    # Panels
+    "create_status_bar",
+    "create_controller_panel",
+    "create_controller_table",
+    "create_crew_panel",
+    "create_ground_ops_panel",
+    "create_metrics_bar",
+    "create_metrics_panel",
+    "create_validation_panel",
+    "create_side_panels",
+    "MetricsSnapshot",
+    # Utilities
+    "heading_to_arrow",
+    "altitude_to_display",
+    "vertical_speed_trend",
+    "make_progress_bar",
+    "make_sparkline",
+    "workload_to_color",
+]

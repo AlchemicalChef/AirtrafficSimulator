@@ -38,6 +38,11 @@ from atcsim.agents.human_factors import (
     FatigueLevel,
     WorkloadState,
 )
+from atcsim.agents.crew import (
+    AircraftCrew,
+    ClearanceProcessingResult,
+    TCASProcessingResult,
+)
 from atcsim.core.probabilistic import get_sampler
 from atcsim.entities.clearance import Clearance, ClearanceType, ClearanceStatus
 from atcsim.atc.tcas_model import (
@@ -303,6 +308,211 @@ class AircraftPilot:
     def update_duty_time(self, duty_hours: float) -> None:
         """Update pilot fatigue based on duty time."""
         self.pilot.update_fatigue(duty_hours)
+
+
+# =============================================================================
+# AIRCRAFT-CREW INTEGRATION (Dual-Pilot)
+# =============================================================================
+
+
+@dataclass
+class AircraftCrewIntegration:
+    """
+    Integration of Aircraft entity with dual-pilot AircraftCrew.
+
+    Links an aircraft with a two-pilot crew (Captain + First Officer)
+    to coordinate clearance handling, TCAS response, and decision-making
+    with PM cross-checking.
+
+    Usage:
+        aircraft = Aircraft(callsign="DAL123", ...)
+        ac_crew = AircraftCrewIntegration.create(aircraft)
+
+        # Handle clearance with PM cross-check
+        result = ac_crew.process_clearance(clearance)
+        if result.corrected:
+            print(f"PM caught error: {result.pm_cross_check.correction}")
+
+        # Handle TCAS with PM monitoring
+        result = ac_crew.handle_tcas_encounter(encounter)
+    """
+
+    aircraft_id: str
+    callsign: str
+    crew: AircraftCrew
+
+    # Reference to aircraft (optional, avoids circular deps)
+    _aircraft_ref: Optional[Callable[[], "Aircraft"]] = None
+
+    # Event callbacks
+    on_clearance_processed: Optional[Callable[[Clearance, ClearanceProcessingResult], None]] = None
+    on_tcas_alert: Optional[Callable[[TCASProcessingResult], None]] = None
+    on_pm_correction: Optional[Callable[[str, str], None]] = None  # (error_type, correction)
+
+    @classmethod
+    def create(
+        cls,
+        aircraft: "Aircraft",
+        captain_experience: ExperienceLevel = ExperienceLevel.CAPTAIN,
+        fo_experience: ExperienceLevel = ExperienceLevel.STANDARD,
+        seed: Optional[int] = None,
+        captain_as_pf: bool = True,
+    ) -> "AircraftCrewIntegration":
+        """
+        Create an AircraftCrewIntegration from an Aircraft entity.
+
+        Args:
+            aircraft: The aircraft entity
+            captain_experience: Captain's experience level
+            fo_experience: First Officer's experience level
+            seed: Random seed for reproducibility
+            captain_as_pf: Whether Captain starts as Pilot Flying
+
+        Returns:
+            AircraftCrewIntegration linking aircraft and dual-pilot crew
+        """
+        crew = AircraftCrew.create(
+            aircraft_id=aircraft.id,
+            callsign=aircraft.callsign,
+            captain_experience=captain_experience,
+            fo_experience=fo_experience,
+            seed=seed,
+            captain_as_pf=captain_as_pf,
+        )
+
+        return cls(
+            aircraft_id=aircraft.id,
+            callsign=aircraft.callsign,
+            crew=crew,
+            _aircraft_ref=lambda: aircraft,
+        )
+
+    @property
+    def aircraft(self) -> Optional["Aircraft"]:
+        """Get the linked aircraft if reference is set."""
+        if self._aircraft_ref:
+            return self._aircraft_ref()
+        return None
+
+    @property
+    def captain(self) -> PilotAgent:
+        """Get the Captain pilot agent."""
+        return self.crew.captain
+
+    @property
+    def first_officer(self) -> PilotAgent:
+        """Get the First Officer pilot agent."""
+        return self.crew.first_officer
+
+    @property
+    def pilot_flying(self) -> PilotAgent:
+        """Get the current Pilot Flying."""
+        return self.crew.pilot_flying
+
+    @property
+    def pilot_monitoring(self) -> PilotAgent:
+        """Get the current Pilot Monitoring."""
+        return self.crew.pilot_monitoring
+
+    def process_clearance(
+        self,
+        clearance: Clearance,
+    ) -> ClearanceProcessingResult:
+        """
+        Process a clearance through the dual-pilot crew.
+
+        Args:
+            clearance: Clearance from ATC
+
+        Returns:
+            ClearanceProcessingResult with decision, readback, and PM cross-check
+        """
+        result = self.crew.process_clearance(clearance)
+
+        if self.on_clearance_processed:
+            self.on_clearance_processed(clearance, result)
+
+        if result.corrected and self.on_pm_correction:
+            self.on_pm_correction(
+                result.pm_cross_check.error_type,
+                result.pm_cross_check.correction,
+            )
+
+        # Log for debugging
+        logger.debug(
+            f"{self.callsign}: Clearance {clearance.clearance_type.name} "
+            f"-> {result.decision.name}, readback_correct={result.readback.was_correct}, "
+            f"pm_corrected={result.corrected}"
+        )
+
+        return result
+
+    def handle_tcas_encounter(
+        self,
+        encounter: TCASEncounter,
+    ) -> TCASProcessingResult:
+        """
+        Handle a TCAS encounter through the dual-pilot crew.
+
+        Args:
+            encounter: TCAS encounter from TCASPerformanceModel
+
+        Returns:
+            TCASProcessingResult with response and PM monitoring result
+        """
+        result = self.crew.handle_tcas_encounter(encounter)
+
+        if self.on_tcas_alert:
+            self.on_tcas_alert(result)
+
+        if result.corrected and self.on_pm_correction:
+            self.on_pm_correction("tcas", result.pm_callout)
+
+        return result
+
+    def assess_weather(
+        self,
+        weather_state: WeatherState,
+    ) -> Optional[dict]:
+        """
+        Assess weather (PF handles weather awareness).
+
+        Args:
+            weather_state: Current weather conditions
+
+        Returns:
+            Deviation request if needed, None otherwise
+        """
+        pf = self.crew.pilot_flying
+
+        request_type = pf.assess_weather(weather_state)
+
+        if request_type:
+            request = pf.request_weather_deviation(
+                deviation_type=request_type,
+                direction="LEFT" if pf.sampler.sample_bernoulli(0.5) else "RIGHT",
+                distance_nm=20.0,
+            )
+            return request
+
+        return None
+
+    def swap_duties(self) -> None:
+        """Swap PF/PM roles between Captain and FO."""
+        self.crew.swap_duties()
+
+    def update_crew_fatigue(self) -> None:
+        """Sync fatigue from CrewDutyState to both pilots."""
+        self.crew.update_fatigue_from_crew_state()
+
+    def update_duty_time(self, duty_hours: float) -> None:
+        """Update both pilots' fatigue based on duty time."""
+        self.crew.captain.update_fatigue(duty_hours)
+        self.crew.first_officer.update_fatigue(duty_hours)
+
+    def get_statistics(self) -> dict:
+        """Get crew statistics including cross-check metrics."""
+        return self.crew.get_statistics()
 
 
 @dataclass

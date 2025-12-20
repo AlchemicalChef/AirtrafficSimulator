@@ -1,0 +1,453 @@
+"""
+Main TUI application for ATC Simulator.
+
+Provides a full-screen terminal interface with radar scope,
+event log, and dashboard panels.
+"""
+
+from __future__ import annotations
+
+import asyncio
+from datetime import datetime, timedelta, timezone
+from typing import TYPE_CHECKING, Optional, Any
+
+from rich.console import Console
+from rich.live import Live
+from rich.layout import Layout
+from rich.panel import Panel
+from rich.text import Text
+
+from atcsim.tui.config import (
+    RadarScopeConfig,
+    TUIConfig,
+    DEFAULT_RADAR_CONFIG,
+    DEFAULT_TUI_CONFIG,
+)
+from atcsim.tui.radar_scope import RadarScope
+from atcsim.tui.event_log import EventLog, SimulationEventAdapter
+from atcsim.tui.panels import (
+    create_status_bar,
+    create_controller_panel,
+    create_crew_panel,
+    create_ground_ops_panel,
+    create_metrics_bar,
+    create_validation_panel,
+    create_side_panels,
+    MetricsSnapshot,
+)
+
+if TYPE_CHECKING:
+    from atcsim.core.engine import SimulationEngine
+    from atcsim.core.simulation_manager import SimulationManager
+    from atcsim.agents.controller.core import ControllerAgent
+    from atcsim.agents.crew_scheduling import CrewScheduler
+    from atcsim.demo.event_scheduler import DemoEventScheduler
+    from atcsim.demo.validation_collector import ValidationCollector
+    from atcsim.demo.ground_demo import DemoTurnaroundManager
+    from atcsim.agents.integration import FacilityController
+
+
+class ATCSimTUI:
+    """
+    Main TUI application for ATC Simulator.
+
+    Provides a full-screen terminal interface with:
+    - Radar scope showing aircraft positions
+    - Event log with scrolling events
+    - Controller, crew, and ground ops panels
+    - Status bar and metrics
+    """
+
+    def __init__(
+        self,
+        engine: "SimulationEngine",
+        controllers: Optional[list["ControllerAgent"]] = None,
+        facility_controllers: Optional[list["FacilityController"]] = None,
+        event_scheduler: Optional["DemoEventScheduler"] = None,
+        validation: Optional["ValidationCollector"] = None,
+        crew_scheduler: Optional["CrewScheduler"] = None,
+        turnaround_manager: Optional["DemoTurnaroundManager"] = None,
+        radar_config: Optional[RadarScopeConfig] = None,
+        tui_config: Optional[TUIConfig] = None,
+    ):
+        """
+        Initialize the TUI application.
+
+        Args:
+            engine: The simulation engine
+            controllers: List of controller agents
+            facility_controllers: Optional list of facility controllers for simulation manager
+            event_scheduler: Optional demo event scheduler
+            validation: Optional validation collector
+            crew_scheduler: Optional crew scheduler
+            turnaround_manager: Optional turnaround manager
+            radar_config: Optional radar scope configuration
+            tui_config: Optional TUI configuration
+        """
+        self.engine = engine
+        self.controllers = controllers or []
+        self.facility_controllers = facility_controllers or []
+        self.event_scheduler = event_scheduler
+        self.validation = validation
+        self.crew_scheduler = crew_scheduler
+        self.turnaround_manager = turnaround_manager
+
+        self.radar_config = radar_config or DEFAULT_RADAR_CONFIG
+        self.tui_config = tui_config or DEFAULT_TUI_CONFIG
+
+        self.console = Console()
+        self.radar_scope = RadarScope(self.radar_config)
+        self.event_log = EventLog(max_entries=self.tui_config.max_event_entries)
+        self.event_adapter = SimulationEventAdapter(self.event_log)
+
+        # Initialize simulation manager for flight progression and conflict detection
+        self.sim_manager: Optional["SimulationManager"] = None
+
+        # Track traffic history for sparkline
+        self._traffic_history: list[int] = []
+        self._last_traffic_sample = 0.0
+
+        # Track simulation timing
+        self._start_time: float = 0.0
+        self._duration_seconds: float = 0.0
+
+    def _get_phase_name(self) -> str:
+        """Get the current simulation phase name."""
+        if self.event_scheduler:
+            return self.event_scheduler.current_phase.name
+        return "NORMAL_OPS"
+
+    def _get_time_scale(self) -> float:
+        """Get the current time scale."""
+        stats = self.engine.get_statistics()
+        return stats.get('time_scale', 60.0)
+
+    def _get_tick_count(self) -> int:
+        """Get the current tick count."""
+        stats = self.engine.get_statistics()
+        return stats.get('tick_count', 0)
+
+    def _collect_metrics(self, elapsed_seconds: float) -> MetricsSnapshot:
+        """Collect current metrics for display."""
+        from atcsim.entities.aircraft import FlightPhase
+
+        aircraft_list = self.engine.get_all_aircraft()
+
+        departures = arrivals = overflights = ground = holding = 0
+        emergency = False
+
+        for ac in aircraft_list:
+            if ac.squawk_code == "7700":
+                emergency = True
+
+            phase = ac.phase
+            if phase in (FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+                         FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                         FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+                departures += 1
+            elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH,
+                           FlightPhase.FINAL_APPROACH, FlightPhase.LANDING_ROLL,
+                           FlightPhase.TAXI_IN):
+                arrivals += 1
+            elif phase == FlightPhase.CRUISE:
+                overflights += 1
+            elif phase == FlightPhase.HOLDING:
+                holding += 1
+            elif phase == FlightPhase.PARKED:
+                ground += 1
+
+        # Sample traffic history every 30 simulation seconds
+        if elapsed_seconds - self._last_traffic_sample >= 30:
+            self._traffic_history.append(len(aircraft_list))
+            self._last_traffic_sample = elapsed_seconds
+            # Keep last 12 samples
+            if len(self._traffic_history) > 12:
+                self._traffic_history = self._traffic_history[-12:]
+
+        # Get TCAS and conflict counts from validation if available
+        conflicts = 0
+        tcas_events = 0
+        if self.validation and hasattr(self.validation, 'metrics'):
+            safety = self.validation.metrics.safety
+            conflicts = sum(safety.conflicts_by_severity.values())
+            tcas_events = safety.tcas_ras_total
+
+        return MetricsSnapshot(
+            aircraft_count=len(aircraft_list),
+            departures=departures,
+            arrivals=arrivals,
+            overflights=overflights,
+            ground=ground,
+            holding=holding,
+            emergency=emergency,
+            conflicts=conflicts,
+            tcas_events=tcas_events,
+            events_processed=self.engine.get_statistics().get('events_processed', 0),
+            traffic_history=self._traffic_history.copy(),
+        )
+
+    def _build_status_bar(self, elapsed_seconds: float) -> Panel:
+        """Build the status bar panel."""
+        status_text = create_status_bar(
+            elapsed_seconds=elapsed_seconds,
+            duration_seconds=self._duration_seconds,
+            phase_name=self._get_phase_name(),
+            time_scale=self._get_time_scale(),
+            tick_count=self._get_tick_count(),
+        )
+        return Panel(
+            status_text,
+            border_style="blue",
+            padding=(0, 1),
+        )
+
+    def _build_radar_scope(self) -> Panel:
+        """Build the radar scope panel."""
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Get conflict callsigns if validation available
+        conflict_callsigns: set[str] = set()
+        # Could extract from validation.metrics.safety if tracking individual conflicts
+
+        return self.radar_scope.render(aircraft_list, conflict_callsigns)
+
+    def _build_side_panels(self) -> Layout:
+        """Build the side panels layout."""
+        return create_side_panels(
+            controllers=self.controllers,
+            crew_scheduler=self.crew_scheduler,
+            turnaround_manager=self.turnaround_manager,
+        )
+
+    def _build_event_log(self) -> Panel:
+        """Build the event log panel."""
+        return self.event_log.render(height=self.tui_config.event_log_height - 2)
+
+    def _build_metrics_bar(self, elapsed_seconds: float) -> Panel:
+        """Build the metrics bar panel."""
+        metrics = self._collect_metrics(elapsed_seconds)
+        metrics_text = create_metrics_bar(metrics)
+        return Panel(
+            metrics_text,
+            border_style="blue",
+            padding=(0, 0),
+        )
+
+    def build_layout(self, elapsed_seconds: float) -> Layout:
+        """
+        Build the complete TUI layout.
+
+        Args:
+            elapsed_seconds: Elapsed simulation time
+
+        Returns:
+            Rich Layout with all components
+        """
+        layout = Layout()
+
+        # Main vertical split - use fixed sizes to prevent jumping
+        layout.split_column(
+            Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+            Layout(name="main", size=38),  # Height for radar scope
+            Layout(self._build_event_log(), name="events", size=8),
+            Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+        )
+
+        # Split main into radar and side panels
+        layout["main"].split_row(
+            Layout(self._build_radar_scope(), name="radar", ratio=3),
+            Layout(self._build_side_panels(), name="panels", ratio=1, minimum_size=35),
+        )
+
+        return layout
+
+    def _update_controller_assignments(self) -> None:
+        """
+        Update controller assignments based on current aircraft phases.
+
+        Reassigns aircraft to appropriate controllers as they transition
+        between flight phases (simulating handoffs).
+        """
+        from atcsim.entities.aircraft import FlightPhase
+
+        if len(self.controllers) < 4:
+            return  # Need all 4 controller positions
+
+        # Get current aircraft
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Clear current assignments
+        for ctrl in self.controllers:
+            ctrl.tracked_aircraft.clear()
+
+        # Reassign based on current phase
+        # Controller indices: 0=LC, 1=GC, 2=APP, 3=DEP
+        for aircraft in aircraft_list:
+            phase = aircraft.phase
+            callsign = aircraft.callsign
+
+            if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
+                self.controllers[1].tracked_aircraft.add(callsign)  # Ground
+            elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                           FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
+                self.controllers[0].tracked_aircraft.add(callsign)  # Local
+            elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+                self.controllers[3].tracked_aircraft.add(callsign)  # Departure
+            elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
+                self.controllers[2].tracked_aircraft.add(callsign)  # Approach
+            # CRUISE, PREFLIGHT, PARKED - not assigned to any controller
+
+    def add_demo_events(self, elapsed_seconds: float) -> None:
+        """
+        Check for and log demo events.
+
+        Args:
+            elapsed_seconds: Current elapsed simulation time
+        """
+        if not self.event_scheduler:
+            return
+
+        # Get triggered events
+        triggered = self.event_scheduler.check_and_trigger(elapsed_seconds)
+        for event in triggered:
+            self.event_adapter.on_system_event(
+                f"[{event.event_type.name}] {event.description}",
+                severity="WARNING" if "GROUND_STOP" in event.event_type.name else "INFO",
+            )
+
+    async def run(
+        self,
+        duration_seconds: float = 14400.0,
+        start_epoch: Optional[float] = None,
+    ) -> None:
+        """
+        Run the TUI with live updates.
+
+        Args:
+            duration_seconds: Simulation duration in seconds
+            start_epoch: Optional start epoch (uses engine time if not provided)
+        """
+        import logging
+        from atcsim.core.simulation_manager import SimulationManager
+
+        # Suppress logging during TUI display
+        logging.getLogger("atcsim").setLevel(logging.ERROR)
+
+        self._duration_seconds = duration_seconds
+        self._start_time = start_epoch or self.engine.sim_time.epoch_seconds
+        end_time = self._start_time + duration_seconds
+
+        # Track simulation start datetime for crew scheduler updates
+        sim_start_datetime = datetime.now(timezone.utc)
+        last_minute = -1
+
+        # Initialize simulation manager for flight progression and conflict detection
+        self.sim_manager = SimulationManager(
+            engine=self.engine,
+            facility_controllers=self.facility_controllers,
+            crew_scheduler=self.crew_scheduler,
+        )
+
+        # Register event callback to log to TUI
+        def on_sim_event(event):
+            self.event_log.add_event(
+                event.description,
+                event.event_type,
+                event.severity,
+            )
+
+        self.sim_manager.on_event = on_sim_event
+
+        # Add initial event
+        self.event_log.add_event(
+            f"TUI started - {duration_seconds/3600:.1f}h simulation",
+            "SYSTEM",
+            "INFO",
+        )
+
+        # Use Live with alternate screen for flicker-free updates
+        with Live(
+            self.build_layout(0.0),
+            console=self.console,
+            screen=True,  # Use alternate screen buffer
+            refresh_per_second=2,
+        ) as live:
+            while self.engine.sim_time.epoch_seconds < end_time:
+                # Tick the simulation
+                await self.engine.tick()
+
+                # Calculate elapsed time
+                elapsed = self.engine.sim_time.epoch_seconds - self._start_time
+                elapsed_minutes = int(elapsed // 60)
+
+                # Check for demo events
+                self.add_demo_events(elapsed)
+
+                # Update simulation manager (flight progression, conflicts, pilot requests)
+                self.sim_manager.update(elapsed)
+
+                # Update crew scheduler every simulated minute
+                if elapsed_minutes > last_minute:
+                    last_minute = elapsed_minutes
+                    if self.crew_scheduler:
+                        current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
+                        self.crew_scheduler.update_time(current_sim_time)
+
+                    # Update turnaround manager
+                    if self.turnaround_manager:
+                        current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
+                        self.turnaround_manager.update(current_sim_time, 1)
+
+                    # Update controller assignments based on current aircraft phases
+                    self._update_controller_assignments()
+
+                # Update the live display
+                live.update(self.build_layout(elapsed))
+
+                # Small yield
+                await asyncio.sleep(0.01)
+
+        # Final message
+        self.console.print("\n[bold green]Simulation complete![/bold green]")
+
+    async def run_with_engine_control(
+        self,
+        duration_seconds: float = 14400.0,
+    ) -> None:
+        """
+        Run TUI with full engine lifecycle control.
+
+        Starts and stops the engine automatically.
+
+        Args:
+            duration_seconds: Simulation duration in seconds
+        """
+        await self.engine.start()
+
+        try:
+            await self.run(duration_seconds)
+        finally:
+            await self.engine.stop()
+
+
+def create_tui(
+    engine: "SimulationEngine",
+    controllers: Optional[list["ControllerAgent"]] = None,
+    **kwargs,
+) -> ATCSimTUI:
+    """
+    Factory function to create a TUI instance.
+
+    Args:
+        engine: The simulation engine
+        controllers: List of controller agents
+        **kwargs: Additional arguments passed to ATCSimTUI
+
+    Returns:
+        Configured ATCSimTUI instance
+    """
+    return ATCSimTUI(
+        engine=engine,
+        controllers=controllers,
+        **kwargs,
+    )
