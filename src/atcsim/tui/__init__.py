@@ -7,11 +7,23 @@ Provides a terminal-based radar scope display with:
 - Controller, crew, and ground operations panels
 - Status bar and metrics
 
-Usage:
-    from atcsim.tui import ATCSimTUI, RadarScope, EventLog
+Supported areas:
+- N90: NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
+- PHL: Philadelphia TRACON (PHL/PNE/TTN/ILG)
+- MIDWEST: Great Lakes (DTW/CLE/PIT/IND/CMH/BUF/DAY/CVG)
+- NORTHEAST: Combined N90 + PHL corridor
 
+Usage:
+    from atcsim.tui import ATCSimTUI, RadarScope, AreaPreset, RadarScopeConfig
+
+    # Default (N90)
     tui = ATCSimTUI(engine, controllers)
     await tui.run(duration_seconds=14400.0)
+
+    # Specific area
+    config = RadarScopeConfig.for_area(AreaPreset.MIDWEST)
+    tui = ATCSimTUI(engine, controllers, radar_config=config)
+    await tui.run()
 """
 
 from atcsim.tui.config import (
@@ -19,6 +31,17 @@ from atcsim.tui.config import (
     TUIConfig,
     DEFAULT_RADAR_CONFIG,
     DEFAULT_TUI_CONFIG,
+    # Area presets
+    AreaPreset,
+    AreaBounds,
+    AREA_BOUNDS,
+    AIRPORTS_BY_AREA,
+    # Area-specific configs
+    RADAR_CONFIG_N90,
+    RADAR_CONFIG_PHL,
+    RADAR_CONFIG_MIDWEST,
+    RADAR_CONFIG_NORTHEAST,
+    # Utilities
     heading_to_arrow,
     altitude_to_display,
     vertical_speed_trend,
@@ -66,6 +89,16 @@ __all__ = [
     "TUIConfig",
     "DEFAULT_RADAR_CONFIG",
     "DEFAULT_TUI_CONFIG",
+    # Area presets
+    "AreaPreset",
+    "AreaBounds",
+    "AREA_BOUNDS",
+    "AIRPORTS_BY_AREA",
+    # Area-specific configs
+    "RADAR_CONFIG_N90",
+    "RADAR_CONFIG_PHL",
+    "RADAR_CONFIG_MIDWEST",
+    "RADAR_CONFIG_NORTHEAST",
     # Radar scope
     "RadarScope",
     "RadarTarget",

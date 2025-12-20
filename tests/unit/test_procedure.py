@@ -12,7 +12,7 @@ from atcsim.entities.flight_plan import (
     SpeedConstraint,
     LegType,
 )
-from atcsim.navigation.procedure import (
+from atcsim.navigation.procedures import (
     ProcedureType,
     ApproachType,
     ProcedureLeg,

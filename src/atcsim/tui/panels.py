@@ -238,16 +238,19 @@ def create_crew_panel(crew_scheduler: Optional["CrewScheduler"] = None) -> Panel
 
 def create_ground_ops_panel(
     turnaround_manager: Optional["DemoTurnaroundManager"] = None,
-    max_display: int = 8,
+    max_display: int = 15,
+    show_by_airport: bool = True,
 ) -> Panel:
     """
     Create the ground operations panel.
 
     Shows active turnarounds with gate, aircraft, activity, and time remaining.
+    Optionally groups operations by airport for better visibility.
 
     Args:
         turnaround_manager: Optional turnaround manager for live data
         max_display: Maximum number of operations to display
+        show_by_airport: If True, group operations by airport
 
     Returns:
         Rich Panel with ground ops status
@@ -256,47 +259,143 @@ def create_ground_ops_panel(
 
     if turnaround_manager:
         all_ops = turnaround_manager.get_active_operations()
-        ops = all_ops[:max_display]
+        metrics = turnaround_manager.get_metrics()
 
-        if not ops:
+        if not all_ops:
             text.append("No active turnarounds", style="dim")
         else:
-            # Header
-            text.append("Gate  Aircraft  Activity    Time\n", style="bold dim")
-            text.append("─" * 32 + "\n", style="dim")
+            # Summary line
+            active = metrics.get('active', 0)
+            completed = metrics.get('completed', 0)
+            delayed = metrics.get('delayed', 0)
 
-            for i, op in enumerate(ops):
-                gate = op.get('gate', '?')[:5]
-                reg = op.get('registration', '?')[:8]
-                activity = op.get('activity', '?')[:11]
-                remaining = op.get('remaining_min', 0)
+            text.append("Active: ", style="bold")
+            text.append(f"{active}", style="green")
+            text.append("  Done: ", style="bold")
+            text.append(f"{completed}", style="cyan")
+            if delayed > 0:
+                text.append("  Delayed: ", style="bold")
+                text.append(f"{delayed}", style="red")
+            text.append("\n")
+            text.append("─" * 42 + "\n", style="dim")
 
-                # Color based on time remaining
-                time_style = "green"
-                if remaining <= 5:
-                    time_style = "yellow"
-                if remaining <= 2:
-                    time_style = "red"
+            if show_by_airport:
+                # Group by airport (extract from gate prefix)
+                by_airport: dict[str, list[dict]] = {}
+                for op in all_ops:
+                    gate = op.get('gate', '???')
+                    # Extract airport code from gate (e.g., "JFK-B32" -> "JFK")
+                    airport = gate.split('-')[0] if '-' in gate else gate[:3]
+                    if airport not in by_airport:
+                        by_airport[airport] = []
+                    by_airport[airport].append(op)
 
-                text.append(f"{gate:<5} ", style="cyan")
-                text.append(f"{reg:<8} ", style="magenta")
-                text.append(f"{activity:<11} ", style="white")
-                text.append(f"{remaining:3}m", style=time_style)
+                # Sort airports by number of operations (busiest first)
+                sorted_airports = sorted(by_airport.keys(), key=lambda a: -len(by_airport[a]))
 
-                if i < len(ops) - 1:
-                    text.append("\n")
+                displayed = 0
+                for airport in sorted_airports:
+                    if displayed >= max_display:
+                        break
 
-            # Show count if more ops exist
-            if len(all_ops) > max_display:
-                text.append(f"\n... +{len(all_ops) - max_display} more", style="dim")
+                    airport_ops = by_airport[airport]
+                    # Airport header
+                    text.append(f"{airport}", style="bold yellow")
+                    text.append(f" ({len(airport_ops)})\n", style="dim")
+
+                    # Show up to 3 ops per airport
+                    for op in airport_ops[:3]:
+                        if displayed >= max_display:
+                            break
+
+                        gate = op.get('gate', '?')
+                        # Show just the gate part (e.g., "B32" from "JFK-B32")
+                        gate_short = gate.split('-')[-1] if '-' in gate else gate
+                        gate_short = gate_short[:5]
+
+                        reg = op.get('registration', '?')[:7]
+                        activity = op.get('activity', '?')[:12]
+                        remaining = op.get('remaining_min', 0)
+                        phase = op.get('phase', '')
+
+                        # Color based on time remaining
+                        time_style = "green"
+                        if remaining <= 5:
+                            time_style = "yellow"
+                        if remaining <= 2:
+                            time_style = "red bold"
+
+                        # Phase indicator
+                        phase_icon = ""
+                        if "board" in activity.lower():
+                            phase_icon = "+"
+                        elif "fuel" in activity.lower():
+                            phase_icon = "F"
+                        elif "deplan" in activity.lower():
+                            phase_icon = "-"
+                        elif "cargo" in activity.lower():
+                            phase_icon = "C"
+                        elif "cater" in activity.lower():
+                            phase_icon = "M"
+                        elif "push" in activity.lower():
+                            phase_icon = ">"
+
+                        text.append(f"  {gate_short:<5}", style="cyan")
+                        text.append(f" {reg:<7}", style="magenta")
+                        text.append(f" {activity:<12}", style="white")
+                        text.append(f" {remaining:2}m", style=time_style)
+                        if phase_icon:
+                            text.append(f" {phase_icon}", style="dim")
+                        text.append("\n")
+                        displayed += 1
+
+                    # Show if more ops at this airport
+                    if len(airport_ops) > 3:
+                        text.append(f"    +{len(airport_ops) - 3} more\n", style="dim")
+
+                # Show total remaining count
+                remaining_count = len(all_ops) - displayed
+                if remaining_count > 0:
+                    text.append(f"... +{remaining_count} at other gates", style="dim")
+            else:
+                # Simple list view (original behavior)
+                ops = all_ops[:max_display]
+                text.append("Gate   Reg      Activity      Time\n", style="bold dim")
+                text.append("─" * 42 + "\n", style="dim")
+
+                for i, op in enumerate(ops):
+                    gate = op.get('gate', '?')[:6]
+                    reg = op.get('registration', '?')[:8]
+                    activity = op.get('activity', '?')[:12]
+                    remaining = op.get('remaining_min', 0)
+
+                    # Color based on time remaining
+                    time_style = "green"
+                    if remaining <= 5:
+                        time_style = "yellow"
+                    if remaining <= 2:
+                        time_style = "red bold"
+
+                    text.append(f"{gate:<6} ", style="cyan")
+                    text.append(f"{reg:<8} ", style="magenta")
+                    text.append(f"{activity:<12} ", style="white")
+                    text.append(f"{remaining:3}m", style=time_style)
+
+                    if i < len(ops) - 1:
+                        text.append("\n")
+
+                # Show count if more ops exist
+                if len(all_ops) > max_display:
+                    text.append(f"\n... +{len(all_ops) - max_display} more", style="dim")
     else:
-        text.append("No ground data", style="dim")
+        text.append("No ground data available", style="dim")
 
     return Panel(
         text,
-        title="Ground Ops",
+        title="Ground Operations",
         border_style="green",
         padding=(0, 1),
+        expand=True,
     )
 
 

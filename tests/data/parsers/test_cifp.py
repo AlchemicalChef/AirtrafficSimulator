@@ -34,7 +34,7 @@ from atcsim.entities.flight_plan import (
     AltitudeConstraintType,
     LegType,
 )
-from atcsim.navigation.procedure import ApproachType
+from atcsim.navigation.procedures import ApproachType
 
 
 class TestARINC424RecordType:
@@ -621,7 +621,7 @@ class TestCIFPParserProcedureFinalization:
 
     def test_finalize_resets_state(self, parser):
         """Test that finalization resets parser state."""
-        from atcsim.navigation.procedure import ProcedureType, ProcedureLeg
+        from atcsim.navigation.procedures import ProcedureType, ProcedureLeg
         from atcsim.entities.flight_plan import LegType
 
         # Set up some state
@@ -705,7 +705,7 @@ class TestCIFPParserProcedureCreation:
 
     def test_create_sid(self, parser):
         """Test SID creation from parser state."""
-        from atcsim.navigation.procedure import ProcedureType, ProcedureLeg
+        from atcsim.navigation.procedures import ProcedureType, ProcedureLeg
         from atcsim.entities.flight_plan import LegType
 
         parser._current_airport = "KJFK"
@@ -728,7 +728,7 @@ class TestCIFPParserProcedureCreation:
 
     def test_create_star(self, parser):
         """Test STAR creation from parser state."""
-        from atcsim.navigation.procedure import ProcedureType, ProcedureLeg
+        from atcsim.navigation.procedures import ProcedureType, ProcedureLeg
         from atcsim.entities.flight_plan import LegType
 
         parser._current_airport = "KJFK"
@@ -751,7 +751,7 @@ class TestCIFPParserProcedureCreation:
 
     def test_create_approach(self, parser):
         """Test Approach creation from parser state."""
-        from atcsim.navigation.procedure import ProcedureType, ProcedureLeg
+        from atcsim.navigation.procedures import ProcedureType, ProcedureLeg
         from atcsim.entities.flight_plan import LegType
 
         parser._current_airport = "KJFK"

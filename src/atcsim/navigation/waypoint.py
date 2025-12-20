@@ -329,3 +329,178 @@ def create_nyc_navaids() -> dict[str, Navaid]:
             navaid_class=NavaidClass.HIGH if nav_type in (NavaidType.VOR, NavaidType.VORTAC, NavaidType.VOR_DME) else NavaidClass.TERMINAL,
         )
     return navaids
+
+
+# =============================================================================
+# PHILADELPHIA TRACON NAVIGATION DATA
+# =============================================================================
+
+# Philadelphia area fixes
+PHL_FIXES: dict[str, tuple[float, float]] = {
+    # Corner post / arrival entry fixes
+    "BUNTS": (40.0833, -75.6333),  # NW - Midwest arrivals
+    "MAZIE": (40.1500, -74.8333),  # NE - NYC/New England arrivals
+    "TERRI": (39.5000, -75.0833),  # S - Southeast arrivals
+    "PENNS": (40.1167, -74.7500),  # N90/PHL coordination fix
+
+    # STAR waypoints - BUNTS3
+    "COFFY": (40.0500, -75.5500),
+    "HARIS": (39.9833, -75.4833),
+    "DAYEL": (39.9333, -75.4000),
+    "CYRIL": (39.9000, -75.3333),
+
+    # STAR waypoints - BOJID4 (RNAV)
+    "BOJID": (40.0167, -75.6500),
+    "DEPUT": (39.9667, -75.5500),
+    "SKUKY": (39.9167, -75.4500),
+    "JORDY": (39.8833, -75.3667),
+
+    # STAR waypoints - SLATT6 (from NYC)
+    "SLATT": (40.1333, -74.9000),
+    "DITCH": (40.0667, -75.0000),
+    "SHARZ": (40.0000, -75.0833),
+    "CRDNL": (39.9500, -75.1500),
+
+    # STAR waypoints - JIIMS4 (from N90)
+    "JIIMS": (40.1667, -74.7667),  # Primary NYC handoff fix
+    "ZIZZI": (40.1000, -74.8500),
+    "OXMAN": (40.0333, -74.9333),
+
+    # STAR waypoints - SPUDS7 (SW arrivals)
+    "SPUDS": (39.6000, -75.5000),
+    "MIKAH": (39.6667, -75.4333),
+    "FATIR": (39.7333, -75.3667),
+    "DREEM": (39.7833, -75.3000),
+
+    # STAR waypoints - PAATS4 (S arrivals)
+    "PAATS": (39.5500, -75.2000),
+    "HEKMN": (39.6167, -75.2167),
+    "JBERG": (39.6833, -75.2333),
+    "FLAWL": (39.7500, -75.2500),
+
+    # SID waypoints - PHILADELPHIA4
+    "KRISY": (39.9000, -75.1500),
+    "DUMMR": (39.9500, -75.0500),
+    "AGARD": (40.0000, -74.9500),
+
+    # SID waypoints - JIIMS4 departure
+    "GREKO": (39.9333, -75.1667),
+    "DUNKK": (39.9833, -75.0833),
+    "WEVOL": (40.0333, -75.0000),
+
+    # SID waypoints - BOJID4 departure
+    "DUTCH": (39.8500, -75.3500),
+    "ESENT": (39.8833, -75.4167),
+    "MEAZL": (39.9167, -75.5000),
+
+    # SID waypoints - SPUDS7 departure
+    "BLEWS": (39.8167, -75.3000),
+    "GARDS": (39.7500, -75.3833),
+    "ROBRT": (39.6833, -75.4500),
+
+    # Final approach fixes and transitions
+    "JEFFY": (39.8667, -75.3167),  # 27L final
+    "WOODY": (39.8833, -75.3333),  # 27R final
+    "BRDGE": (39.8500, -75.1500),  # 09R final
+    "TRAKK": (39.8333, -75.1333),  # 09L final
+
+    # Missed approach points
+    "PHIFE": (39.9000, -75.2833),  # Missed approach holding
+    "ADOCK": (39.8667, -75.2000),  # Alternate missed approach
+
+    # Additional PHL area fixes
+    "DANDY": (39.9500, -75.4667),
+    "STUBY": (39.8167, -75.3667),
+    "BIGGS": (39.9833, -75.3167),
+    "ARUND": (39.7000, -75.2833),
+    "SEPTA": (40.0333, -75.2333),  # Named for SEPTA transit
+}
+
+
+def create_phl_fixes() -> dict[str, Fix]:
+    """Create Philadelphia area navigation fixes."""
+    fixes = {}
+    for identifier, (lat, lon) in PHL_FIXES.items():
+        # Determine if fix is a compulsory reporting point (corner posts)
+        is_compulsory = identifier in {"BUNTS", "MAZIE", "TERRI", "JIIMS", "PENNS"}
+
+        fixes[identifier] = Fix(
+            identifier=identifier,
+            position=Position3D(lat, lon, 0),
+            fix_type=FixType.RNAV,
+            artcc="ZDC" if lat < 39.7 else "ZNY",  # Approximate ARTCC boundary
+            is_compulsory_reporting=is_compulsory,
+            state="PA" if lon > -75.8 else "DE" if lon < -75.4 and lat < 39.8 else "NJ",
+        )
+    return fixes
+
+
+# Philadelphia area navaids
+PHL_NAVAIDS: dict[str, tuple[float, float, float, NavaidType]] = {
+    # Primary navaids
+    "PHL": (39.8719, -75.2411, 108.2, NavaidType.VOR_DME),  # Philadelphia VOR
+    "PTW": (40.2396, -75.5567, 116.5, NavaidType.VORTAC),   # Pottstown VORTAC
+    "VCN": (39.6167, -74.8500, 113.4, NavaidType.VOR_DME),  # Cedar Lake VOR
+    "DQO": (39.9972, -75.0025, 114.0, NavaidType.VOR_DME),  # DuPont VOR
+    "MXE": (40.0833, -75.6667, 113.2, NavaidType.VOR_DME),  # Modena VOR
+
+    # Additional navaids in PHL TRACON coverage
+    "OOD": (39.6500, -75.7500, 114.7, NavaidType.VOR_DME),  # Woodstown VOR
+    "ENO": (39.5167, -75.3833, 117.9, NavaidType.VOR_DME),  # Smyrna VOR
+    "SEG": (40.4833, -74.6000, 116.1, NavaidType.VOR_DME),  # Solberg VOR (shared with N90)
+
+    # NDBs (legacy)
+    "PNE": (40.0819, -75.0106, 391.0, NavaidType.NDB),      # Northeast Philadelphia NDB
+}
+
+
+def create_phl_navaids() -> dict[str, Navaid]:
+    """Create Philadelphia area navigation aids."""
+    navaids = {}
+    for identifier, (lat, lon, freq, nav_type) in PHL_NAVAIDS.items():
+        # Determine ARTCC
+        if lat > 40.0:
+            artcc = "ZNY"
+        elif lat < 39.6:
+            artcc = "ZDC"
+        else:
+            artcc = "ZNY"  # PHL TRACON is under ZNY
+
+        navaids[identifier] = Navaid(
+            identifier=identifier,
+            name=identifier,
+            navaid_type=nav_type,
+            position=Position3D(lat, lon, 0),
+            frequency=freq,
+            artcc=artcc,
+            navaid_class=(
+                NavaidClass.HIGH
+                if nav_type in (NavaidType.VOR, NavaidType.VORTAC, NavaidType.VOR_DME)
+                else NavaidClass.TERMINAL
+            ),
+        )
+    return navaids
+
+
+# Inter-TRACON coordination fixes (PHL <-> N90)
+PHL_N90_COORDINATION_FIXES: dict[str, tuple[float, float]] = {
+    # Primary handoff points
+    "JIIMS": (40.1667, -74.7667),  # PHL departures to NYC
+    "MAZIE": (40.1500, -74.8333),  # NYC arrivals to PHL
+    "PENNS": (40.1167, -74.7500),  # Alternate coordination point
+    "ELIOT": (40.2000, -74.6000),  # High-altitude coordination
+}
+
+
+def create_phl_n90_coordination_fixes() -> dict[str, Fix]:
+    """Create PHL-N90 inter-TRACON coordination fixes."""
+    fixes = {}
+    for identifier, (lat, lon) in PHL_N90_COORDINATION_FIXES.items():
+        fixes[identifier] = Fix(
+            identifier=identifier,
+            position=Position3D(lat, lon, 0),
+            fix_type=FixType.ARTCC_BDRY,
+            artcc="ZNY",
+            is_compulsory_reporting=True,
+        )
+    return fixes

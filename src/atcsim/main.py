@@ -94,6 +94,46 @@ class ControllerStatus:
     workload: str
 
 
+# Airport reference positions for controller assignment
+AIRPORT_POSITIONS = {
+    "JFK": (40.6398, -73.7789),
+    "EWR": (40.6895, -74.1745),
+    "LGA": (40.7769, -73.8740),
+    "TEB": (40.8501, -74.0608),
+    "HPN": (41.0670, -73.7076),
+    "FRG": (40.7288, -73.4134),
+    "CDW": (40.8752, -74.2814),
+}
+
+
+def determine_nearest_airport(aircraft: Aircraft) -> str:
+    """
+    Determine the nearest airport for an aircraft based on its position.
+
+    For ground aircraft, uses position to find closest airport.
+    For airborne aircraft in approach/departure phases, also uses position.
+
+    Returns:
+        Airport ICAO code without 'K' prefix (e.g., 'JFK', 'LGA', 'EWR')
+    """
+    import math
+
+    pos = aircraft.state.position
+    ac_lat, ac_lon = pos.latitude, pos.longitude
+
+    min_dist = float('inf')
+    nearest = "JFK"  # Default
+
+    for airport, (apt_lat, apt_lon) in AIRPORT_POSITIONS.items():
+        # Simple Euclidean distance (good enough for nearby airports)
+        dist = math.sqrt((ac_lat - apt_lat) ** 2 + (ac_lon - apt_lon) ** 2)
+        if dist < min_dist:
+            min_dist = dist
+            nearest = airport
+
+    return nearest
+
+
 def create_expanded_aircraft() -> list[Aircraft]:
     """
     Create an expanded aircraft fleet for the simulation.
@@ -1365,57 +1405,537 @@ def create_additional_fleet() -> list[Aircraft]:
     return aircraft_list
 
 
-def create_controllers() -> list[ControllerAgent]:
+def create_crew_for_area(
+    crew_scheduler: "CrewScheduler",
+    area: str = "N90",
+    crew_per_aircraft: int = 2,
+    extra_reserve_ratio: float = 0.2,
+) -> int:
+    """
+    Create crew members for all airports in the specified area.
+
+    Args:
+        crew_scheduler: The crew scheduler to register crews with
+        area: Area to create crews for ("N90", "PHL", "MIDWEST", "NORTHEAST", "ALL")
+        crew_per_aircraft: Crew members per aircraft (typically 2 for commercial)
+        extra_reserve_ratio: Extra reserve crew as a ratio (0.2 = 20% more)
+
+    Returns:
+        Number of crew members created
+    """
+    # Define crew configurations by airport
+    # Format: (airport, crew_pairs, base_name, timezone_offset, part_117_fdp, flight_time)
+    AIRPORT_CREW_CONFIG = {
+        # N90 Area
+        "JFK": (12, "New York JFK", -5.0, 600, 480, CrewStatus.ON_DUTY),
+        "EWR": (10, "Newark Liberty", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "LGA": (10, "LaGuardia", -5.0, 480, 360, CrewStatus.ON_DUTY),
+        "TEB": (4, "Teterboro", -5.0, 720, 600, CrewStatus.ON_DUTY),
+        "HPN": (4, "Westchester", -5.0, 660, 540, CrewStatus.ON_DUTY),
+        "FRG": (4, "Republic", -5.0, 600, 480, CrewStatus.RESTING),
+        "CDW": (2, "Caldwell", -5.0, 600, 480, CrewStatus.ON_DUTY),
+        # PHL Area
+        "PHL": (12, "Philadelphia Intl", -5.0, 600, 480, CrewStatus.ON_DUTY),
+        "TTN": (4, "Trenton-Mercer", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "PNE": (2, "Northeast Philadelphia", -5.0, 600, 480, CrewStatus.RESTING),
+        "ILG": (2, "Wilmington", -5.0, 540, 420, CrewStatus.RESTING),
+        # MIDWEST Area
+        "DTW": (14, "Detroit Metro", -5.0, 600, 480, CrewStatus.ON_DUTY),
+        "CLE": (8, "Cleveland Hopkins", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "PIT": (8, "Pittsburgh Intl", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "IND": (6, "Indianapolis Intl", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "CMH": (6, "Columbus Intl", -5.0, 540, 420, CrewStatus.ON_DUTY),
+        "BUF": (6, "Buffalo Niagara", -5.0, 480, 360, CrewStatus.ON_DUTY),
+        "DAY": (4, "Dayton Intl", -5.0, 480, 360, CrewStatus.RESTING),
+        "CVG": (6, "Cincinnati/Northern KY", -5.0, 540, 420, CrewStatus.ON_DUTY),
+    }
+
+    # Airports by area
+    AIRPORTS_BY_AREA = {
+        "N90": ["JFK", "EWR", "LGA", "TEB", "HPN", "FRG", "CDW"],
+        "PHL": ["PHL", "TTN", "PNE", "ILG"],
+        "MIDWEST": ["DTW", "CLE", "PIT", "IND", "CMH", "BUF", "DAY", "CVG"],
+        "NORTHEAST": ["JFK", "EWR", "LGA", "TEB", "HPN", "FRG", "CDW", "PHL", "TTN", "PNE", "ILG"],
+        "ALL": list(AIRPORT_CREW_CONFIG.keys()),
+    }
+
+    airports_to_process = AIRPORTS_BY_AREA.get(area, AIRPORTS_BY_AREA["N90"])
+    total_crew = 0
+
+    for airport in airports_to_process:
+        if airport not in AIRPORT_CREW_CONFIG:
+            continue
+
+        crew_pairs, base_name, tz_offset, fdp, flight_time, default_status = AIRPORT_CREW_CONFIG[airport]
+
+        # Create base
+        base = create_crew_base(airport, base_name, tz_offset)
+        crew_scheduler.register_base(base)
+
+        # Add extra reserve
+        total_pairs = int(crew_pairs * (1 + extra_reserve_ratio))
+
+        # Create crew members
+        for i in range(total_pairs * crew_per_aircraft):
+            # Vary FDP slightly for realism
+            fdp_variation = fdp + (i % 5) * 30 - 60  # ±60 minutes variation
+            flight_time_variation = flight_time + (i % 3) * 20 - 30
+
+            # Determine status (first 2/3 on duty, rest reserve/resting)
+            if i < (total_pairs * crew_per_aircraft * 2 // 3):
+                status = default_status
+            else:
+                status = CrewStatus.RESTING
+
+            crew = create_crew_member(
+                name=f"{airport}_Crew_{i:02d}",
+                position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+                base=base,
+                crew_id=f"{airport.lower()}_crew_{i:02d}",
+            )
+            crew.status = status
+            crew.fdp_remaining_minutes = max(300, fdp_variation)
+            crew.flight_time_remaining_minutes = max(240, flight_time_variation)
+
+            crew_scheduler.register_crew(crew)
+            total_crew += 1
+
+    return total_crew
+
+
+def assign_crew_to_aircraft(
+    crew_scheduler: "CrewScheduler",
+    aircraft_list: list[Aircraft],
+) -> int:
+    """
+    Assign crews to aircraft based on their current flight phase.
+
+    This function should be called AFTER creating both aircraft and crews,
+    during simulation initialization. It ensures that:
+    - All non-parked aircraft have crew assigned at startup
+    - Crew status matches aircraft phase (FLYING for airborne, ON_DUTY for ground)
+
+    For each aircraft, assigns 2 crew members (Captain + First Officer).
+    Sets crew status appropriately:
+    - Ground phases: ON_DUTY with assigned_flight
+    - Airborne phases: FLYING with assigned_flight
+    - PARKED: No assignment (turnaround complete)
+
+    Args:
+        crew_scheduler: The crew scheduler with registered crews
+        aircraft_list: List of aircraft to assign crews to
+
+    Returns:
+        Number of crew members assigned to flights
+    """
+    from atcsim.agents.crew_scheduling import CrewStatus
+
+    GROUND_PHASES = (
+        FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+        FlightPhase.HOLDING_SHORT,
+    )
+    AIRBORNE_PHASES = (
+        FlightPhase.TAKEOFF_ROLL, FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB,
+        FlightPhase.CRUISE, FlightPhase.DESCENT, FlightPhase.APPROACH,
+        FlightPhase.FINAL_APPROACH, FlightPhase.HOLDING,
+    )
+    ARRIVAL_GROUND_PHASES = (
+        FlightPhase.LANDING_ROLL, FlightPhase.TAXI_IN,
+    )
+
+    assigned_count = 0
+
+    # Get available crew (ON_DUTY with no assignment)
+    available_crew = [
+        c for c in crew_scheduler.get_all_crew()
+        if c.status == CrewStatus.ON_DUTY and c.assigned_flight is None
+    ]
+
+    for aircraft in aircraft_list:
+        # Skip parked aircraft - no crew needed
+        if aircraft.phase == FlightPhase.PARKED:
+            continue
+
+        # Need 2 crew members per aircraft
+        if len(available_crew) < 2:
+            break  # Not enough crew available
+
+        crew_pair = available_crew[:2]
+        available_crew = available_crew[2:]
+
+        for crew in crew_pair:
+            # Assign crew to flight
+            crew_scheduler.assign_to_flight(crew.crew_id, aircraft.callsign, 180)
+
+            # Set crew to FLYING if aircraft is airborne or on arrival ground roll
+            if aircraft.phase in AIRBORNE_PHASES or aircraft.phase in ARRIVAL_GROUND_PHASES:
+                crew_scheduler.begin_flight(crew.crew_id)
+
+            assigned_count += 1
+
+    return assigned_count
+
+
+def create_controllers(area: str = "N90") -> list[ControllerAgent]:
     """
     Create controller agents for the simulation.
 
-    Returns 4 controllers:
-    - JFK_LC: Local Control (Tower)
-    - JFK_GC: Ground Control
-    - N90_APP: Approach Control (TRACON)
-    - N90_DEP: Departure Control (TRACON)
+    Args:
+        area: Area to create controllers for. Options:
+            - "N90": NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
+            - "PHL": Philadelphia TRACON (PHL/PNE/TTN/ILG)
+            - "MIDWEST": Great Lakes region (DTW/CLE/PIT/IND/CMH/BUF)
+            - "NORTHEAST": Combined N90 + PHL
+            - "ALL": All areas
+
+    Returns:
+        List of controller agents for the specified area
     """
     controllers = []
 
-    # JFK Tower - Local Control
-    jfk_lc = ControllerAgent(
-        position_id="JFK_LC",
-        facility="JFK",
-        experience=ExperienceLevel.SENIOR,
-        fatigue=FatigueLevel.NORMAL,
-        max_aircraft=15,
-    )
-    controllers.append(jfk_lc)
+    # =========================================================================
+    # N90 TRACON CONTROLLERS (NY Metro)
+    # =========================================================================
+    if area in ("N90", "NORTHEAST", "ALL"):
+        # JFK Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="JFK_LC",
+            facility="JFK",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
 
-    # JFK Tower - Ground Control
-    jfk_gc = ControllerAgent(
-        position_id="JFK_GC",
-        facility="JFK",
-        experience=ExperienceLevel.STANDARD,
-        fatigue=FatigueLevel.NORMAL,
-        max_aircraft=20,
-    )
-    controllers.append(jfk_gc)
+        # JFK Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="JFK_GC",
+            facility="JFK",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=20,
+        ))
 
-    # N90 TRACON - Approach
-    n90_app = ControllerAgent(
-        position_id="N90_APP",
-        facility="N90",
-        experience=ExperienceLevel.SENIOR,
-        fatigue=FatigueLevel.NORMAL,
-        max_aircraft=18,
-    )
-    controllers.append(n90_app)
+        # EWR Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="EWR_LC",
+            facility="EWR",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
 
-    # N90 TRACON - Departure
-    n90_dep = ControllerAgent(
-        position_id="N90_DEP",
-        facility="N90",
-        experience=ExperienceLevel.STANDARD,
-        fatigue=FatigueLevel.RESTED,
-        max_aircraft=18,
-    )
-    controllers.append(n90_dep)
+        # EWR Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="EWR_GC",
+            facility="EWR",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        # LGA Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="LGA_LC",
+            facility="LGA",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # LGA Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="LGA_GC",
+            facility="LGA",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
+
+        # TEB Tower (Combined LC/GC for smaller airport)
+        controllers.append(ControllerAgent(
+            position_id="TEB_TWR",
+            facility="TEB",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=10,
+        ))
+
+        # N90 TRACON - Approach (multiple sectors)
+        controllers.append(ControllerAgent(
+            position_id="N90_APP_E",
+            facility="N90",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        controllers.append(ControllerAgent(
+            position_id="N90_APP_W",
+            facility="N90",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        # N90 TRACON - Departure
+        controllers.append(ControllerAgent(
+            position_id="N90_DEP",
+            facility="N90",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.RESTED,
+            max_aircraft=20,
+        ))
+
+    # =========================================================================
+    # PHL TRACON CONTROLLERS
+    # =========================================================================
+    if area in ("PHL", "NORTHEAST", "ALL"):
+        # PHL Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="PHL_LC",
+            facility="PHL",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
+
+        # PHL Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="PHL_GC",
+            facility="PHL",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        # TTN Tower (Trenton-Mercer)
+        controllers.append(ControllerAgent(
+            position_id="TTN_TWR",
+            facility="TTN",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=8,
+        ))
+
+        # PHL TRACON - Approach
+        controllers.append(ControllerAgent(
+            position_id="PHL_APP",
+            facility="PHL_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=16,
+        ))
+
+        # PHL TRACON - Departure
+        controllers.append(ControllerAgent(
+            position_id="PHL_DEP",
+            facility="PHL_TRACON",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.RESTED,
+            max_aircraft=16,
+        ))
+
+    # =========================================================================
+    # MIDWEST CONTROLLERS (Great Lakes)
+    # =========================================================================
+    if area in ("MIDWEST", "ALL"):
+        # DTW Tower - Local Control (Delta hub)
+        controllers.append(ControllerAgent(
+            position_id="DTW_LC",
+            facility="DTW",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        # DTW Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="DTW_GC",
+            facility="DTW",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=20,
+        ))
+
+        # D21 TRACON (Detroit) - Approach
+        controllers.append(ControllerAgent(
+            position_id="D21_APP",
+            facility="D21",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=18,
+        ))
+
+        # D21 TRACON - Departure
+        controllers.append(ControllerAgent(
+            position_id="D21_DEP",
+            facility="D21",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.RESTED,
+            max_aircraft=16,
+        ))
+
+        # CLE Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="CLE_LC",
+            facility="CLE",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # CLE Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="CLE_GC",
+            facility="CLE",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
+
+        # CLE TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="CLE_APP",
+            facility="CLE_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
+
+        # PIT Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="PIT_LC",
+            facility="PIT",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # PIT Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="PIT_GC",
+            facility="PIT",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=15,
+        ))
+
+        # PIT TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="PIT_APP",
+            facility="PIT_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
+
+        # IND Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="IND_LC",
+            facility="IND",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # IND Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="IND_GC",
+            facility="IND",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
+
+        # IND TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="IND_APP",
+            facility="IND_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
+
+        # CMH Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="CMH_LC",
+            facility="CMH",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=10,
+        ))
+
+        # CMH Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="CMH_GC",
+            facility="CMH",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # CMH TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="CMH_APP",
+            facility="CMH_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # BUF Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="BUF_LC",
+            facility="BUF",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=10,
+        ))
+
+        # BUF Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="BUF_GC",
+            facility="BUF",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # BUF TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="BUF_APP",
+            facility="BUF_TRACON",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=10,
+        ))
+
+        # CVG Tower - Local Control
+        controllers.append(ControllerAgent(
+            position_id="CVG_LC",
+            facility="CVG",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=12,
+        ))
+
+        # CVG Tower - Ground Control
+        controllers.append(ControllerAgent(
+            position_id="CVG_GC",
+            facility="CVG",
+            experience=ExperienceLevel.STANDARD,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
+
+        # CVG TRACON - Combined Approach/Departure
+        controllers.append(ControllerAgent(
+            position_id="CVG_APP",
+            facility="CVG_TRACON",
+            experience=ExperienceLevel.SENIOR,
+            fatigue=FatigueLevel.NORMAL,
+            max_aircraft=14,
+        ))
 
     return controllers
 
@@ -2346,132 +2866,16 @@ async def run_mas_demo(
     # MAS AGENT REGISTRATION
     # =========================================================================
 
-    # Create crew scheduler
+    # Create crew scheduler and populate with crews for all areas
     crew_scheduler = CrewScheduler()
+    crew_count = create_crew_for_area(crew_scheduler, area="ALL", extra_reserve_ratio=0.25)
 
-    # JFK Base - Airline crews
-    jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
-    crew_scheduler.register_base(jfk_base)
+    console.print(f"[green]+ Crew:[/green] {crew_count} members (all areas: N90/PHL/MIDWEST)")
 
-    # Create JFK crew members (8 crew = 4 pairs)
-    for i in range(8):
-        crew = create_crew_member(
-            name=f"JFK_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=jfk_base,
-            crew_id=f"jfk_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 600
-            crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
-
-    # EWR Base - United hub crews
-    ewr_base = create_crew_base("EWR", "Newark Liberty", -5.0)
-    crew_scheduler.register_base(ewr_base)
-
-    # Create EWR crew members (6 crew = 3 pairs)
-    for i in range(6):
-        crew = create_crew_member(
-            name=f"EWR_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=ewr_base,
-            crew_id=f"ewr_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 540
-            crew.flight_time_remaining_minutes = 420
-        crew_scheduler.register_crew(crew)
-
-    # LGA Base - Delta/American crews
-    lga_base = create_crew_base("LGA", "LaGuardia", -5.0)
-    crew_scheduler.register_base(lga_base)
-
-    # Create LGA crew members (6 crew = 3 pairs)
-    for i in range(6):
-        crew = create_crew_member(
-            name=f"LGA_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=lga_base,
-            crew_id=f"lga_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 480
-            crew.flight_time_remaining_minutes = 360
-        crew_scheduler.register_crew(crew)
-
-    # TEB Base - Corporate/Charter crews
-    teb_base = create_crew_base("TEB", "Teterboro", -5.0)
-    crew_scheduler.register_base(teb_base)
-
-    # Create TEB crew members (4 crew = 2 pairs for GA/Executive ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"TEB_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=teb_base,
-            crew_id=f"teb_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 720  # Part 91 ops
-        crew.flight_time_remaining_minutes = 600
-        crew_scheduler.register_crew(crew)
-
-    # HPN Base - Corporate crews
-    hpn_base = create_crew_base("HPN", "Westchester", -5.0)
-    crew_scheduler.register_base(hpn_base)
-
-    # Create HPN crew members (4 crew = 2 pairs for corporate ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"HPN_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=hpn_base,
-            crew_id=f"hpn_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 660
-        crew.flight_time_remaining_minutes = 540
-        crew_scheduler.register_crew(crew)
-
-    # FRG Base - GA/Training crews
-    frg_base = create_crew_base("FRG", "Republic", -5.0)
-    crew_scheduler.register_base(frg_base)
-
-    # Create FRG crew members (4 crew = 2 pairs for GA/training ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"FRG_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=frg_base,
-            crew_id=f"frg_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY if i < 2 else CrewStatus.RESTING
-        crew.fdp_remaining_minutes = 600
-        crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
-
-    # CDW Base - Small GA crews
-    cdw_base = create_crew_base("CDW", "Caldwell", -5.0)
-    crew_scheduler.register_base(cdw_base)
-
-    # Create CDW crew members (2 crew = 1 pair for small GA ops)
-    for i in range(2):
-        crew = create_crew_member(
-            name=f"CDW_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=cdw_base,
-            crew_id=f"cdw_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 600
-        crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
-
-    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members (JFK/EWR/LGA/TEB/HPN/FRG/CDW)")
+    # Assign crews to aircraft based on their current flight phase
+    # This ensures aircraft have crew BEFORE simulation starts
+    assigned_crew = assign_crew_to_aircraft(crew_scheduler, aircraft_list)
+    console.print(f"[green]+ Crew assigned:[/green] {assigned_crew} to active flights")
 
     # Create controllers and register with MAS
     controllers = create_controllers()
@@ -2523,23 +2927,61 @@ async def run_mas_demo(
         )
         aircraft_pilots_for_controllers.append(ac_pilot)
 
-    # Assign aircraft to controllers based on phase
-    for i, (aircraft, ac_pilot) in enumerate(zip(aircraft_list, aircraft_pilots_for_controllers)):
+    # Build controller lookup by facility and position type
+    # Structure: {facility: {"LC": controller, "GC": controller, "TWR": controller}}
+    controller_lookup: dict[str, dict[str, "FacilityController"]] = {}
+    tracon_approach: Optional["FacilityController"] = None
+    tracon_departure: Optional["FacilityController"] = None
+
+    for fc in facility_controllers:
+        facility = fc.controller.facility
+        pos_id = fc.position_id
+
+        # Categorize by position type
+        if "APP" in pos_id:
+            if tracon_approach is None:
+                tracon_approach = fc
+        elif "DEP" in pos_id:
+            if tracon_departure is None:
+                tracon_departure = fc
+        else:
+            # Tower controller - categorize by LC/GC/TWR
+            if facility not in controller_lookup:
+                controller_lookup[facility] = {}
+            if "_LC" in pos_id:
+                controller_lookup[facility]["LC"] = fc
+            elif "_GC" in pos_id:
+                controller_lookup[facility]["GC"] = fc
+            elif "_TWR" in pos_id:
+                controller_lookup[facility]["TWR"] = fc
+
+    # Assign aircraft to controllers based on phase AND airport
+    GROUND_PHASES = (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN, FlightPhase.PREFLIGHT)
+    LOCAL_PHASES = (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL, FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH)
+    DEPARTURE_PHASES = (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB)
+    APPROACH_PHASES = (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING, FlightPhase.CRUISE)
+
+    for aircraft, ac_pilot in zip(aircraft_list, aircraft_pilots_for_controllers):
         phase = aircraft.phase
-        ctrl_idx = 1  # Default to ground control
+        airport = determine_nearest_airport(aircraft)
 
-        if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
-            ctrl_idx = 1  # Ground
-        elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
-                       FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
-            ctrl_idx = 0  # Local
-        elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
-            ctrl_idx = 3  # Departure
-        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
-            ctrl_idx = 2  # Approach
+        fc: Optional["FacilityController"] = None
 
-        if ctrl_idx < len(facility_controllers):
-            facility_controllers[ctrl_idx].accept_aircraft(ac_pilot)
+        if phase in GROUND_PHASES:
+            # Assign to ground control at this airport
+            fc = controller_lookup.get(airport, {}).get("GC") or controller_lookup.get(airport, {}).get("TWR")
+        elif phase in LOCAL_PHASES:
+            # Assign to local control at this airport
+            fc = controller_lookup.get(airport, {}).get("LC") or controller_lookup.get(airport, {}).get("TWR")
+        elif phase in DEPARTURE_PHASES:
+            # Assign to TRACON departure
+            fc = tracon_departure
+        elif phase in APPROACH_PHASES:
+            # Assign to TRACON approach
+            fc = tracon_approach
+
+        if fc:
+            fc.accept_aircraft(ac_pilot)
 
     # =========================================================================
     # DEMO SYSTEMS SETUP
@@ -2804,6 +3246,7 @@ async def run_tui_demo(
             time_scale=time_scale,
             mode=TimeMode.ACCELERATED,
         ),
+        max_aircraft=500,  # Higher limit for continuous arrival spawning
     )
 
     # Create engine
@@ -2844,132 +3287,19 @@ async def run_tui_demo(
         engine.add_aircraft(aircraft)
     console.print(f"[green]+ Aircraft:[/green] {len(aircraft_list)} active")
 
-    # Create crew scheduler
+    # Create crew scheduler and populate with crews for all areas
     crew_scheduler = CrewScheduler()
 
-    # JFK Base - Airline crews
-    jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
-    crew_scheduler.register_base(jfk_base)
+    # Create crews for all areas (N90 + PHL + MIDWEST)
+    # Use "ALL" to get comprehensive coverage matching aircraft
+    crew_count = create_crew_for_area(crew_scheduler, area="ALL", extra_reserve_ratio=0.25)
 
-    # Create JFK crew members (8 crew = 4 pairs)
-    for i in range(8):
-        crew = create_crew_member(
-            name=f"JFK_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=jfk_base,
-            crew_id=f"jfk_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 600
-            crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
+    console.print(f"[green]+ Crew:[/green] {crew_count} members (all areas: N90/PHL/MIDWEST)")
 
-    # EWR Base - United hub crews
-    ewr_base = create_crew_base("EWR", "Newark Liberty", -5.0)
-    crew_scheduler.register_base(ewr_base)
-
-    # Create EWR crew members (6 crew = 3 pairs)
-    for i in range(6):
-        crew = create_crew_member(
-            name=f"EWR_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=ewr_base,
-            crew_id=f"ewr_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 540
-            crew.flight_time_remaining_minutes = 420
-        crew_scheduler.register_crew(crew)
-
-    # LGA Base - Delta/American crews
-    lga_base = create_crew_base("LGA", "LaGuardia", -5.0)
-    crew_scheduler.register_base(lga_base)
-
-    # Create LGA crew members (6 crew = 3 pairs)
-    for i in range(6):
-        crew = create_crew_member(
-            name=f"LGA_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=lga_base,
-            crew_id=f"lga_crew_{i:02d}",
-        )
-        if i < 4:
-            crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 480
-            crew.flight_time_remaining_minutes = 360
-        crew_scheduler.register_crew(crew)
-
-    # TEB Base - Corporate/Charter crews
-    teb_base = create_crew_base("TEB", "Teterboro", -5.0)
-    crew_scheduler.register_base(teb_base)
-
-    # Create TEB crew members (4 crew = 2 pairs for GA/Executive ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"TEB_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=teb_base,
-            crew_id=f"teb_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 720  # Part 91 ops
-        crew.flight_time_remaining_minutes = 600
-        crew_scheduler.register_crew(crew)
-
-    # HPN Base - Corporate crews
-    hpn_base = create_crew_base("HPN", "Westchester", -5.0)
-    crew_scheduler.register_base(hpn_base)
-
-    # Create HPN crew members (4 crew = 2 pairs for corporate ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"HPN_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=hpn_base,
-            crew_id=f"hpn_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 660
-        crew.flight_time_remaining_minutes = 540
-        crew_scheduler.register_crew(crew)
-
-    # FRG Base - GA/Training crews
-    frg_base = create_crew_base("FRG", "Republic", -5.0)
-    crew_scheduler.register_base(frg_base)
-
-    # Create FRG crew members (4 crew = 2 pairs for GA/training ops)
-    for i in range(4):
-        crew = create_crew_member(
-            name=f"FRG_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=frg_base,
-            crew_id=f"frg_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY if i < 2 else CrewStatus.RESTING
-        crew.fdp_remaining_minutes = 600
-        crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
-
-    # CDW Base - Small GA crews
-    cdw_base = create_crew_base("CDW", "Caldwell", -5.0)
-    crew_scheduler.register_base(cdw_base)
-
-    # Create CDW crew members (2 crew = 1 pair for small GA ops)
-    for i in range(2):
-        crew = create_crew_member(
-            name=f"CDW_Crew_{i:02d}",
-            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
-            base=cdw_base,
-            crew_id=f"cdw_crew_{i:02d}",
-        )
-        crew.status = CrewStatus.ON_DUTY
-        crew.fdp_remaining_minutes = 600
-        crew.flight_time_remaining_minutes = 480
-        crew_scheduler.register_crew(crew)
-
-    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members (JFK/EWR/LGA/TEB/HPN/FRG/CDW)")
+    # Assign crews to aircraft based on their current flight phase
+    # This ensures aircraft have crew BEFORE simulation starts
+    assigned_crew = assign_crew_to_aircraft(crew_scheduler, aircraft_list)
+    console.print(f"[green]+ Crew assigned:[/green] {assigned_crew} to active flights")
 
     # Create controllers and register with MAS
     controllers = create_controllers()
@@ -3017,23 +3347,54 @@ async def run_tui_demo(
         )
         aircraft_pilots_for_controllers.append(ac_pilot)
 
-    # Assign aircraft to controllers based on phase
-    for i, (aircraft, ac_pilot) in enumerate(zip(aircraft_list, aircraft_pilots_for_controllers)):
+    # Build controller lookup by facility and position type
+    controller_lookup: dict[str, dict[str, "FacilityController"]] = {}
+    tracon_approach: Optional["FacilityController"] = None
+    tracon_departure: Optional["FacilityController"] = None
+
+    for fc in facility_controllers:
+        facility = fc.controller.facility
+        pos_id = fc.position_id
+
+        if "APP" in pos_id:
+            if tracon_approach is None:
+                tracon_approach = fc
+        elif "DEP" in pos_id:
+            if tracon_departure is None:
+                tracon_departure = fc
+        else:
+            if facility not in controller_lookup:
+                controller_lookup[facility] = {}
+            if "_LC" in pos_id:
+                controller_lookup[facility]["LC"] = fc
+            elif "_GC" in pos_id:
+                controller_lookup[facility]["GC"] = fc
+            elif "_TWR" in pos_id:
+                controller_lookup[facility]["TWR"] = fc
+
+    # Assign aircraft to controllers based on phase AND airport
+    GROUND_PHASES = (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN, FlightPhase.PREFLIGHT)
+    LOCAL_PHASES = (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL, FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH)
+    DEPARTURE_PHASES = (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB)
+    APPROACH_PHASES = (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING, FlightPhase.CRUISE)
+
+    for aircraft, ac_pilot in zip(aircraft_list, aircraft_pilots_for_controllers):
         phase = aircraft.phase
-        ctrl_idx = 1
+        airport = determine_nearest_airport(aircraft)
 
-        if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
-            ctrl_idx = 1
-        elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
-                       FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
-            ctrl_idx = 0
-        elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
-            ctrl_idx = 3
-        elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
-            ctrl_idx = 2
+        fc: Optional["FacilityController"] = None
 
-        if ctrl_idx < len(facility_controllers):
-            facility_controllers[ctrl_idx].accept_aircraft(ac_pilot)
+        if phase in GROUND_PHASES:
+            fc = controller_lookup.get(airport, {}).get("GC") or controller_lookup.get(airport, {}).get("TWR")
+        elif phase in LOCAL_PHASES:
+            fc = controller_lookup.get(airport, {}).get("LC") or controller_lookup.get(airport, {}).get("TWR")
+        elif phase in DEPARTURE_PHASES:
+            fc = tracon_departure
+        elif phase in APPROACH_PHASES:
+            fc = tracon_approach
+
+        if fc:
+            fc.accept_aircraft(ac_pilot)
 
     # Create event scheduler
     event_scheduler = DemoEventScheduler(

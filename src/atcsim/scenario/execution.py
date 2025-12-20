@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Callable, Optional, TYPE_CHECKING
 
 from atcsim.core.event_bus import EventBus, EventType, EventPriority, SimEvent
@@ -257,7 +257,7 @@ class ScenarioExecution:
             await self.initialize()
 
         self._set_phase(ScenarioPhase.RUNNING)
-        self._start_time = datetime.utcnow()
+        self._start_time = datetime.now(timezone.utc)
 
         # Start statistics collection
         if self._stats_collector:
@@ -280,7 +280,7 @@ class ScenarioExecution:
             return
 
         self._set_phase(ScenarioPhase.CANCELLED)
-        self._end_time = datetime.utcnow()
+        self._end_time = datetime.now(timezone.utc)
 
         # Stop statistics collection
         if self._stats_collector:
@@ -506,7 +506,7 @@ class ScenarioExecution:
     def _complete(self) -> None:
         """Mark scenario as completed."""
         self._set_phase(ScenarioPhase.COMPLETED)
-        self._end_time = datetime.utcnow()
+        self._end_time = datetime.now(timezone.utc)
 
         # Stop statistics collection
         if self._stats_collector:

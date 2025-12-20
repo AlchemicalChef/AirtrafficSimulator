@@ -2,6 +2,25 @@
 NOTAM (Notice to Air Missions) data model and parser.
 
 Handles parsing and management of NOTAMs from various sources.
+
+WARNING: SIMULATED NOTAMS - NOT FOR OPERATIONAL USE
+======================================================
+The NOTAMs provided by this module are MOCK/SIMULATED data for
+training and simulation purposes only. They do NOT reflect actual
+current NOTAMs from the FAA.
+
+DO NOT use these NOTAMs for real flight planning or operations.
+
+For real NOTAMs, consult:
+- FAA NOTAM Search: https://notams.aim.faa.gov/notamSearch/
+- FAA SWIM/FNS: https://scds.faa.gov (requires subscription)
+- 1800wxbrief.com
+- Your certified flight planning service
+
+FAA API integration is pending. See:
+- FAA API Portal: https://api.faa.gov
+- NASA NOTAM API: https://dip.amesaero.nasa.gov
+======================================================
 """
 
 from __future__ import annotations
@@ -20,6 +39,11 @@ import aiohttp
 
 logger = logging.getLogger(__name__)
 
+
+# IMPORTANT: Current implementation uses MOCK NOTAMs for simulation.
+# Real FAA NOTAM API integration pending (requires authentication).
+# See module docstring for official NOTAM sources.
+NOTAMS_ARE_SIMULATED = True
 
 # FAA NOTAM API (requires authentication for full access)
 FAA_NOTAM_API = "https://notams.faa.gov/dinsQueryWeb/queryRetrievalMapAction.do"
@@ -556,33 +580,331 @@ class NOTAMService:
         Fetch NOTAMs from API.
 
         Note: FAA NOTAM API requires authentication. For simulation,
-        we return representative sample NOTAMs.
+        we return representative sample NOTAMs based on facility.
         """
-        # Sample NOTAMs for simulation (would be replaced with real API call)
-        sample_notams = [
+        facility_id = facility_id.upper()
+        now = datetime.now(timezone.utc)
+
+        # Facility-specific NOTAMs for realistic simulation
+        facility_notams = self._get_facility_notams(facility_id, now)
+        if facility_notams:
+            return facility_notams
+
+        # Generic NOTAMs for unlisted facilities
+        return [
             NOTAM(
                 notam_id=f"A0001/24",
                 notam_type=NOTAMType.NEW,
-                category=NOTAMCategory.RUNWAY,
+                category=NOTAMCategory.LIGHTING,
                 location=NOTAMLocation(facility_id=facility_id),
-                text=f"!{facility_id} {facility_id} RWY 04L/22R ALS U/S",
-                decoded_text=f"{facility_id} runway 04L/22R approach lighting system unserviceable",
-                effective_start=datetime.now(timezone.utc) - timedelta(hours=2),
-                effective_end=datetime.now(timezone.utc) + timedelta(hours=24),
-            ),
-            NOTAM(
-                notam_id=f"A0002/24",
-                notam_type=NOTAMType.NEW,
-                category=NOTAMCategory.NAV,
-                location=NOTAMLocation(facility_id=facility_id),
-                text=f"!{facility_id} {facility_id} VOR OTS FOR MAINT",
-                decoded_text=f"{facility_id} VOR out of service for maintenance",
-                effective_start=datetime.now(timezone.utc) - timedelta(hours=1),
-                effective_end=datetime.now(timezone.utc) + timedelta(hours=8),
+                text=f"!{facility_id} {facility_id} RWY ALS U/S",
+                decoded_text=f"{facility_id} runway approach lighting system unserviceable",
+                effective_start=now - timedelta(hours=2),
+                effective_end=now + timedelta(hours=24),
             ),
         ]
 
-        return sample_notams
+    def _get_facility_notams(
+        self, facility_id: str, now: datetime
+    ) -> list[NOTAM]:
+        """Get facility-specific NOTAMs for simulation."""
+        notams_db: dict[str, list[NOTAM]] = {
+            # ===== N90 (NYC TRACON) =====
+            "KJFK": [
+                NOTAM(
+                    notam_id="A0123/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KJFK"),
+                    text="!JFK 01/123 JFK RWY 04R/22L CLSD 0600-1400 DAILY FOR MAINT",
+                    decoded_text="JFK runway 04R/22L closed 0600-1400 daily for maintenance",
+                    effective_start=now - timedelta(hours=6),
+                    effective_end=now + timedelta(days=14),
+                    schedule="0600-1400 DAILY",
+                    runway_status=RunwayStatus(runway_id="04R/22L", is_closed=True),
+                ),
+                NOTAM(
+                    notam_id="A0124/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.TAXIWAY,
+                    location=NOTAMLocation(facility_id="KJFK"),
+                    text="!JFK 01/124 JFK TWY K BTN TWY J AND TWY L CLSD",
+                    decoded_text="JFK taxiway K between taxiway J and taxiway L closed",
+                    effective_start=now - timedelta(hours=12),
+                    effective_end=now + timedelta(days=7),
+                ),
+                NOTAM(
+                    notam_id="A0125/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.NAV,
+                    location=NOTAMLocation(facility_id="KJFK"),
+                    text="!JFK 01/125 JFK ILS RWY 13L GP U/S",
+                    decoded_text="JFK ILS runway 13L glidepath unserviceable",
+                    effective_start=now - timedelta(hours=4),
+                    effective_end=now + timedelta(hours=48),
+                ),
+                NOTAM(
+                    notam_id="A0126/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.OBSTACLE,
+                    location=NOTAMLocation(
+                        facility_id="KJFK",
+                        latitude=40.6450,
+                        longitude=-73.7800,
+                    ),
+                    text="!JFK 01/126 JFK OBST CRANE 150FT AGL 1.2NM NE OF RWY 31L THR",
+                    decoded_text="JFK obstacle crane 150ft AGL 1.2nm northeast of runway 31L threshold",
+                    effective_start=now - timedelta(days=2),
+                    effective_end=now + timedelta(days=30),
+                ),
+            ],
+            "KLGA": [
+                NOTAM(
+                    notam_id="A0201/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KLGA"),
+                    text="!LGA 01/201 LGA RWY 04/22 EMAS NOT AVBL",
+                    decoded_text="LGA runway 04/22 EMAS not available",
+                    effective_start=now - timedelta(hours=24),
+                    effective_end=now + timedelta(days=60),
+                ),
+                NOTAM(
+                    notam_id="A0202/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.LIGHTING,
+                    location=NOTAMLocation(facility_id="KLGA"),
+                    text="!LGA 01/202 LGA RWY 31 PAPI OTS",
+                    decoded_text="LGA runway 31 PAPI out of service",
+                    effective_start=now - timedelta(hours=8),
+                    effective_end=now + timedelta(hours=72),
+                ),
+                NOTAM(
+                    notam_id="A0203/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.AERODROME,
+                    location=NOTAMLocation(facility_id="KLGA"),
+                    text="!LGA 01/203 LGA APRON TERMINAL B GATES 40-45 CLSD",
+                    decoded_text="LGA apron Terminal B gates 40-45 closed",
+                    effective_start=now - timedelta(days=1),
+                    effective_end=now + timedelta(days=21),
+                ),
+            ],
+            "KEWR": [
+                NOTAM(
+                    notam_id="A0301/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KEWR"),
+                    text="!EWR 01/301 EWR RWY 04R/22L REDUCED TO 9000FT AVBL FOR CONST",
+                    decoded_text="EWR runway 04R/22L reduced to 9000ft available for construction",
+                    effective_start=now - timedelta(days=3),
+                    effective_end=now + timedelta(days=45),
+                    runway_status=RunwayStatus(runway_id="04R/22L", is_closed=False),
+                ),
+                NOTAM(
+                    notam_id="A0302/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.NAV,
+                    location=NOTAMLocation(facility_id="KEWR"),
+                    text="!EWR 01/302 EWR ILS RWY 04L CAT II/III NA",
+                    decoded_text="EWR ILS runway 04L CAT II/III not authorized",
+                    effective_start=now - timedelta(hours=48),
+                    effective_end=now + timedelta(days=14),
+                ),
+                NOTAM(
+                    notam_id="A0303/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.TAXIWAY,
+                    location=NOTAMLocation(facility_id="KEWR"),
+                    text="!EWR 01/303 EWR TWY Z BTN TWY A AND TERMINAL A CLSD",
+                    decoded_text="EWR taxiway Z between taxiway A and Terminal A closed",
+                    effective_start=now - timedelta(hours=6),
+                    effective_end=now + timedelta(days=10),
+                ),
+            ],
+            "KTEB": [
+                NOTAM(
+                    notam_id="A0401/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KTEB"),
+                    text="!TEB 01/401 TEB RWY 01/19 CLSD 2200-0600 DAILY NOISE ABATEMENT",
+                    decoded_text="TEB runway 01/19 closed 2200-0600 daily noise abatement",
+                    effective_start=now - timedelta(days=30),
+                    effective_end=now + timedelta(days=365),
+                    schedule="2200-0600 DAILY",
+                ),
+                NOTAM(
+                    notam_id="A0402/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.SERVICES,
+                    location=NOTAMLocation(facility_id="KTEB"),
+                    text="!TEB 01/402 TEB CUSTOMS SVC AVBL BY PPR ONLY",
+                    decoded_text="TEB customs service available by prior permission only",
+                    effective_start=now - timedelta(days=7),
+                    effective_end=now + timedelta(days=90),
+                ),
+            ],
+            # ===== PHL TRACON =====
+            "KPHL": [
+                NOTAM(
+                    notam_id="A0501/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KPHL"),
+                    text="!PHL 01/501 PHL RWY 09R/27L CLSD 0100-0600 DAILY FOR REHAB",
+                    decoded_text="PHL runway 09R/27L closed 0100-0600 daily for rehabilitation",
+                    effective_start=now - timedelta(days=14),
+                    effective_end=now + timedelta(days=60),
+                    schedule="0100-0600 DAILY",
+                    runway_status=RunwayStatus(runway_id="09R/27L", is_closed=True),
+                ),
+                NOTAM(
+                    notam_id="A0502/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.NAV,
+                    location=NOTAMLocation(facility_id="KPHL"),
+                    text="!PHL 01/502 PHL VOR/DME UNUSABLE 090-180 BEYOND 20NM BELOW 3000",
+                    decoded_text="PHL VOR/DME unusable 090-180 degrees beyond 20nm below 3000ft",
+                    effective_start=now - timedelta(days=60),
+                    effective_end=now + timedelta(days=180),
+                ),
+                NOTAM(
+                    notam_id="A0503/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.SID,
+                    location=NOTAMLocation(facility_id="KPHL"),
+                    text="!FDC 4/0503 PHL PODDY THREE DEPARTURE NA EXCEPT FOR ACFT EQUIPPED RNAV",
+                    decoded_text="PHL PODDY THREE departure not authorized except for aircraft equipped RNAV",
+                    effective_start=now - timedelta(days=30),
+                    effective_end=now + timedelta(days=365),
+                    purpose=NOTAMPurpose.IFR,
+                ),
+            ],
+            # ===== MIDWEST TRACONs =====
+            "KDTW": [
+                NOTAM(
+                    notam_id="A0601/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KDTW"),
+                    text="!DTW 01/601 DTW RWY 04L/22R REDUCED LENGTH 10500FT FOR CONST",
+                    decoded_text="DTW runway 04L/22R reduced length 10500ft for construction",
+                    effective_start=now - timedelta(days=5),
+                    effective_end=now + timedelta(days=30),
+                ),
+                NOTAM(
+                    notam_id="A0602/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.TAXIWAY,
+                    location=NOTAMLocation(facility_id="KDTW"),
+                    text="!DTW 01/602 DTW TWY M CLSD BTN TWY L AND TWY N",
+                    decoded_text="DTW taxiway M closed between taxiway L and taxiway N",
+                    effective_start=now - timedelta(hours=48),
+                    effective_end=now + timedelta(days=14),
+                ),
+            ],
+            "KCLE": [
+                NOTAM(
+                    notam_id="A0701/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.NAV,
+                    location=NOTAMLocation(facility_id="KCLE"),
+                    text="!CLE 01/701 CLE ILS RWY 24L LOC UNUSABLE BEYOND 15 DEG LEFT OF CRS",
+                    decoded_text="CLE ILS runway 24L localizer unusable beyond 15 degrees left of course",
+                    effective_start=now - timedelta(days=10),
+                    effective_end=now + timedelta(days=45),
+                ),
+                NOTAM(
+                    notam_id="A0702/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.LIGHTING,
+                    location=NOTAMLocation(facility_id="KCLE"),
+                    text="!CLE 01/702 CLE RWY 06R MALSR OTS",
+                    decoded_text="CLE runway 06R MALSR out of service",
+                    effective_start=now - timedelta(hours=12),
+                    effective_end=now + timedelta(days=7),
+                ),
+            ],
+            "KPIT": [
+                NOTAM(
+                    notam_id="A0801/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KPIT"),
+                    text="!PIT 01/801 PIT RWY 10R/28L CLSD",
+                    decoded_text="PIT runway 10R/28L closed",
+                    effective_start=now - timedelta(days=2),
+                    effective_end=now + timedelta(days=21),
+                    runway_status=RunwayStatus(runway_id="10R/28L", is_closed=True),
+                ),
+            ],
+            "KIND": [
+                NOTAM(
+                    notam_id="A0901/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.AERODROME,
+                    location=NOTAMLocation(facility_id="KIND"),
+                    text="!IND 01/901 IND AD BIRD ACTIVITY VICINITY OF RWY",
+                    decoded_text="IND aerodrome bird activity in vicinity of runway",
+                    effective_start=now - timedelta(hours=6),
+                    effective_end=now + timedelta(hours=48),
+                ),
+            ],
+            "KCMH": [
+                NOTAM(
+                    notam_id="A1001/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.LIGHTING,
+                    location=NOTAMLocation(facility_id="KCMH"),
+                    text="!CMH 01/1001 CMH RWY 10L PAPI OTS",
+                    decoded_text="CMH runway 10L PAPI out of service",
+                    effective_start=now - timedelta(hours=24),
+                    effective_end=now + timedelta(days=5),
+                ),
+            ],
+            "KBUF": [
+                NOTAM(
+                    notam_id="A1101/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KBUF"),
+                    text="!BUF 01/1101 BUF RWY 05/23 WIDTH RESTRICTED TO 100FT",
+                    decoded_text="BUF runway 05/23 width restricted to 100ft",
+                    effective_start=now - timedelta(days=7),
+                    effective_end=now + timedelta(days=30),
+                ),
+            ],
+            # ===== GA/Satellite Airports =====
+            "KFRG": [
+                NOTAM(
+                    notam_id="A1201/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.LIGHTING,
+                    location=NOTAMLocation(facility_id="KFRG"),
+                    text="!FRG 01/1201 FRG RWY 14 VASI OTS",
+                    decoded_text="FRG runway 14 VASI out of service",
+                    effective_start=now - timedelta(hours=48),
+                    effective_end=now + timedelta(days=14),
+                ),
+            ],
+            "KHPN": [
+                NOTAM(
+                    notam_id="A1301/24",
+                    notam_type=NOTAMType.NEW,
+                    category=NOTAMCategory.RUNWAY,
+                    location=NOTAMLocation(facility_id="KHPN"),
+                    text="!HPN 01/1301 HPN RWY 11/29 CLSD",
+                    decoded_text="HPN runway 11/29 closed",
+                    effective_start=now - timedelta(days=1),
+                    effective_end=now + timedelta(days=10),
+                    runway_status=RunwayStatus(runway_id="11/29", is_closed=True),
+                ),
+            ],
+        }
+
+        return notams_db.get(facility_id, [])
 
     async def get_route_notams(
         self,
@@ -706,6 +1028,9 @@ class NOTAMBriefing:
     def generate_text(self) -> str:
         """Generate text briefing."""
         lines = [
+            "*** SIMULATED NOTAMS - NOT FOR OPERATIONAL USE ***",
+            "*** For real NOTAMs: https://notams.aim.faa.gov ***",
+            "",
             f"NOTAM BRIEFING",
             f"Route: {self.departure} to {self.arrival}",
             f"Time: {self.briefing_time.strftime('%Y-%m-%d %H:%MZ')}",

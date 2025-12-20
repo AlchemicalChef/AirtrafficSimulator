@@ -8,7 +8,7 @@ including flight metrics, delays, conflicts, and throughput.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
 from typing import Any, Optional
 
@@ -153,7 +153,7 @@ class ScenarioStatistics:
 
     scenario_id: str
     scenario_name: str
-    start_time: datetime = field(default_factory=datetime.utcnow)
+    start_time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     end_time: Optional[datetime] = None
 
     # Flight tracking
@@ -184,7 +184,7 @@ class ScenarioStatistics:
     def duration_seconds(self) -> float:
         """Duration of the scenario in seconds."""
         if self.end_time is None:
-            return (datetime.utcnow() - self.start_time).total_seconds()
+            return (datetime.now(timezone.utc) - self.start_time).total_seconds()
         return (self.end_time - self.start_time).total_seconds()
 
     @property
@@ -365,7 +365,7 @@ class StatisticsCollector:
         self._subscription_ids.clear()
 
         # Finalize timing
-        self._stats.end_time = datetime.utcnow()
+        self._stats.end_time = datetime.now(timezone.utc)
 
         # Calculate throughput
         hours = self._stats.duration_seconds / 3600.0

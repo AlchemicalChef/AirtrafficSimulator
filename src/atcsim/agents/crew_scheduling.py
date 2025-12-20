@@ -281,6 +281,7 @@ class CrewScheduler:
         self._crew: Dict[str, CrewDutyState] = {}
         self._bases: Dict[str, CrewBase] = {}
         self._current_time: datetime = datetime.now(timezone.utc)
+        self._last_update_time: Optional[datetime] = None
 
         # Metrics
         self._legality_checks: int = 0
@@ -321,15 +322,40 @@ class CrewScheduler:
     # -------------------------------------------------------------------------
 
     def update_time(self, current_time: datetime) -> None:
-        """Update current simulation time."""
+        """
+        Update current simulation time and crew duty/flight times.
+
+        This method should be called periodically (e.g., every simulated minute)
+        to properly decrement FDP and flight time for on-duty and flying crew.
+        """
+        # Calculate elapsed minutes since last update
+        elapsed_minutes = 0
+        if self._last_update_time:
+            delta_seconds = (current_time - self._last_update_time).total_seconds()
+            elapsed_minutes = int(delta_seconds / 60)
+
+        self._last_update_time = current_time
         self._current_time = current_time
 
-        # Update rest accumulation for resting crew
+        # Skip if no time has elapsed
+        if elapsed_minutes <= 0:
+            return
+
         for crew in self._crew.values():
             if crew.status == CrewStatus.RESTING:
+                # Update rest accumulation for resting crew
                 if crew.last_rest_end:
                     delta = (current_time - crew.last_rest_end).total_seconds() / 60
                     crew.rest_duration_minutes = int(delta)
+
+            elif crew.status == CrewStatus.ON_DUTY:
+                # Decrement FDP for on-duty crew (FDP counts from report time)
+                crew.fdp_remaining_minutes = max(0, crew.fdp_remaining_minutes - elapsed_minutes)
+
+            elif crew.status == CrewStatus.FLYING:
+                # Decrement both FDP and flight time for flying crew
+                crew.fdp_remaining_minutes = max(0, crew.fdp_remaining_minutes - elapsed_minutes)
+                crew.flight_time_remaining_minutes = max(0, crew.flight_time_remaining_minutes - elapsed_minutes)
 
     # -------------------------------------------------------------------------
     # Legality Checking (Safety Invariants)

@@ -38,7 +38,6 @@ from atcsim.tui.config import (
     COLOR_CRUISE,
     COLOR_CONFLICT,
     COLOR_AIRPORT,
-    AIRPORTS,
 )
 
 if TYPE_CHECKING:
@@ -207,12 +206,19 @@ class RadarScope:
             return (SYMBOL_OVERFLIGHT, COLOR_OVERFLIGHT)
 
     def _draw_airport_markers(self) -> None:
-        """Draw airport reference markers for JFK, LGA, and EWR."""
+        """Draw airport reference markers for the current area."""
         if not self.config.show_airport_marker:
             return
 
-        for airport_code, (lat, lon, marker) in AIRPORTS.items():
+        # Get airports for the current area from config
+        airports = self.config.get_airports()
+
+        for airport_code, (lat, lon, marker) in airports.items():
             x, y = self._lat_lon_to_screen(lat, lon)
+
+            # Only draw if within current viewport
+            if not self._in_bounds(x, y):
+                continue
 
             # Draw the marker centered
             marker_start = x - len(marker) // 2
@@ -358,7 +364,7 @@ class RadarScope:
 
         return Panel(
             text,
-            title="NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)",
+            title=self.config.title,
             border_style="green",
             padding=(0, 0),
             expand=True,

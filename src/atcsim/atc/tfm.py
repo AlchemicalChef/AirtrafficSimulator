@@ -49,12 +49,24 @@ class TFMReason(Enum):
     OTHER = auto()  # Other reason
 
 
+class EDCTComplianceStatus:
+    """EDCT compliance status constants."""
+
+    PENDING = "PENDING"  # Not yet departed
+    EARLY = "EARLY"  # Departed before window
+    ON_TIME = "ON_TIME"  # Departed within window
+    LATE = "LATE"  # Departed after window
+    MISSED = "MISSED"  # Missed the slot entirely
+
+
 @dataclass
 class EDCTSlot:
     """
     Expected Departure Clearance Time (EDCT) slot.
 
     Represents a specific departure slot assigned to a flight.
+    Enhanced for Phase 6: FAA 7110.65 5-7 compliance with EDT,
+    pushback coordination, and slot reversion.
     """
 
     id: str = field(default_factory=lambda: str(uuid4()))
@@ -74,6 +86,16 @@ class EDCTSlot:
     cta: Optional[datetime] = None  # Controlled time of arrival
     slot_time: Optional[datetime] = None  # Actual slot time
 
+    # Phase 6: EDT and Pushback Coordination
+    edt: Optional[datetime] = None  # Estimated Departure Time (actual pushback time)
+    pushback_time: Optional[datetime] = None  # Calculated pushback time
+    startup_time: Optional[datetime] = None  # Engine start time
+
+    # Phase 6: Timing configuration
+    taxi_time_minutes: float = 20.0  # Estimated taxi time
+    startup_time_minutes: float = 10.0  # Engine startup time (airline captain review)
+    pushback_window_minutes: float = 10.0  # Window for pushback (before EDCT)
+
     # Delay information
     delay_minutes: float = 0.0
     delay_assignment_time: Optional[datetime] = None
@@ -84,10 +106,16 @@ class EDCTSlot:
     is_substituted: bool = False  # Slot was substituted
     substituted_with: Optional[str] = None  # Flight that took the slot
 
+    # Phase 6: Slot Reversion (per 7110.65 5-7)
+    reversion_time: Optional[datetime] = None  # When slot will be forfeited
+    reverted: bool = False  # Slot has been reverted/forfeited
+    reversion_window_minutes: float = 25.0  # Minutes after EDCT before reversion
+
     # Compliance
     departed: bool = False
     actual_departure_time: Optional[datetime] = None
     compliance_window_minutes: float = 5.0  # +/- 5 minutes
+    compliance_status: str = EDCTComplianceStatus.PENDING
 
     @property
     def is_compliant(self) -> bool:
@@ -105,10 +133,212 @@ class EDCTSlot:
         diff = (self.edct - self.original_departure_time).total_seconds() / 60.0
         return max(0.0, -diff)  # Negative diff means early
 
+    def calculate_edt(
+        self,
+        taxi_time_minutes: Optional[float] = None,
+    ) -> Optional[datetime]:
+        """
+        Calculate Estimated Departure Time (actual takeoff time).
+
+        EDT is the EDCT since EDCT is the "wheels-up" time.
+        This method clarifies the relationship.
+
+        Args:
+            taxi_time_minutes: Override taxi time estimate.
+
+        Returns:
+            EDT (same as EDCT for reference).
+        """
+        if not self.edct:
+            return None
+
+        # EDCT is already the expected wheels-up time
+        self.edt = self.edct
+
+        # Store taxi time if provided
+        if taxi_time_minutes is not None:
+            self.taxi_time_minutes = taxi_time_minutes
+
+        return self.edt
+
+    def calculate_pushback_time(
+        self,
+        taxi_time_minutes: Optional[float] = None,
+        startup_time_minutes: Optional[float] = None,
+    ) -> Optional[datetime]:
+        """
+        Calculate recommended pushback time to meet EDCT.
+
+        Per FAA guidance, pushback should occur early enough
+        to allow taxi and departure within the EDCT window.
+
+        Args:
+            taxi_time_minutes: Taxi time estimate (uses default if None).
+            startup_time_minutes: Engine start time (uses default if None).
+
+        Returns:
+            Recommended pushback time.
+        """
+        if not self.edct:
+            return None
+
+        # Use provided values or defaults
+        taxi = taxi_time_minutes if taxi_time_minutes is not None else self.taxi_time_minutes
+        startup = startup_time_minutes if startup_time_minutes is not None else self.startup_time_minutes
+
+        # Update stored values
+        if taxi_time_minutes is not None:
+            self.taxi_time_minutes = taxi_time_minutes
+        if startup_time_minutes is not None:
+            self.startup_time_minutes = startup_time_minutes
+
+        # Calculate pushback time: EDCT - taxi - startup
+        total_pre_departure = taxi + startup
+        self.pushback_time = self.edct - timedelta(minutes=total_pre_departure)
+        self.startup_time = self.edct - timedelta(minutes=taxi)
+
+        return self.pushback_time
+
+    def calculate_reversion_time(self) -> Optional[datetime]:
+        """
+        Calculate slot reversion time.
+
+        Per FAA 7110.65 5-7, if a flight doesn't depart within
+        a reasonable window after EDCT, the slot may be forfeited.
+
+        Returns:
+            Time when slot will be reverted.
+        """
+        if not self.edct:
+            return None
+
+        self.reversion_time = self.edct + timedelta(minutes=self.reversion_window_minutes)
+        return self.reversion_time
+
+    def check_reversion(
+        self,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Check if slot should be reverted (forfeited).
+
+        Args:
+            now: Current time (uses current time if None).
+
+        Returns:
+            True if slot should be reverted.
+        """
+        if self.reverted or self.departed:
+            return False
+
+        if now is None:
+            now = datetime.now(timezone.utc)
+
+        # Calculate reversion time if not set
+        if self.reversion_time is None:
+            self.calculate_reversion_time()
+
+        if self.reversion_time and now > self.reversion_time:
+            self.reverted = True
+            self.compliance_status = EDCTComplianceStatus.MISSED
+            return True
+
+        return False
+
+    def get_time_to_pushback(
+        self,
+        now: Optional[datetime] = None,
+    ) -> Optional[timedelta]:
+        """
+        Get time remaining until recommended pushback.
+
+        Args:
+            now: Current time.
+
+        Returns:
+            Time remaining to pushback, or None if past pushback time.
+        """
+        if now is None:
+            now = datetime.now(timezone.utc)
+
+        if self.pushback_time is None:
+            self.calculate_pushback_time()
+
+        if self.pushback_time is None:
+            return None
+
+        remaining = self.pushback_time - now
+        return remaining if remaining.total_seconds() > 0 else None
+
+    def is_in_pushback_window(
+        self,
+        now: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Check if current time is within pushback window.
+
+        Args:
+            now: Current time.
+
+        Returns:
+            True if within pushback window.
+        """
+        if now is None:
+            now = datetime.now(timezone.utc)
+
+        if self.pushback_time is None:
+            self.calculate_pushback_time()
+
+        if self.pushback_time is None:
+            return False
+
+        window_start = self.pushback_time - timedelta(minutes=self.pushback_window_minutes)
+        window_end = self.pushback_time + timedelta(minutes=self.pushback_window_minutes)
+
+        return window_start <= now <= window_end
+
+    def update_compliance_status(
+        self,
+        now: Optional[datetime] = None,
+    ) -> str:
+        """
+        Update and return compliance status.
+
+        Args:
+            now: Current time.
+
+        Returns:
+            Updated compliance status.
+        """
+        if self.reverted:
+            self.compliance_status = EDCTComplianceStatus.MISSED
+            return self.compliance_status
+
+        if not self.departed:
+            self.compliance_status = EDCTComplianceStatus.PENDING
+            return self.compliance_status
+
+        if not self.edct or not self.actual_departure_time:
+            return self.compliance_status
+
+        diff_minutes = (
+            self.actual_departure_time - self.edct
+        ).total_seconds() / 60.0
+
+        if abs(diff_minutes) <= self.compliance_window_minutes:
+            self.compliance_status = EDCTComplianceStatus.ON_TIME
+        elif diff_minutes < -self.compliance_window_minutes:
+            self.compliance_status = EDCTComplianceStatus.EARLY
+        else:
+            self.compliance_status = EDCTComplianceStatus.LATE
+
+        return self.compliance_status
+
     def mark_departed(self, departure_time: Optional[datetime] = None) -> None:
         """Mark the flight as departed."""
         self.departed = True
         self.actual_departure_time = departure_time or datetime.now(timezone.utc)
+        self.update_compliance_status()
 
     def request_exemption(self, reason: str) -> None:
         """Request exemption from the program."""
@@ -117,6 +347,34 @@ class EDCTSlot:
     def grant_exemption(self) -> None:
         """Grant exemption from the program."""
         self.is_exempted = True
+
+    def to_pilot_briefing(self) -> str:
+        """
+        Generate pilot-friendly EDCT briefing.
+
+        Returns:
+            Formatted briefing string.
+        """
+        lines = []
+
+        if self.edct:
+            lines.append(f"EDCT: {self.edct.strftime('%H%MZ')}")
+
+        if self.pushback_time:
+            lines.append(f"Recommended Pushback: {self.pushback_time.strftime('%H%MZ')}")
+
+        if self.delay_minutes > 0:
+            lines.append(f"Delay: {int(self.delay_minutes)} minutes")
+
+        if self.compliance_window_minutes > 0:
+            lines.append(
+                f"Compliance Window: +/- {int(self.compliance_window_minutes)} min"
+            )
+
+        if self.reversion_time:
+            lines.append(f"Slot Reversion: {self.reversion_time.strftime('%H%MZ')}")
+
+        return " | ".join(lines) if lines else "No EDCT assigned"
 
 
 @dataclass

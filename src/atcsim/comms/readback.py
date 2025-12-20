@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
 from typing import Callable, Optional
 
@@ -53,7 +53,7 @@ class PendingReadback:
     status: ReadbackStatus = ReadbackStatus.PENDING
 
     # Timing
-    issued_at: datetime = field(default_factory=datetime.utcnow)
+    issued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     readback_at: Optional[datetime] = None
     verified_at: Optional[datetime] = None
 
@@ -81,7 +81,7 @@ class PendingReadback:
     @property
     def elapsed_seconds(self) -> float:
         """Seconds since clearance was issued."""
-        return (datetime.utcnow() - self.issued_at).total_seconds()
+        return (datetime.now(timezone.utc) - self.issued_at).total_seconds()
 
 
 @dataclass
@@ -228,7 +228,7 @@ class ReadbackTracker:
             return None
 
         # Update pending readback
-        pending.readback_at = datetime.utcnow()
+        pending.readback_at = datetime.now(timezone.utc)
         pending.readback_transmission_id = readback_transmission.id
         pending.readback_content = readback_transmission.content
         pending.status = ReadbackStatus.RECEIVED
@@ -252,7 +252,7 @@ class ReadbackTracker:
             pending.missing_elements = result.missing_elements
             self._total_incorrect += 1
 
-        pending.verified_at = datetime.utcnow()
+        pending.verified_at = datetime.now(timezone.utc)
 
         # Notify verification callbacks
         for callback in self._on_readback_verified:

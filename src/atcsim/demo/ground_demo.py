@@ -572,12 +572,14 @@ class DemoTurnaroundManager:
 
 def create_demo_crew_rotation(
     include_all_airports: bool = True,
+    area: str = "N90",
 ) -> CrewRotation:
     """
-    Create a demo crew rotation for all NY Metro airports.
+    Create a demo crew rotation for specified area airports.
 
     Args:
-        include_all_airports: Include all airports (JFK, EWR, LGA, TEB)
+        include_all_airports: Include all airports in the area
+        area: Area to generate rotations for ("N90", "PHL", "MIDWEST", "ALL")
 
     Returns:
         CrewRotation with generated pairings
@@ -681,24 +683,172 @@ def create_demo_crew_rotation(
             )
             rotation.add_pairing(pairing)
 
+    # PHL TRACON airports
+    if area in ("PHL", "NORTHEAST", "ALL") and include_all_airports:
+        # PHL pairings (American hub)
+        phl_gates = ["PHL-A14", "PHL-A18", "PHL-B8", "PHL-B12", "PHL-C22"]
+        phl_airlines = ["AAL", "AAL", "ENY", "AAL", "FFT"]
+        for i in range(5):
+            pairing = CrewPairing(
+                crew_ids=[f"phl_crew_{i * 2:02d}", f"phl_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"PHL_Captain_{i + 1}", f"PHL_FO_{i + 1}"],
+                flight_ids=[
+                    f"{phl_airlines[i]}{500 + i * 10}",
+                    f"{phl_airlines[i]}{500 + i * 10 + 1}",
+                ],
+                gates=[phl_gates[i], phl_gates[(i + 1) % len(phl_gates)]],
+                base="PHL",
+            )
+            rotation.add_pairing(pairing)
+
+        # TTN (Trenton-Mercer) pairings
+        ttn_gates = ["TTN-1", "TTN-2"]
+        for i in range(2):
+            pairing = CrewPairing(
+                crew_ids=[f"ttn_crew_{i * 2:02d}", f"ttn_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"TTN_Captain_{i + 1}", f"TTN_FO_{i + 1}"],
+                flight_ids=[f"FFT{600 + i * 10}", f"FFT{600 + i * 10 + 1}"],
+                gates=[ttn_gates[i], ttn_gates[(i + 1) % len(ttn_gates)]],
+                base="TTN",
+            )
+            rotation.add_pairing(pairing)
+
+    # Midwest / Great Lakes airports
+    if area in ("MIDWEST", "ALL") and include_all_airports:
+        # DTW pairings (Delta hub)
+        dtw_gates = ["DTW-A32", "DTW-A40", "DTW-B8", "DTW-B14"]
+        dtw_airlines = ["DAL", "DAL", "NKS", "DAL"]
+        for i in range(4):
+            pairing = CrewPairing(
+                crew_ids=[f"dtw_crew_{i * 2:02d}", f"dtw_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"DTW_Captain_{i + 1}", f"DTW_FO_{i + 1}"],
+                flight_ids=[
+                    f"{dtw_airlines[i]}{700 + i * 10}",
+                    f"{dtw_airlines[i]}{700 + i * 10 + 1}",
+                ],
+                gates=[dtw_gates[i], dtw_gates[(i + 1) % len(dtw_gates)]],
+                base="DTW",
+            )
+            rotation.add_pairing(pairing)
+
+        # CLE pairings (United legacy hub)
+        cle_gates = ["CLE-C4", "CLE-C8", "CLE-D2"]
+        cle_airlines = ["UAL", "FFT", "SWA"]
+        for i in range(3):
+            pairing = CrewPairing(
+                crew_ids=[f"cle_crew_{i * 2:02d}", f"cle_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"CLE_Captain_{i + 1}", f"CLE_FO_{i + 1}"],
+                flight_ids=[
+                    f"{cle_airlines[i]}{800 + i * 10}",
+                    f"{cle_airlines[i]}{800 + i * 10 + 1}",
+                ],
+                gates=[cle_gates[i], cle_gates[(i + 1) % len(cle_gates)]],
+                base="CLE",
+            )
+            rotation.add_pairing(pairing)
+
+        # PIT pairings (Southwest focus)
+        pit_gates = ["PIT-A7", "PIT-B3", "PIT-C2"]
+        pit_airlines = ["SWA", "AAL", "DAL"]
+        for i in range(3):
+            pairing = CrewPairing(
+                crew_ids=[f"pit_crew_{i * 2:02d}", f"pit_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"PIT_Captain_{i + 1}", f"PIT_FO_{i + 1}"],
+                flight_ids=[
+                    f"{pit_airlines[i]}{900 + i * 10}",
+                    f"{pit_airlines[i]}{900 + i * 10 + 1}",
+                ],
+                gates=[pit_gates[i], pit_gates[(i + 1) % len(pit_gates)]],
+                base="PIT",
+            )
+            rotation.add_pairing(pairing)
+
+        # IND pairings (Delta/Southwest focus)
+        ind_gates = ["IND-A4", "IND-B6"]
+        ind_airlines = ["DAL", "SWA"]
+        for i in range(2):
+            pairing = CrewPairing(
+                crew_ids=[f"ind_crew_{i * 2:02d}", f"ind_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"IND_Captain_{i + 1}", f"IND_FO_{i + 1}"],
+                flight_ids=[
+                    f"{ind_airlines[i]}{1000 + i * 10}",
+                    f"{ind_airlines[i]}{1000 + i * 10 + 1}",
+                ],
+                gates=[ind_gates[i], ind_gates[(i + 1) % len(ind_gates)]],
+                base="IND",
+            )
+            rotation.add_pairing(pairing)
+
+        # CMH pairings
+        cmh_gates = ["CMH-A2", "CMH-B4"]
+        cmh_airlines = ["SWA", "AAL"]
+        for i in range(2):
+            pairing = CrewPairing(
+                crew_ids=[f"cmh_crew_{i * 2:02d}", f"cmh_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"CMH_Captain_{i + 1}", f"CMH_FO_{i + 1}"],
+                flight_ids=[
+                    f"{cmh_airlines[i]}{1100 + i * 10}",
+                    f"{cmh_airlines[i]}{1100 + i * 10 + 1}",
+                ],
+                gates=[cmh_gates[i], cmh_gates[(i + 1) % len(cmh_gates)]],
+                base="CMH",
+            )
+            rotation.add_pairing(pairing)
+
+        # BUF pairings (JetBlue focus)
+        buf_gates = ["BUF-10", "BUF-14"]
+        buf_airlines = ["JBU", "SWA"]
+        for i in range(2):
+            pairing = CrewPairing(
+                crew_ids=[f"buf_crew_{i * 2:02d}", f"buf_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"BUF_Captain_{i + 1}", f"BUF_FO_{i + 1}"],
+                flight_ids=[
+                    f"{buf_airlines[i]}{1200 + i * 10}",
+                    f"{buf_airlines[i]}{1200 + i * 10 + 1}",
+                ],
+                gates=[buf_gates[i], buf_gates[(i + 1) % len(buf_gates)]],
+                base="BUF",
+            )
+            rotation.add_pairing(pairing)
+
+        # CVG pairings (Delta legacy, Allegiant focus)
+        cvg_gates = ["CVG-A3", "CVG-B5"]
+        cvg_airlines = ["DAL", "AAY"]
+        for i in range(2):
+            pairing = CrewPairing(
+                crew_ids=[f"cvg_crew_{i * 2:02d}", f"cvg_crew_{i * 2 + 1:02d}"],
+                crew_names=[f"CVG_Captain_{i + 1}", f"CVG_FO_{i + 1}"],
+                flight_ids=[
+                    f"{cvg_airlines[i]}{1300 + i * 10}",
+                    f"{cvg_airlines[i]}{1300 + i * 10 + 1}",
+                ],
+                gates=[cvg_gates[i], cvg_gates[(i + 1) % len(cvg_gates)]],
+                base="CVG",
+            )
+            rotation.add_pairing(pairing)
+
     return rotation
 
 
 def create_demo_turnaround_manager(
     start_time: datetime,
     include_all_airports: bool = True,
+    area: str = "N90",
 ) -> DemoTurnaroundManager:
     """
-    Create a demo turnaround manager with sample turnarounds for all airports.
+    Create a demo turnaround manager with sample turnarounds for specified area.
 
     Args:
         start_time: Demo start time
-        include_all_airports: Include all NY Metro airports
+        include_all_airports: Include all airports in the area
+        area: Area to generate turnarounds for ("N90", "PHL", "MIDWEST", "ALL")
 
     Returns:
         Configured DemoTurnaroundManager
     """
-    crew_rotation = create_demo_crew_rotation(include_all_airports=include_all_airports)
+    crew_rotation = create_demo_crew_rotation(
+        include_all_airports=include_all_airports, area=area
+    )
     manager = DemoTurnaroundManager(start_time, crew_rotation)
 
     # JFK turnarounds
@@ -789,6 +939,134 @@ def create_demo_turnaround_manager(
             ("CDW-ABA-2", "N90KT", "N90KT"),     # Beech Bonanza
         ]
         for gate, registration, callsign in cdw_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+    # PHL TRACON turnarounds
+    if area in ("PHL", "NORTHEAST", "ALL") and include_all_airports:
+        # PHL turnarounds (American hub)
+        phl_ops = [
+            ("PHL-A14", "N501AA", "AAL501"),     # American A321
+            ("PHL-A18", "N512AA", "AAL512"),     # American A321
+            ("PHL-B8", "N345EN", "ENY345"),      # Envoy E175
+            ("PHL-B12", "N523AA", "AAL523"),     # American A320
+            ("PHL-C22", "N901FR", "FFT901"),     # Frontier A320
+        ]
+        for gate, registration, callsign in phl_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # TTN (Trenton-Mercer) turnarounds
+        ttn_ops = [
+            ("TTN-1", "N611FR", "FFT611"),       # Frontier A320
+            ("TTN-2", "N622FR", "FFT622"),       # Frontier A320
+        ]
+        for gate, registration, callsign in ttn_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+    # Midwest / Great Lakes turnarounds
+    if area in ("MIDWEST", "ALL") and include_all_airports:
+        # DTW turnarounds (Delta hub)
+        dtw_ops = [
+            ("DTW-A32", "N701DL", "DAL701"),     # Delta A320
+            ("DTW-A40", "N712DL", "DAL712"),     # Delta B739
+            ("DTW-B8", "N801NK", "NKS801"),      # Spirit A320
+            ("DTW-B14", "N723DL", "DAL723"),     # Delta A321
+        ]
+        for gate, registration, callsign in dtw_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # CLE turnarounds (United legacy hub)
+        cle_ops = [
+            ("CLE-C4", "N811UA", "UAL811"),      # United B738
+            ("CLE-C8", "N822FR", "FFT822"),      # Frontier A320
+            ("CLE-D2", "N833WN", "SWA833"),      # Southwest B738
+        ]
+        for gate, registration, callsign in cle_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # PIT turnarounds (Southwest focus)
+        pit_ops = [
+            ("PIT-A7", "N901WN", "SWA901"),      # Southwest B738
+            ("PIT-B3", "N912AA", "AAL912"),      # American A321
+            ("PIT-C2", "N923DL", "DAL923"),      # Delta B738
+        ]
+        for gate, registration, callsign in pit_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # IND turnarounds (Delta/Southwest)
+        ind_ops = [
+            ("IND-A4", "N1001DL", "DAL1001"),    # Delta B738
+            ("IND-B6", "N1012WN", "SWA1012"),    # Southwest B737
+        ]
+        for gate, registration, callsign in ind_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # CMH turnarounds
+        cmh_ops = [
+            ("CMH-A2", "N1101WN", "SWA1101"),    # Southwest B738
+            ("CMH-B4", "N1112AA", "AAL1112"),    # American E175
+        ]
+        for gate, registration, callsign in cmh_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # BUF turnarounds (JetBlue focus)
+        buf_ops = [
+            ("BUF-10", "N1201JB", "JBU1201"),    # JetBlue A320
+            ("BUF-14", "N1212WN", "SWA1212"),    # Southwest B737
+        ]
+        for gate, registration, callsign in buf_ops:
+            manager.create_turnaround(
+                gate=gate,
+                registration=registration,
+                inbound_flight=f"{callsign}_IN",
+                outbound_flight=callsign,
+            )
+
+        # CVG turnarounds (Delta legacy, Allegiant focus)
+        cvg_ops = [
+            ("CVG-A3", "N1301DL", "DAL1301"),    # Delta CRJ9
+            ("CVG-B5", "N1312G4", "AAY1312"),    # Allegiant A320
+        ]
+        for gate, registration, callsign in cvg_ops:
             manager.create_turnaround(
                 gate=gate,
                 registration=registration,

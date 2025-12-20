@@ -8,6 +8,7 @@ event log, and dashboard panels.
 from __future__ import annotations
 
 import asyncio
+import math
 from datetime import datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Optional, Any
 
@@ -46,6 +47,18 @@ if TYPE_CHECKING:
     from atcsim.demo.ground_demo import DemoTurnaroundManager
     from atcsim.demo.arrival_scheduler import ArrivalScheduler
     from atcsim.agents.integration import FacilityController
+
+
+# Airport positions for controller assignment (lat, lon)
+AIRPORT_POSITIONS = {
+    "JFK": (40.6398, -73.7789),
+    "EWR": (40.6895, -74.1745),
+    "LGA": (40.7769, -73.8740),
+    "TEB": (40.8501, -74.0608),
+    "HPN": (41.0670, -73.7076),
+    "FRG": (40.7288, -73.4134),
+    "CDW": (40.8752, -74.2814),
+}
 
 
 class ATCSimTUI:
@@ -265,17 +278,66 @@ class ATCSimTUI:
 
         return layout
 
+    def _determine_nearest_airport(self, aircraft: "Aircraft") -> str:
+        """Determine the nearest airport for an aircraft based on its position."""
+        from atcsim.entities.aircraft import Aircraft
+        pos = aircraft.state.position
+        ac_lat, ac_lon = pos.latitude, pos.longitude
+
+        min_dist = float('inf')
+        nearest = "JFK"  # Default
+
+        for airport, (apt_lat, apt_lon) in AIRPORT_POSITIONS.items():
+            dist = math.sqrt((ac_lat - apt_lat) ** 2 + (ac_lon - apt_lon) ** 2)
+            if dist < min_dist:
+                min_dist = dist
+                nearest = airport
+
+        return nearest
+
     def _update_controller_assignments(self) -> None:
         """
         Update controller assignments based on current aircraft phases.
 
         Reassigns aircraft to appropriate controllers as they transition
-        between flight phases (simulating handoffs).
+        between flight phases (simulating handoffs). Uses airport-based
+        routing to assign to the correct facility's controllers.
         """
         from atcsim.entities.aircraft import FlightPhase
 
-        if len(self.controllers) < 4:
-            return  # Need all 4 controller positions
+        if len(self.controllers) < 2:
+            return  # Need at least some controllers
+
+        # Build controller lookup by facility and position type
+        controller_lookup: dict[str, dict[str, "ControllerAgent"]] = {}
+        tracon_approach = None
+        tracon_departure = None
+
+        for ctrl in self.controllers:
+            facility = ctrl.facility
+            position_id = ctrl.position_id
+
+            # Determine position type
+            if "_LC" in position_id or position_id.endswith("_LC"):
+                pos_type = "LC"
+            elif "_GC" in position_id or position_id.endswith("_GC"):
+                pos_type = "GC"
+            elif "_TWR" in position_id or position_id.endswith("_TWR"):
+                pos_type = "TWR"
+            elif "_APP" in position_id or "APP" in position_id:
+                pos_type = "APP"
+                if tracon_approach is None:
+                    tracon_approach = ctrl
+            elif "_DEP" in position_id or "DEP" in position_id:
+                pos_type = "DEP"
+                if tracon_departure is None:
+                    tracon_departure = ctrl
+            else:
+                pos_type = "OTHER"
+
+            if facility not in controller_lookup:
+                controller_lookup[facility] = {}
+            controller_lookup[facility][pos_type] = ctrl
 
         # Get current aircraft
         aircraft_list = self.engine.get_all_aircraft()
@@ -284,22 +346,36 @@ class ATCSimTUI:
         for ctrl in self.controllers:
             ctrl.tracked_aircraft.clear()
 
-        # Reassign based on current phase
-        # Controller indices: 0=LC, 1=GC, 2=APP, 3=DEP
+        # Phase categories
+        GROUND_PHASES = (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN)
+        LOCAL_PHASES = (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
+                        FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH)
+        DEPARTURE_PHASES = (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB)
+        APPROACH_PHASES = (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING)
+
+        # Reassign based on current phase and airport
         for aircraft in aircraft_list:
             phase = aircraft.phase
             callsign = aircraft.callsign
+            airport = self._determine_nearest_airport(aircraft)
 
-            if phase in (FlightPhase.TAXI_OUT, FlightPhase.PUSHBACK, FlightPhase.TAXI_IN):
-                self.controllers[1].tracked_aircraft.add(callsign)  # Ground
-            elif phase in (FlightPhase.HOLDING_SHORT, FlightPhase.TAKEOFF_ROLL,
-                           FlightPhase.LANDING_ROLL, FlightPhase.FINAL_APPROACH):
-                self.controllers[0].tracked_aircraft.add(callsign)  # Local
-            elif phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
-                self.controllers[3].tracked_aircraft.add(callsign)  # Departure
-            elif phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.HOLDING):
-                self.controllers[2].tracked_aircraft.add(callsign)  # Approach
+            ctrl = None
+            if phase in GROUND_PHASES:
+                ctrl = controller_lookup.get(airport, {}).get("GC")
+                if not ctrl:
+                    ctrl = controller_lookup.get(airport, {}).get("TWR")
+            elif phase in LOCAL_PHASES:
+                ctrl = controller_lookup.get(airport, {}).get("LC")
+                if not ctrl:
+                    ctrl = controller_lookup.get(airport, {}).get("TWR")
+            elif phase in DEPARTURE_PHASES:
+                ctrl = tracon_departure
+            elif phase in APPROACH_PHASES:
+                ctrl = tracon_approach
             # CRUISE, PREFLIGHT, PARKED - not assigned to any controller
+
+            if ctrl:
+                ctrl.tracked_aircraft.add(callsign)
 
     def add_demo_events(self, elapsed_seconds: float) -> None:
         """
@@ -351,6 +427,14 @@ class ATCSimTUI:
             facility_controllers=self.facility_controllers,
             crew_scheduler=self.crew_scheduler,
             arrival_scheduler=self.arrival_scheduler,
+        )
+
+        # Issue initial clearances for all aircraft based on their phase
+        # This enables clearance enforcement while allowing aircraft to progress
+        aircraft_list = self.engine.get_all_aircraft()
+        clearances_issued = self.sim_manager.issue_initial_clearances(aircraft_list)
+        logging.getLogger(__name__).info(
+            f"Issued {clearances_issued} initial clearances to {len(aircraft_list)} aircraft"
         )
 
         # Register event callback to log to TUI

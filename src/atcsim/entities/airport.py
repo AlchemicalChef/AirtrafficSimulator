@@ -164,10 +164,21 @@ class Runway:
         return f"Runway({self.identifier}, {self.length:.0f}x{self.width:.0f}ft)"
 
 
+class GateValidationError(Exception):
+    """Exception raised when gate validation fails."""
+
+    pass
+
+
 @dataclass
 class Gate:
     """
     An airport gate/stand.
+
+    Implements GateManagement.als constraints:
+    - GateSizeCompatibility: Aircraft must fit at assigned gate
+    - NoDoubleBooking: Each gate has at most one occupant
+    - InternationalGateRequired: International flights need CBP gates
     """
 
     id: str = field(default_factory=lambda: str(uuid4()))
@@ -182,14 +193,24 @@ class Gate:
     jet_bridge: bool = True
     ground_power: bool = True
     max_aircraft_size: str = "C"  # ADG category (A-F)
+    is_international: bool = False  # Gate can handle international arrivals (CBP)
+    preconditioned_air: bool = False  # Has pre-conditioned air hookup
 
     # State
     is_occupied: bool = False
     occupied_by: Optional[str] = None  # Aircraft callsign
     is_available: bool = True
 
+    # Size category ordering for Alloy sizeOrder comparison
+    SIZE_ORDER = {"A": 1, "B": 2, "C": 3, "D": 4, "E": 5, "F": 6}
+
     def can_accommodate(self, aircraft_category: str) -> bool:
-        """Check if gate can accommodate an aircraft category."""
+        """
+        Check if gate can accommodate an aircraft category.
+
+        Implements Alloy GateSizeCompatibility:
+            sizeOrder[ac.sizeCategory] <= sizeOrder[g.maxSize]
+        """
         categories = ["A", "B", "C", "D", "E", "F"]
         if aircraft_category not in categories:
             return False
@@ -199,9 +220,224 @@ class Gate:
             self.max_aircraft_size
         )
 
+    def assign(
+        self,
+        callsign: str,
+        aircraft_category: str = "",
+        is_international_flight: bool = False,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Assign an aircraft to this gate with validation.
+
+        Args:
+            callsign: Aircraft callsign
+            aircraft_category: ADG category (A-F)
+            is_international_flight: True if flight requires CBP
+
+        Returns:
+            Tuple of (success, error_message)
+        """
+        # Check availability (Alloy: NoDoubleBooking)
+        if self.is_occupied:
+            return False, f"Gate {self.identifier} is already occupied by {self.occupied_by}"
+
+        if not self.is_available:
+            return False, f"Gate {self.identifier} is not available"
+
+        # Check size compatibility (Alloy: GateSizeCompatibility)
+        if aircraft_category and not self.can_accommodate(aircraft_category):
+            return False, (
+                f"Gate {self.identifier} (max size {self.max_aircraft_size}) "
+                f"cannot accommodate aircraft category {aircraft_category}"
+            )
+
+        # Check international requirement (Alloy: InternationalGateRequired)
+        if is_international_flight and not self.is_international:
+            return False, (
+                f"Gate {self.identifier} is not equipped for international arrivals. "
+                f"International flights require CBP-equipped gates."
+            )
+
+        # Assign
+        self.is_occupied = True
+        self.occupied_by = callsign
+        return True, None
+
+    def release(self) -> Optional[str]:
+        """Release the gate, return the callsign that was occupying it."""
+        callsign = self.occupied_by
+        self.is_occupied = False
+        self.occupied_by = None
+        return callsign
+
     def __repr__(self) -> str:
         status = "occupied" if self.is_occupied else "available"
-        return f"Gate({self.identifier}, {self.terminal}, {status})"
+        intl = " (intl)" if self.is_international else ""
+        return f"Gate({self.identifier}, {self.terminal}, {status}{intl})"
+
+
+@dataclass
+class GateValidator:
+    """
+    Validates gate assignments against Alloy specification invariants.
+
+    Enforces GateManagement.als constraints:
+    - NoDoubleBooking: Each gate has at most one occupant
+    - GateSizeCompatibility: Aircraft must fit at assigned gate
+    - InternationalGateRequired: International flights require CBP gates
+    - A380GateRestriction: Super-heavy aircraft need specific gates
+
+    Correspondence:
+        Alloy: specs/alloy/GateManagement.als
+    """
+
+    # Super-heavy aircraft types requiring special gates
+    SUPER_HEAVY_TYPES: set[str] = field(default_factory=lambda: {"A380", "A388"})
+
+    # Aircraft type to ADG category mapping
+    TYPE_TO_CATEGORY: dict[str, str] = field(default_factory=lambda: {
+        # Regional jets - Category B
+        "E170": "B", "E175": "B", "E190": "B", "E195": "B",
+        "CRJ7": "B", "CRJ9": "B", "CRJ1": "B", "CRJ2": "B",
+        # Narrow body - Category C
+        "A319": "C", "A320": "C", "A321": "C", "A20N": "C", "A21N": "C",
+        "B737": "C", "B738": "C", "B739": "C", "B37M": "C", "B38M": "C",
+        "B39M": "C", "B752": "C", "B753": "C",
+        # Wide body - Category D
+        "A330": "D", "A332": "D", "A333": "D", "A339": "D",
+        "B763": "D", "B764": "D", "B767": "D",
+        "B787": "D", "B788": "D", "B789": "D", "B78X": "D",
+        # Heavy wide body - Category E
+        "A350": "E", "A359": "E", "A35K": "E",
+        "B777": "E", "B772": "E", "B77W": "E", "B77L": "E",
+        "B744": "E", "B747": "E", "B748": "E",
+        # Super heavy - Category F
+        "A380": "F", "A388": "F",
+    })
+
+    def validate_assignment(
+        self,
+        gate: Gate,
+        callsign: str,
+        aircraft_type: str = "",
+        is_international: bool = False,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Validate a gate assignment against all constraints.
+
+        Args:
+            gate: Gate to assign
+            callsign: Aircraft callsign
+            aircraft_type: Aircraft type code (e.g., "B738", "A380")
+            is_international: Whether flight is international
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        # Get aircraft category
+        category = self.TYPE_TO_CATEGORY.get(aircraft_type, "C")
+
+        # Check double booking (Alloy: NoDoubleBooking)
+        if gate.is_occupied:
+            return False, (
+                f"Gate {gate.identifier} is already occupied by {gate.occupied_by}"
+            )
+
+        # Check size compatibility (Alloy: GateSizeCompatibility)
+        if not gate.can_accommodate(category):
+            return False, (
+                f"Gate {gate.identifier} (max {gate.max_aircraft_size}) cannot "
+                f"accommodate {aircraft_type} (category {category})"
+            )
+
+        # Check international requirement (Alloy: InternationalGateRequired, CBPRequired)
+        if is_international and not gate.is_international:
+            return False, (
+                f"Gate {gate.identifier} cannot handle international arrivals. "
+                f"Flight requires CBP-equipped gate."
+            )
+
+        # Check super-heavy requirement (Alloy: A380GateRestriction)
+        if aircraft_type in self.SUPER_HEAVY_TYPES:
+            if category == "F" and gate.max_aircraft_size != "F":
+                return False, (
+                    f"Super-heavy aircraft {aircraft_type} requires category F gate. "
+                    f"Gate {gate.identifier} is category {gate.max_aircraft_size}."
+                )
+            if not gate.jet_bridge:
+                return False, (
+                    f"Super-heavy aircraft {aircraft_type} requires jetbridge. "
+                    f"Gate {gate.identifier} has no jetbridge."
+                )
+
+        return True, None
+
+    def find_compatible_gate(
+        self,
+        gates: list[Gate],
+        aircraft_type: str = "",
+        is_international: bool = False,
+        prefer_jetbridge: bool = True,
+    ) -> Optional[Gate]:
+        """
+        Find a compatible available gate.
+
+        Args:
+            gates: List of gates to search
+            aircraft_type: Aircraft type code
+            is_international: Whether flight is international
+            prefer_jetbridge: Prefer gates with jetbridge
+
+        Returns:
+            Compatible gate or None
+        """
+        category = self.TYPE_TO_CATEGORY.get(aircraft_type, "C")
+        is_super_heavy = aircraft_type in self.SUPER_HEAVY_TYPES
+
+        compatible = []
+        for gate in gates:
+            if gate.is_occupied or not gate.is_available:
+                continue
+
+            if not gate.can_accommodate(category):
+                continue
+
+            if is_international and not gate.is_international:
+                continue
+
+            if is_super_heavy and (not gate.jet_bridge or gate.max_aircraft_size != "F"):
+                continue
+
+            compatible.append(gate)
+
+        if not compatible:
+            return None
+
+        # Sort by preference: jetbridge, then smallest compatible size
+        def gate_score(g: Gate) -> tuple[int, int]:
+            jetbridge_score = 0 if (prefer_jetbridge and g.jet_bridge) else 1
+            size_score = Gate.SIZE_ORDER.get(g.max_aircraft_size, 99)
+            return (jetbridge_score, size_score)
+
+        compatible.sort(key=gate_score)
+        return compatible[0]
+
+    def check_no_double_booking(self, gates: list[Gate]) -> list[str]:
+        """
+        Check that no gates are double-booked.
+
+        Returns:
+            List of gate identifiers with conflicts
+        """
+        conflicts = []
+        for gate in gates:
+            if gate.is_occupied and gate.occupied_by is None:
+                conflicts.append(gate.identifier)
+        return conflicts
+
+    def get_category_for_type(self, aircraft_type: str) -> str:
+        """Get ADG category for an aircraft type."""
+        return self.TYPE_TO_CATEGORY.get(aircraft_type, "C")
 
 
 @dataclass
@@ -1328,5 +1564,1047 @@ def create_kcdw() -> Airport:
         frequencies=frequencies,
         is_towered=True,
         operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+# =============================================================================
+# PHILADELPHIA TRACON AIRPORTS
+# =============================================================================
+
+
+def create_kphl() -> Airport:
+    """
+    Create the PHL airport model with accurate data.
+
+    Philadelphia International Airport - American Airlines hub.
+    Primary hub for American Airlines on the East Coast.
+    Four runways with parallel operations capability.
+
+    Runways:
+        09R/27L: 12000x200 ft - Primary, ILS both ends
+        09L/27R: 9500x150 ft - Parallel, ILS both ends
+        17/35: 6500x150 ft - Crosswind, ILS Rwy 17
+        08/26: 5001x150 ft - Short, ILS Rwy 26
+
+    Class B airspace.
+    """
+    # PHL reference position (airport reference point)
+    phl_arp = Position3D(
+        latitude=39.8719,
+        longitude=-75.2411,
+        altitude_msl=36.0,
+    )
+
+    # Create runway 09R/27L (12,000 ft) - Primary parallel
+    rwy_09r_27l = Runway(
+        identifier="09R/27L",
+        length=12000,
+        width=200,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="09R",
+            heading=91.0,
+            threshold_position=Position3D(39.8750, -75.2750, 35),
+            threshold_elevation=35,
+            ils=ILSData(frequency="111.75", course=91.0, identifier="IPHL"),
+            has_papi=True,
+            approach_lights="ALSF-2",
+        ),
+        secondary_end=RunwayEnd(
+            designator="27L",
+            heading=271.0,
+            threshold_position=Position3D(39.8750, -75.2072, 36),
+            threshold_elevation=36,
+            ils=ILSData(frequency="109.90", course=271.0, identifier="IPHZ"),
+            has_papi=True,
+            approach_lights="ALSF-2",
+        ),
+    )
+
+    # Create runway 09L/27R (9,500 ft) - Secondary parallel
+    rwy_09l_27r = Runway(
+        identifier="09L/27R",
+        length=9500,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="09L",
+            heading=91.0,
+            threshold_position=Position3D(39.8690, -75.2650, 36),
+            threshold_elevation=36,
+            ils=ILSData(frequency="110.15", course=91.0, identifier="IPHI"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="27R",
+            heading=271.0,
+            threshold_position=Position3D(39.8690, -75.2112, 36),
+            threshold_elevation=36,
+            ils=ILSData(frequency="109.10", course=271.0, identifier="IPHW"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+    )
+
+    # Create runway 17/35 (6,500 ft) - Crosswind
+    rwy_17_35 = Runway(
+        identifier="17/35",
+        length=6500,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="17",
+            heading=170.0,
+            threshold_position=Position3D(39.8820, -75.2360, 36),
+            threshold_elevation=36,
+            ils=ILSData(frequency="110.75", course=170.0, identifier="IPHS"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="35",
+            heading=350.0,
+            threshold_position=Position3D(39.8720, -75.2400, 36),
+            threshold_elevation=36,
+            ils=None,  # No ILS on 35
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 08/26 (5,001 ft) - Short/crosswind
+    rwy_08_26 = Runway(
+        identifier="08/26",
+        length=5001,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="08",
+            heading=81.0,
+            threshold_position=Position3D(39.8790, -75.2500, 36),
+            threshold_elevation=36,
+            ils=None,  # No ILS on 08
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="26",
+            heading=261.0,
+            threshold_position=Position3D(39.8790, -75.2220, 36),
+            threshold_elevation=36,
+            ils=ILSData(frequency="108.95", course=261.0, identifier="IPHE"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("133.40", "PHL ATIS (Arrival)", "ATIS"),
+        AirportFrequency("135.925", "PHL ATIS (Departure)", "ATIS"),
+        AirportFrequency("118.85", "PHL Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.90", "PHL Ground", "GROUND"),
+        AirportFrequency("118.50", "PHL Tower", "TOWER", "NORTH"),
+        AirportFrequency("135.10", "PHL Tower", "TOWER", "SOUTH"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+        AirportFrequency("124.35", "Philadelphia Approach", "APPROACH", "EAST"),
+        AirportFrequency("126.85", "Philadelphia Approach", "APPROACH", "WEST"),
+        AirportFrequency("119.75", "Philadelphia Departure", "DEPARTURE"),
+        AirportFrequency("124.35", "Philadelphia Departure", "DEPARTURE", "EAST"),
+    ]
+
+    # Gates - PHL has 7 terminals (A-East, A-West, B, C, D, E, F)
+    gates = {}
+
+    # Terminal A-East - American Eagle / Regional (A1-A15)
+    for i in range(1, 16):
+        gate_id = f"A{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="A-East",
+            position=Position3D(39.8720, -75.2350, 36),
+            max_aircraft_size="C",  # Regional jets (E175, CRJ)
+            jet_bridge=True,
+            is_international=False,
+        )
+
+    # Terminal A-West - American domestic (A16-A24)
+    for i in range(16, 25):
+        gate_id = f"A{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="A-West",
+            position=Position3D(39.8715, -75.2380, 36),
+            max_aircraft_size="D",  # Narrowbody (A321, B738)
+            jet_bridge=True,
+            is_international=False,
+        )
+
+    # Terminal B - American international (B1-B17)
+    for i in range(1, 18):
+        gate_id = f"B{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="B",
+            position=Position3D(39.8730, -75.2420, 36),
+            max_aircraft_size="E" if i <= 8 else "D",  # Wide-body capable
+            jet_bridge=True,
+            is_international=True,
+        )
+
+    # Terminal C - American hub operations (C1-C31)
+    for i in range(1, 32):
+        gate_id = f"C{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="C",
+            position=Position3D(39.8740, -75.2450, 36),
+            max_aircraft_size="D",  # Narrowbody hub operations
+            jet_bridge=True,
+            is_international=False,
+        )
+
+    # Terminal D - Delta, United, low-cost (D1-D15)
+    for i in range(1, 16):
+        gate_id = f"D{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="D",
+            position=Position3D(39.8745, -75.2480, 36),
+            max_aircraft_size="D",
+            jet_bridge=True,
+            is_international=False,
+        )
+
+    # Terminal E - Southwest, JetBlue, Spirit (E1-E17)
+    for i in range(1, 18):
+        gate_id = f"E{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="E",
+            position=Position3D(39.8750, -75.2500, 36),
+            max_aircraft_size="D",
+            jet_bridge=True,
+            is_international=False,
+        )
+
+    # Terminal F - International, Frontier (F1-F39)
+    for i in range(1, 40):
+        gate_id = f"F{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="F",
+            position=Position3D(39.8755, -75.2530, 36),
+            max_aircraft_size="E" if i <= 20 else "D",
+            jet_bridge=True,
+            is_international=i <= 20,  # First half CBP-equipped
+        )
+
+    return Airport(
+        icao="KPHL",
+        iata="PHL",
+        faa_id="PHL",
+        name="Philadelphia International Airport",
+        position=phl_arp,
+        elevation=36.0,
+        magnetic_variation=-12.0,  # West
+        airport_class=AirportClass.CLASS_B,
+        runways={
+            "09R/27L": rwy_09r_27l,
+            "09L/27R": rwy_09l_27r,
+            "17/35": rwy_17_35,
+            "08/26": rwy_08_26,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_kpne() -> Airport:
+    """
+    Create the PNE airport model with accurate data.
+
+    Northeast Philadelphia Airport - Satellite reliever for PHL.
+    Towered 0600-2300 local. Class D airspace.
+    Major general aviation hub serving northeast Philadelphia suburbs.
+
+    Runways:
+        06/24: 7000x150 ft - Primary, ILS Rwy 24
+        15/33: 5000x150 ft - Secondary
+    """
+    # PNE reference position (airport reference point)
+    pne_arp = Position3D(
+        latitude=40.0819,
+        longitude=-75.0106,
+        altitude_msl=120.0,
+    )
+
+    # Create runway 06/24 (7,000 ft) - Primary with ILS
+    rwy_06_24 = Runway(
+        identifier="06/24",
+        length=7000,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="06",
+            heading=63.0,
+            threshold_position=Position3D(40.0740, -75.0250, 120),
+            threshold_elevation=120,
+            ils=None,  # No ILS on 06
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="24",
+            heading=243.0,
+            threshold_position=Position3D(40.0898, -74.9962, 120),
+            threshold_elevation=120,
+            ils=ILSData(frequency="109.75", course=243.0, identifier="IPNE"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+    )
+
+    # Create runway 15/33 (5,000 ft) - Secondary
+    rwy_15_33 = Runway(
+        identifier="15/33",
+        length=5000,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="15",
+            heading=153.0,
+            threshold_position=Position3D(40.0890, -75.0130, 120),
+            threshold_elevation=120,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="33",
+            heading=333.0,
+            threshold_position=Position3D(40.0748, -75.0082, 120),
+            threshold_elevation=120,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("124.00", "PNE ATIS", "ATIS"),
+        AirportFrequency("121.10", "Northeast Ground", "GROUND"),
+        AirportFrequency("127.35", "Northeast Tower", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+        AirportFrequency("119.75", "Philadelphia Departure", "DEPARTURE"),
+    ]
+
+    # Gates/Parking - GA airport with FBOs
+    gates = {}
+    # Atlantic Aviation
+    for i in range(1, 12):
+        gate_id = f"ATL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Atlantic",
+            position=Position3D(40.0820, -75.0110, 120),
+            max_aircraft_size="D" if i <= 6 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Transient parking
+    for i in range(1, 20):
+        gate_id = f"TST-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Transient",
+            position=Position3D(40.0815, -75.0095, 120),
+            max_aircraft_size="C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+
+    return Airport(
+        icao="KPNE",
+        iata="PNE",
+        faa_id="PNE",
+        name="Northeast Philadelphia Airport",
+        position=pne_arp,
+        elevation=120.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_D,
+        runways={
+            "06/24": rwy_06_24,
+            "15/33": rwy_15_33,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="0600-2300",
+        time_zone="America/New_York",
+    )
+
+
+def create_kttn() -> Airport:
+    """
+    Create the TTN airport model with accurate data.
+
+    Trenton Mercer Airport - Commercial and GA airport.
+    Frontier Airlines seasonal service.
+    Class D airspace.
+
+    Runways:
+        06/24: 6006x150 ft - Primary
+        16/34: 4800x150 ft - Secondary
+    """
+    # TTN reference position (airport reference point)
+    ttn_arp = Position3D(
+        latitude=40.2767,
+        longitude=-74.8135,
+        altitude_msl=213.0,
+    )
+
+    # Create runway 06/24 (6,006 ft) - Primary
+    rwy_06_24 = Runway(
+        identifier="06/24",
+        length=6006,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="06",
+            heading=61.0,
+            threshold_position=Position3D(40.2710, -74.8280, 213),
+            threshold_elevation=213,
+            ils=ILSData(frequency="111.15", course=61.0, identifier="ITTN"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="24",
+            heading=241.0,
+            threshold_position=Position3D(40.2824, -74.7990, 213),
+            threshold_elevation=213,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 16/34 (4,800 ft) - Secondary
+    rwy_16_34 = Runway(
+        identifier="16/34",
+        length=4800,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="16",
+            heading=160.0,
+            threshold_position=Position3D(40.2840, -74.8150, 213),
+            threshold_elevation=213,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="34",
+            heading=340.0,
+            threshold_position=Position3D(40.2694, -74.8120, 213),
+            threshold_elevation=213,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("128.90", "TTN ATIS", "ATIS"),
+        AirportFrequency("121.80", "Trenton Ground", "GROUND"),
+        AirportFrequency("120.80", "Trenton Tower", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+        AirportFrequency("119.75", "Philadelphia Departure", "DEPARTURE"),
+    ]
+
+    # Gates - Commercial terminal + GA
+    gates = {}
+    # Main Terminal (Frontier seasonal)
+    for i in range(1, 6):
+        gate_id = f"T-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Main",
+            position=Position3D(40.2765, -74.8140, 213),
+            max_aircraft_size="D",  # A320 class for Frontier
+            jet_bridge=True,
+            ground_power=True,
+        )
+    # GA/FBO parking
+    for i in range(1, 15):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="GA",
+            position=Position3D(40.2770, -74.8120, 213),
+            max_aircraft_size="C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+
+    return Airport(
+        icao="KTTN",
+        iata="TTN",
+        faa_id="TTN",
+        name="Trenton Mercer Airport",
+        position=ttn_arp,
+        elevation=213.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_D,
+        runways={
+            "06/24": rwy_06_24,
+            "16/34": rwy_16_34,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_kilg() -> Airport:
+    """
+    Create the ILG airport model with accurate data.
+
+    Wilmington Airport (New Castle) - Commercial and military.
+    Delaware Air National Guard base.
+    Class D airspace.
+
+    Runways:
+        09/27: 7275x150 ft - Primary
+        01/19: 7012x150 ft - Secondary
+        14/32: 4602x150 ft - Tertiary
+    """
+    # ILG reference position (airport reference point)
+    ilg_arp = Position3D(
+        latitude=39.6787,
+        longitude=-75.6065,
+        altitude_msl=79.0,
+    )
+
+    # Create runway 09/27 (7,275 ft) - Primary
+    rwy_09_27 = Runway(
+        identifier="09/27",
+        length=7275,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="09",
+            heading=92.0,
+            threshold_position=Position3D(39.6800, -75.6270, 79),
+            threshold_elevation=79,
+            ils=ILSData(frequency="109.35", course=92.0, identifier="IILG"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="27",
+            heading=272.0,
+            threshold_position=Position3D(39.6800, -75.5860, 79),
+            threshold_elevation=79,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 01/19 (7,012 ft) - Secondary
+    rwy_01_19 = Runway(
+        identifier="01/19",
+        length=7012,
+        width=150,
+        surface=RunwaySurface.ASPHALT_CONCRETE,
+        primary_end=RunwayEnd(
+            designator="01",
+            heading=11.0,
+            threshold_position=Position3D(39.6680, -75.6090, 79),
+            threshold_elevation=79,
+            ils=ILSData(frequency="110.35", course=11.0, identifier="ILGN"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="19",
+            heading=191.0,
+            threshold_position=Position3D(39.6894, -75.6040, 79),
+            threshold_elevation=79,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 14/32 (4,602 ft) - Tertiary
+    rwy_14_32 = Runway(
+        identifier="14/32",
+        length=4602,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="14",
+            heading=143.0,
+            threshold_position=Position3D(39.6840, -75.6130, 79),
+            threshold_elevation=79,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="32",
+            heading=323.0,
+            threshold_position=Position3D(39.6734, -75.6000, 79),
+            threshold_elevation=79,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("119.35", "ILG ATIS", "ATIS"),
+        AirportFrequency("121.90", "Wilmington Ground", "GROUND"),
+        AirportFrequency("126.00", "Wilmington Tower", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+        AirportFrequency("119.75", "Philadelphia Departure", "DEPARTURE"),
+    ]
+
+    # Gates
+    gates = {}
+    # Main Terminal (Frontier seasonal, charters)
+    for i in range(1, 8):
+        gate_id = f"T-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Main",
+            position=Position3D(39.6785, -75.6070, 79),
+            max_aircraft_size="D",
+            jet_bridge=True,
+            ground_power=True,
+        )
+    # Atlantic Aviation FBO
+    for i in range(1, 12):
+        gate_id = f"ATL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Atlantic",
+            position=Position3D(39.6790, -75.6050, 79),
+            max_aircraft_size="D" if i <= 6 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # ANG Ramp (Delaware Air National Guard)
+    for i in range(1, 8):
+        gate_id = f"ANG-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="ANG",
+            position=Position3D(39.6780, -75.6100, 79),
+            max_aircraft_size="E",  # C-130 capable
+            jet_bridge=False,
+            ground_power=True,
+        )
+
+    return Airport(
+        icao="KILG",
+        iata="ILG",
+        faa_id="ILG",
+        name="Wilmington Airport",
+        position=ilg_arp,
+        elevation=79.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_D,
+        runways={
+            "09/27": rwy_09_27,
+            "01/19": rwy_01_19,
+            "14/32": rwy_14_32,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+# =============================================================================
+# PHILADELPHIA TRACON TIER 2 - GENERAL AVIATION SATELLITES
+# =============================================================================
+
+
+def create_klom() -> Airport:
+    """
+    Create the LOM airport model.
+
+    Wings Field - Plymouth Meeting, PA.
+    Busy GA airport in Montgomery County suburbs.
+    Untowered, Class G airspace.
+    """
+    lom_arp = Position3D(
+        latitude=40.1375,
+        longitude=-75.2653,
+        altitude_msl=302.0,
+    )
+
+    # Runway 06/24 (3,700 ft)
+    rwy_06_24 = Runway(
+        identifier="06/24",
+        length=3700,
+        width=60,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="06",
+            heading=60.0,
+            threshold_position=Position3D(40.1340, -75.2720, 302),
+            threshold_elevation=302,
+            ils=None,
+            has_papi=True,
+        ),
+        secondary_end=RunwayEnd(
+            designator="24",
+            heading=240.0,
+            threshold_position=Position3D(40.1410, -75.2586, 302),
+            threshold_elevation=302,
+            ils=None,
+            has_papi=True,
+        ),
+    )
+
+    frequencies = [
+        AirportFrequency("123.075", "Wings CTAF", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+    ]
+
+    gates = {}
+    for i in range(1, 15):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="FBO",
+            position=Position3D(40.1375, -75.2653, 302),
+            max_aircraft_size="B",
+            jet_bridge=False,
+        )
+
+    return Airport(
+        icao="KLOM",
+        iata="",
+        faa_id="LOM",
+        name="Wings Field",
+        position=lom_arp,
+        elevation=302.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_G,
+        runways={"06/24": rwy_06_24},
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=False,
+        operating_hours="DAYLIGHT",
+        time_zone="America/New_York",
+    )
+
+
+def create_kptw() -> Airport:
+    """
+    Create the PTW airport model.
+
+    Pottstown Limerick Airport - Pottstown, PA.
+    PTW VOR on field. Class G airspace.
+    """
+    ptw_arp = Position3D(
+        latitude=40.2396,
+        longitude=-75.5567,
+        altitude_msl=309.0,
+    )
+
+    # Runway 10/28 (3,551 ft)
+    rwy_10_28 = Runway(
+        identifier="10/28",
+        length=3551,
+        width=60,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="10",
+            heading=100.0,
+            threshold_position=Position3D(40.2400, -75.5640, 309),
+            threshold_elevation=309,
+            ils=None,
+            has_papi=True,
+        ),
+        secondary_end=RunwayEnd(
+            designator="28",
+            heading=280.0,
+            threshold_position=Position3D(40.2392, -75.5494, 309),
+            threshold_elevation=309,
+            ils=None,
+            has_papi=True,
+        ),
+    )
+
+    frequencies = [
+        AirportFrequency("122.80", "Pottstown CTAF", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+    ]
+
+    gates = {}
+    for i in range(1, 12):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Tiedown",
+            position=Position3D(40.2396, -75.5567, 309),
+            max_aircraft_size="A",
+            jet_bridge=False,
+        )
+
+    return Airport(
+        icao="KPTW",
+        iata="",
+        faa_id="PTW",
+        name="Pottstown Limerick Airport",
+        position=ptw_arp,
+        elevation=309.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_G,
+        runways={"10/28": rwy_10_28},
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=False,
+        operating_hours="DAYLIGHT",
+        time_zone="America/New_York",
+    )
+
+
+def create_koqn() -> Airport:
+    """
+    Create the OQN airport model.
+
+    Brandywine Airport - West Chester, PA.
+    Popular GA airport in Chester County.
+    Class G airspace.
+    """
+    oqn_arp = Position3D(
+        latitude=39.9901,
+        longitude=-75.5819,
+        altitude_msl=466.0,
+    )
+
+    # Runway 09/27 (3,336 ft)
+    rwy_09_27 = Runway(
+        identifier="09/27",
+        length=3336,
+        width=50,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="09",
+            heading=90.0,
+            threshold_position=Position3D(39.9901, -75.5880, 466),
+            threshold_elevation=466,
+            ils=None,
+            has_papi=True,
+        ),
+        secondary_end=RunwayEnd(
+            designator="27",
+            heading=270.0,
+            threshold_position=Position3D(39.9901, -75.5758, 466),
+            threshold_elevation=466,
+            ils=None,
+            has_papi=True,
+        ),
+    )
+
+    frequencies = [
+        AirportFrequency("122.80", "Brandywine CTAF", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+    ]
+
+    gates = {}
+    for i in range(1, 10):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Tiedown",
+            position=Position3D(39.9901, -75.5819, 466),
+            max_aircraft_size="A",
+            jet_bridge=False,
+        )
+
+    return Airport(
+        icao="KOQN",
+        iata="",
+        faa_id="OQN",
+        name="Brandywine Airport",
+        position=oqn_arp,
+        elevation=466.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_G,
+        runways={"09/27": rwy_09_27},
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=False,
+        operating_hours="DAYLIGHT",
+        time_zone="America/New_York",
+    )
+
+
+def create_kmqs() -> Airport:
+    """
+    Create the MQS airport model.
+
+    Chester County G.O. Carlson Airport - Coatesville, PA.
+    Class D airspace (towered).
+    """
+    mqs_arp = Position3D(
+        latitude=39.9789,
+        longitude=-75.8656,
+        altitude_msl=660.0,
+    )
+
+    # Runway 11/29 (5,400 ft)
+    rwy_11_29 = Runway(
+        identifier="11/29",
+        length=5400,
+        width=100,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="11",
+            heading=110.0,
+            threshold_position=Position3D(39.9820, -75.8780, 660),
+            threshold_elevation=660,
+            ils=None,
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="29",
+            heading=290.0,
+            threshold_position=Position3D(39.9758, -75.8532, 660),
+            threshold_elevation=660,
+            ils=ILSData(frequency="109.55", course=290.0, identifier="IMQS"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+    )
+
+    frequencies = [
+        AirportFrequency("125.50", "MQS ATIS", "ATIS"),
+        AirportFrequency("121.30", "Chester County Ground", "GROUND"),
+        AirportFrequency("118.55", "Chester County Tower", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+    ]
+
+    gates = {}
+    for i in range(1, 20):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="FBO",
+            position=Position3D(39.9789, -75.8656, 660),
+            max_aircraft_size="C" if i <= 8 else "B",
+            jet_bridge=False,
+            ground_power=i <= 8,
+        )
+
+    return Airport(
+        icao="KMQS",
+        iata="",
+        faa_id="MQS",
+        name="Chester County G.O. Carlson Airport",
+        position=mqs_arp,
+        elevation=660.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_D,
+        runways={"11/29": rwy_11_29},
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="0700-2100",
+        time_zone="America/New_York",
+    )
+
+
+def create_kdyl() -> Airport:
+    """
+    Create the DYL airport model.
+
+    Doylestown Airport - Doylestown, PA.
+    Busy GA airport in Bucks County.
+    Class G airspace.
+    """
+    dyl_arp = Position3D(
+        latitude=40.3330,
+        longitude=-75.1223,
+        altitude_msl=394.0,
+    )
+
+    # Runway 05/23 (3,004 ft)
+    rwy_05_23 = Runway(
+        identifier="05/23",
+        length=3004,
+        width=50,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="05",
+            heading=55.0,
+            threshold_position=Position3D(40.3290, -75.1280, 394),
+            threshold_elevation=394,
+            ils=None,
+            has_papi=True,
+        ),
+        secondary_end=RunwayEnd(
+            designator="23",
+            heading=235.0,
+            threshold_position=Position3D(40.3370, -75.1166, 394),
+            threshold_elevation=394,
+            ils=None,
+            has_papi=True,
+        ),
+    )
+
+    frequencies = [
+        AirportFrequency("123.075", "Doylestown CTAF", "TOWER"),
+        AirportFrequency("123.80", "Philadelphia Approach", "APPROACH"),
+    ]
+
+    gates = {}
+    for i in range(1, 12):
+        gate_id = f"GA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Tiedown",
+            position=Position3D(40.3330, -75.1223, 394),
+            max_aircraft_size="A",
+            jet_bridge=False,
+        )
+
+    return Airport(
+        icao="KDYL",
+        iata="",
+        faa_id="DYL",
+        name="Doylestown Airport",
+        position=dyl_arp,
+        elevation=394.0,
+        magnetic_variation=-12.0,
+        airport_class=AirportClass.CLASS_G,
+        runways={"05/23": rwy_05_23},
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=False,
+        operating_hours="DAYLIGHT",
         time_zone="America/New_York",
     )

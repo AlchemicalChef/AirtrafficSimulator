@@ -9,7 +9,7 @@ Tests verify:
 """
 
 import pytest
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from atcsim.entities.aircraft import (
     Aircraft,
@@ -196,7 +196,7 @@ class TestSequenceEntry:
 
     def test_entry_comparison_by_eta(self, heavy_arrival, large_arrival):
         """Entries with same priority should compare by ETA."""
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         entry1 = SequenceEntry(
             callsign=heavy_arrival.callsign,
             aircraft=heavy_arrival,
@@ -305,7 +305,7 @@ class TestArrivalSequencer:
         """Should put aircraft in holding."""
         arrival_sequencer.add_arrival(heavy_arrival)
 
-        expect_time = datetime.utcnow() + timedelta(minutes=15)
+        expect_time = datetime.now(timezone.utc) + timedelta(minutes=15)
         entry = arrival_sequencer.hold_aircraft(
             heavy_arrival.callsign,
             holding_fix="CAMRN",
@@ -367,21 +367,23 @@ class TestDepartureSequencer:
 
     def test_add_departure(self, departure_sequencer, heavy_departure):
         """Should add aircraft to departure queue."""
-        entry = departure_sequencer.add_departure(
+        entry, error = departure_sequencer.add_departure(
             heavy_departure,
             runway="13L",
         )
 
         assert entry is not None
+        assert error is None
         assert entry.callsign == heavy_departure.callsign
         assert entry.runway == "13L"
         assert entry.status == SequenceStatus.SEQUENCED
 
     def test_auto_assign_runway(self, departure_sequencer, heavy_departure):
         """Should auto-assign runway when not specified."""
-        entry = departure_sequencer.add_departure(heavy_departure)
+        entry, error = departure_sequencer.add_departure(heavy_departure)
 
         assert entry is not None
+        assert error is None
         assert entry.runway in departure_sequencer.runways
 
     def test_wake_interval_calculation(
@@ -391,7 +393,7 @@ class TestDepartureSequencer:
         # Add heavy first
         departure_sequencer.add_departure(heavy_departure, runway="13L")
         # Add large behind heavy
-        entry2 = departure_sequencer.add_departure(large_departure, runway="13L")
+        entry2, error = departure_sequencer.add_departure(large_departure, runway="13L")
 
         # Large behind Heavy requires 120 second interval
         assert entry2.spacing_sec >= 120
@@ -542,7 +544,7 @@ class TestFlowManager:
         )
 
         # Set last crossing time
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         point.last_crossing_time = now
 
         # ETA 1 minute from now (60 seconds)
@@ -563,7 +565,7 @@ class TestFlowManager:
         )
 
         # Set last crossing time
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         point.last_crossing_time = now
 
         # ETA well after next slot
@@ -611,7 +613,7 @@ class TestRunwayCapacity:
         """Should track last operation times."""
         cap = RunwayCapacity(runway="13L")
 
-        now = datetime.utcnow()
+        now = datetime.now(timezone.utc)
         cap.last_arrival_time = now
         cap.last_departure_time = now
 

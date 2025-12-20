@@ -8,7 +8,7 @@ aircraft spawns, and weather conditions.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
 from typing import Optional
 from uuid import uuid4
@@ -302,7 +302,7 @@ class ScenarioDefinition:
     description: str = ""
     author: str = ""
     version: str = "1.0"
-    created_at: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     # Timing
     duration_seconds: float = 3600.0  # Default 1 hour

@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
 from typing import Optional, Callable
 from uuid import uuid4
@@ -70,6 +70,14 @@ class WorkloadLevel(Enum):
     MODERATE = auto()  # Normal operations
     HIGH = auto()  # Heavy traffic, complex situations
     CRITICAL = auto()  # At capacity, need assistance
+
+
+class FacilityType(Enum):
+    """Type of ATC facility (Alloy: FacilityType)."""
+
+    TOWER = auto()  # Tower - Ground, Local, Clearance
+    TRACON = auto()  # TRACON - Approach, Departure
+    CENTER = auto()  # ARTCC - Enroute radar
 
 
 @dataclass
@@ -198,7 +206,7 @@ class ControllerPosition:
         """Open the position."""
         self.status = PositionStatus.OPEN
         self.controller_id = controller_id
-        self.opened_at = datetime.utcnow()
+        self.opened_at = datetime.now(timezone.utc)
         logger.info(f"Position {self.position_id} opened at {self.facility}")
 
     def close(self) -> None:
@@ -267,6 +275,538 @@ class ControllerPosition:
         }
 
 
+class HandoffValidationError(Exception):
+    """Exception raised when handoff validation fails."""
+
+    pass
+
+
+@dataclass
+class HandoffValidator:
+    """
+    Validates handoffs against Alloy specification invariants.
+
+    Enforces ControllerHandoff.als constraints:
+    - UniqueOwnership: Each aircraft has at most one controller
+    - ValidHandoffPairs: Handoffs only between adjacent facilities
+    - NoSelfHandoff: Cannot handoff to same position
+    - IFRAircraftAlwaysTracked: IFR aircraft must have controller
+    - ValidFacilityTransition: Tower↔TRACON↔Center only
+
+    Correspondence:
+        Alloy: specs/alloy/ControllerHandoff.als
+        TLA+: specs/tla/HandoffProtocol.tla
+    """
+
+    # Valid facility transition pairs (from → to)
+    # Per Alloy ValidFacilityTransition assertion
+    VALID_TRANSITIONS: set[tuple[FacilityType, FacilityType]] = field(
+        default_factory=lambda: {
+            # Same type (intra-facility)
+            (FacilityType.TOWER, FacilityType.TOWER),
+            (FacilityType.TRACON, FacilityType.TRACON),
+            (FacilityType.CENTER, FacilityType.CENTER),
+            # Departure flow: Tower → TRACON → Center
+            (FacilityType.TOWER, FacilityType.TRACON),
+            (FacilityType.TRACON, FacilityType.CENTER),
+            # Arrival flow: Center → TRACON → Tower
+            (FacilityType.CENTER, FacilityType.TRACON),
+            (FacilityType.TRACON, FacilityType.TOWER),
+        }
+    )
+
+    # Facility adjacency graph for NY/PHL Metro (configurable)
+    # Maps facility ID to list of adjacent facility IDs
+    facility_adjacency: dict[str, set[str]] = field(default_factory=lambda: {
+        # NY Metro TRACON (N90) is adjacent to all towers, centers, and PHL TRACON
+        "N90": {"KJFK_TWR", "KLGA_TWR", "KEWR_TWR", "KTEB_TWR", "KHPN_TWR",
+                "KFRG_TWR", "KCDW_TWR", "ZNY", "ZBW", "ZDC", "PHL", "BUF"},
+        # JFK Tower adjacent to N90 TRACON
+        "KJFK_TWR": {"N90", "KJFK_GND", "KJFK_DEL"},
+        "KJFK_GND": {"KJFK_TWR", "KJFK_DEL"},
+        "KJFK_DEL": {"KJFK_TWR", "KJFK_GND"},
+        # LaGuardia Tower
+        "KLGA_TWR": {"N90", "KLGA_GND", "KLGA_DEL"},
+        "KLGA_GND": {"KLGA_TWR", "KLGA_DEL"},
+        "KLGA_DEL": {"KLGA_TWR", "KLGA_GND"},
+        # Newark Tower
+        "KEWR_TWR": {"N90", "KEWR_GND", "KEWR_DEL"},
+        "KEWR_GND": {"KEWR_TWR", "KEWR_DEL"},
+        "KEWR_DEL": {"KEWR_TWR", "KEWR_GND"},
+        # Teterboro Tower
+        "KTEB_TWR": {"N90", "KTEB_GND"},
+        "KTEB_GND": {"KTEB_TWR"},
+        # Westchester Tower
+        "KHPN_TWR": {"N90", "KHPN_GND"},
+        "KHPN_GND": {"KHPN_TWR"},
+        # Republic (Farmingdale) Tower
+        "KFRG_TWR": {"N90", "KFRG_GND"},
+        "KFRG_GND": {"KFRG_TWR"},
+        # Caldwell Tower
+        "KCDW_TWR": {"N90", "KCDW_GND"},
+        "KCDW_GND": {"KCDW_TWR"},
+
+        # Philadelphia TRACON (PHL) - adjacent to towers, centers, and N90
+        # Inter-TRACON handoffs via: JIIMS, MAZIE, PENNS (N90), KEESR, STUBY (PIT)
+        "PHL": {"KPHL_TWR", "KPNE_TWR", "KTTN_TWR", "KILG_TWR", "KMQS_TWR",
+                "N90", "ZNY", "ZDC", "PIT"},
+        # Philadelphia International Tower
+        "KPHL_TWR": {"PHL", "KPHL_GND", "KPHL_DEL"},
+        "KPHL_GND": {"KPHL_TWR", "KPHL_DEL"},
+        "KPHL_DEL": {"KPHL_TWR", "KPHL_GND"},
+        # Northeast Philadelphia Tower
+        "KPNE_TWR": {"PHL", "KPNE_GND"},
+        "KPNE_GND": {"KPNE_TWR"},
+        # Trenton Mercer Tower
+        "KTTN_TWR": {"PHL", "KTTN_GND"},
+        "KTTN_GND": {"KTTN_TWR"},
+        # Wilmington Tower (Delaware ANG)
+        "KILG_TWR": {"PHL", "KILG_GND"},
+        "KILG_GND": {"KILG_TWR"},
+        # Chester County Tower
+        "KMQS_TWR": {"PHL", "KMQS_GND"},
+        "KMQS_GND": {"KMQS_TWR"},
+
+        # Centers adjacent to N90 and PHL
+        "ZNY": {"N90", "PHL", "ZBW", "ZDC", "ZOB", "BUF"},
+        "ZBW": {"N90", "ZNY"},
+        "ZDC": {"N90", "PHL", "ZNY", "PIT"},
+        "ZOB": {"ZNY", "PHL", "CLE", "D21", "PIT", "CMH", "BUF"},
+        "ZID": {"IND", "CMH", "D21"},
+
+        # =========================================================================
+        # Midwest TRACONs
+        # =========================================================================
+
+        # Cleveland TRACON (CLE) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: ZAAPA, MOONY, BOSCO (PIT), DUNKS, RAYNR (BUF)
+        "CLE": {"KCLE_TWR", "KBKL_TWR", "KCGF_TWR", "KLPR_TWR",
+                "ZOB", "PIT", "BUF", "D21", "CMH"},
+        # Cleveland Hopkins Tower
+        "KCLE_TWR": {"CLE", "KCLE_GND", "KCLE_DEL"},
+        "KCLE_GND": {"KCLE_TWR", "KCLE_DEL"},
+        "KCLE_DEL": {"KCLE_TWR", "KCLE_GND"},
+        # Burke Lakefront Tower
+        "KBKL_TWR": {"CLE", "KBKL_GND"},
+        "KBKL_GND": {"KBKL_TWR"},
+        # Cuyahoga County Tower
+        "KCGF_TWR": {"CLE", "KCGF_GND"},
+        "KCGF_GND": {"KCGF_TWR"},
+        # Lorain County Tower
+        "KLPR_TWR": {"CLE", "KLPR_GND"},
+        "KLPR_GND": {"KLPR_TWR"},
+
+        # Detroit TRACON (D21) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: PISTN, HARWL (CLE), SLINE, FRAKL (IND)
+        "D21": {"KDTW_TWR", "KYIP_TWR", "KDET_TWR", "KPTK_TWR",
+                "ZOB", "ZID", "CLE", "IND"},
+        # Detroit Metro Tower
+        "KDTW_TWR": {"D21", "KDTW_GND", "KDTW_DEL"},
+        "KDTW_GND": {"KDTW_TWR", "KDTW_DEL"},
+        "KDTW_DEL": {"KDTW_TWR", "KDTW_GND"},
+        # Willow Run Tower
+        "KYIP_TWR": {"D21", "KYIP_GND"},
+        "KYIP_GND": {"KYIP_TWR"},
+        # Coleman Young Tower
+        "KDET_TWR": {"D21", "KDET_GND"},
+        "KDET_GND": {"KDET_TWR"},
+        # Oakland County Tower
+        "KPTK_TWR": {"D21", "KPTK_GND"},
+        "KPTK_GND": {"KPTK_TWR"},
+
+        # Pittsburgh TRACON (PIT) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: KEESR, STUBY, BUNTS (PHL), ZAAPA, MOONY (CLE)
+        "PIT": {"KPIT_TWR", "KAGC_TWR", "KBVI_TWR", "KBTP_TWR",
+                "ZOB", "ZDC", "PHL", "CLE", "CMH"},
+        # Pittsburgh International Tower
+        "KPIT_TWR": {"PIT", "KPIT_GND", "KPIT_DEL"},
+        "KPIT_GND": {"KPIT_TWR", "KPIT_DEL"},
+        "KPIT_DEL": {"KPIT_TWR", "KPIT_GND"},
+        # Allegheny County Tower
+        "KAGC_TWR": {"PIT", "KAGC_GND"},
+        "KAGC_GND": {"KAGC_TWR"},
+        # Beaver County Tower
+        "KBVI_TWR": {"PIT", "KBVI_GND"},
+        "KBVI_GND": {"KBVI_TWR"},
+        # Butler County Tower
+        "KBTP_TWR": {"PIT", "KBTP_GND"},
+        "KBTP_GND": {"KBTP_TWR"},
+
+        # Indianapolis TRACON (IND) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: SLINE, FRAKL (D21), DONON, AMOTT (CMH)
+        "IND": {"KIND_TWR", "KEYE_TWR", "KMQJ_TWR", "KTYQ_TWR",
+                "ZID", "CMH", "D21"},
+        # Indianapolis International Tower
+        "KIND_TWR": {"IND", "KIND_GND", "KIND_DEL"},
+        "KIND_GND": {"KIND_TWR", "KIND_DEL"},
+        "KIND_DEL": {"KIND_TWR", "KIND_GND"},
+        # Eagle Creek Tower
+        "KEYE_TWR": {"IND", "KEYE_GND"},
+        "KEYE_GND": {"KEYE_TWR"},
+        # Indianapolis Regional Tower
+        "KMQJ_TWR": {"IND", "KMQJ_GND"},
+        "KMQJ_GND": {"KMQJ_TWR"},
+        # Indianapolis Executive Tower
+        "KTYQ_TWR": {"IND", "KTYQ_GND"},
+        "KTYQ_GND": {"KTYQ_TWR"},
+
+        # Columbus TRACON (CMH) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: CLMBS, BRWNZ (PIT), DONON, AMOTT (IND)
+        "CMH": {"KCMH_TWR", "KOSU_TWR", "KTZR_TWR", "KLCK_TWR",
+                "ZOB", "ZID", "PIT", "IND", "CLE"},
+        # John Glenn Columbus Tower
+        "KCMH_TWR": {"CMH", "KCMH_GND", "KCMH_DEL"},
+        "KCMH_GND": {"KCMH_TWR", "KCMH_DEL"},
+        "KCMH_DEL": {"KCMH_TWR", "KCMH_GND"},
+        # Ohio State Tower
+        "KOSU_TWR": {"CMH", "KOSU_GND"},
+        "KOSU_GND": {"KOSU_TWR"},
+        # Bolton Field Tower
+        "KTZR_TWR": {"CMH", "KTZR_GND"},
+        "KTZR_GND": {"KTZR_TWR"},
+        # Rickenbacker Tower
+        "KLCK_TWR": {"CMH", "KLCK_GND"},
+        "KLCK_GND": {"KLCK_TWR"},
+
+        # Buffalo TRACON (BUF) - adjacent to towers, centers, and other TRACONs
+        # Inter-TRACON handoffs via: DUNKS, RAYNR (CLE), STENT, LENDY (N90)
+        "BUF": {"KBUF_TWR", "KIAG_TWR", "KGVQ_TWR", "KROC_TWR",
+                "ZOB", "ZNY", "CLE", "N90"},
+        # Buffalo Niagara Tower
+        "KBUF_TWR": {"BUF", "KBUF_GND", "KBUF_DEL"},
+        "KBUF_GND": {"KBUF_TWR", "KBUF_DEL"},
+        "KBUF_DEL": {"KBUF_TWR", "KBUF_GND"},
+        # Niagara Falls Tower
+        "KIAG_TWR": {"BUF", "KIAG_GND"},
+        "KIAG_GND": {"KIAG_TWR"},
+        # Genesee County Tower
+        "KGVQ_TWR": {"BUF", "KGVQ_GND"},
+        "KGVQ_GND": {"KGVQ_TWR"},
+        # Rochester Tower
+        "KROC_TWR": {"BUF", "KROC_GND"},
+        "KROC_GND": {"KROC_TWR"},
+    })
+
+    # Facility type mapping (facility ID → FacilityType)
+    facility_types: dict[str, FacilityType] = field(default_factory=lambda: {
+        # NY Metro Towers
+        "KJFK_TWR": FacilityType.TOWER,
+        "KJFK_GND": FacilityType.TOWER,
+        "KJFK_DEL": FacilityType.TOWER,
+        "KLGA_TWR": FacilityType.TOWER,
+        "KLGA_GND": FacilityType.TOWER,
+        "KLGA_DEL": FacilityType.TOWER,
+        "KEWR_TWR": FacilityType.TOWER,
+        "KEWR_GND": FacilityType.TOWER,
+        "KEWR_DEL": FacilityType.TOWER,
+        "KTEB_TWR": FacilityType.TOWER,
+        "KTEB_GND": FacilityType.TOWER,
+        "KHPN_TWR": FacilityType.TOWER,
+        "KHPN_GND": FacilityType.TOWER,
+        "KFRG_TWR": FacilityType.TOWER,
+        "KFRG_GND": FacilityType.TOWER,
+        "KCDW_TWR": FacilityType.TOWER,
+        "KCDW_GND": FacilityType.TOWER,
+        # Philadelphia Towers
+        "KPHL_TWR": FacilityType.TOWER,
+        "KPHL_GND": FacilityType.TOWER,
+        "KPHL_DEL": FacilityType.TOWER,
+        "KPNE_TWR": FacilityType.TOWER,
+        "KPNE_GND": FacilityType.TOWER,
+        "KTTN_TWR": FacilityType.TOWER,
+        "KTTN_GND": FacilityType.TOWER,
+        "KILG_TWR": FacilityType.TOWER,
+        "KILG_GND": FacilityType.TOWER,
+        "KMQS_TWR": FacilityType.TOWER,
+        "KMQS_GND": FacilityType.TOWER,
+        # NY TRACON
+        "N90": FacilityType.TRACON,
+        "N90_APP": FacilityType.TRACON,
+        "N90_DEP": FacilityType.TRACON,
+        # PHL TRACON
+        "PHL": FacilityType.TRACON,
+        "PHL_APP": FacilityType.TRACON,
+        "PHL_DEP": FacilityType.TRACON,
+        # Cleveland TRACON
+        "CLE": FacilityType.TRACON,
+        "CLE_APP": FacilityType.TRACON,
+        "CLE_DEP": FacilityType.TRACON,
+        # Detroit TRACON
+        "D21": FacilityType.TRACON,
+        "D21_APP": FacilityType.TRACON,
+        "D21_DEP": FacilityType.TRACON,
+        # Pittsburgh TRACON
+        "PIT": FacilityType.TRACON,
+        "PIT_APP": FacilityType.TRACON,
+        "PIT_DEP": FacilityType.TRACON,
+        # Indianapolis TRACON
+        "IND": FacilityType.TRACON,
+        "IND_APP": FacilityType.TRACON,
+        "IND_DEP": FacilityType.TRACON,
+        # Columbus TRACON
+        "CMH": FacilityType.TRACON,
+        "CMH_APP": FacilityType.TRACON,
+        "CMH_DEP": FacilityType.TRACON,
+        # Buffalo TRACON
+        "BUF": FacilityType.TRACON,
+        "BUF_APP": FacilityType.TRACON,
+        "BUF_DEP": FacilityType.TRACON,
+        # Cleveland Towers
+        "KCLE_TWR": FacilityType.TOWER,
+        "KCLE_GND": FacilityType.TOWER,
+        "KCLE_DEL": FacilityType.TOWER,
+        "KBKL_TWR": FacilityType.TOWER,
+        "KBKL_GND": FacilityType.TOWER,
+        "KCGF_TWR": FacilityType.TOWER,
+        "KCGF_GND": FacilityType.TOWER,
+        "KLPR_TWR": FacilityType.TOWER,
+        "KLPR_GND": FacilityType.TOWER,
+        # Detroit Towers
+        "KDTW_TWR": FacilityType.TOWER,
+        "KDTW_GND": FacilityType.TOWER,
+        "KDTW_DEL": FacilityType.TOWER,
+        "KYIP_TWR": FacilityType.TOWER,
+        "KYIP_GND": FacilityType.TOWER,
+        "KDET_TWR": FacilityType.TOWER,
+        "KDET_GND": FacilityType.TOWER,
+        "KPTK_TWR": FacilityType.TOWER,
+        "KPTK_GND": FacilityType.TOWER,
+        # Pittsburgh Towers
+        "KPIT_TWR": FacilityType.TOWER,
+        "KPIT_GND": FacilityType.TOWER,
+        "KPIT_DEL": FacilityType.TOWER,
+        "KAGC_TWR": FacilityType.TOWER,
+        "KAGC_GND": FacilityType.TOWER,
+        "KBVI_TWR": FacilityType.TOWER,
+        "KBVI_GND": FacilityType.TOWER,
+        "KBTP_TWR": FacilityType.TOWER,
+        "KBTP_GND": FacilityType.TOWER,
+        # Indianapolis Towers
+        "KIND_TWR": FacilityType.TOWER,
+        "KIND_GND": FacilityType.TOWER,
+        "KIND_DEL": FacilityType.TOWER,
+        "KEYE_TWR": FacilityType.TOWER,
+        "KEYE_GND": FacilityType.TOWER,
+        "KMQJ_TWR": FacilityType.TOWER,
+        "KMQJ_GND": FacilityType.TOWER,
+        "KTYQ_TWR": FacilityType.TOWER,
+        "KTYQ_GND": FacilityType.TOWER,
+        # Columbus Towers
+        "KCMH_TWR": FacilityType.TOWER,
+        "KCMH_GND": FacilityType.TOWER,
+        "KCMH_DEL": FacilityType.TOWER,
+        "KOSU_TWR": FacilityType.TOWER,
+        "KOSU_GND": FacilityType.TOWER,
+        "KTZR_TWR": FacilityType.TOWER,
+        "KTZR_GND": FacilityType.TOWER,
+        "KLCK_TWR": FacilityType.TOWER,
+        "KLCK_GND": FacilityType.TOWER,
+        # Buffalo Towers
+        "KBUF_TWR": FacilityType.TOWER,
+        "KBUF_GND": FacilityType.TOWER,
+        "KBUF_DEL": FacilityType.TOWER,
+        "KIAG_TWR": FacilityType.TOWER,
+        "KIAG_GND": FacilityType.TOWER,
+        "KGVQ_TWR": FacilityType.TOWER,
+        "KGVQ_GND": FacilityType.TOWER,
+        "KROC_TWR": FacilityType.TOWER,
+        "KROC_GND": FacilityType.TOWER,
+        # Centers
+        "ZNY": FacilityType.CENTER,
+        "ZBW": FacilityType.CENTER,
+        "ZDC": FacilityType.CENTER,
+        "ZOB": FacilityType.CENTER,
+        "ZID": FacilityType.CENTER,
+    })
+
+    def validate(
+        self,
+        from_position: "ControllerPosition",
+        to_position: "ControllerPosition",
+        callsign: str,
+        all_positions: Optional[dict[str, "ControllerPosition"]] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Validate a handoff against all constraints.
+
+        Args:
+            from_position: Position releasing control
+            to_position: Position receiving control
+            callsign: Aircraft callsign
+            all_positions: All positions for uniqueness check
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        # Check self-handoff (Alloy: NoSelfHandoff)
+        valid, error = self._check_self_handoff(from_position, to_position)
+        if not valid:
+            return False, error
+
+        # Check facility adjacency (Alloy: ValidHandoffPairs)
+        valid, error = self._check_adjacency(from_position, to_position)
+        if not valid:
+            return False, error
+
+        # Check facility type transition (Alloy: ValidFacilityTransition)
+        valid, error = self._check_facility_transition(from_position, to_position)
+        if not valid:
+            return False, error
+
+        # Check unique ownership (Alloy: UniqueOwnership)
+        if all_positions:
+            valid, error = self._check_unique_ownership(
+                callsign, to_position, all_positions
+            )
+            if not valid:
+                return False, error
+
+        return True, None
+
+    def _check_self_handoff(
+        self,
+        from_position: "ControllerPosition",
+        to_position: "ControllerPosition",
+    ) -> tuple[bool, Optional[str]]:
+        """Check that handoff is not to the same position (Alloy: NoSelfHandoff)."""
+        if from_position.position_id == to_position.position_id:
+            return False, f"Cannot handoff to same position: {from_position.position_id}"
+        if from_position.id == to_position.id:
+            return False, f"Cannot handoff to same position"
+        return True, None
+
+    def _check_adjacency(
+        self,
+        from_position: "ControllerPosition",
+        to_position: "ControllerPosition",
+    ) -> tuple[bool, Optional[str]]:
+        """Check facility adjacency (Alloy: ValidHandoffPairs)."""
+        from_facility = from_position.facility
+        to_facility = to_position.facility
+
+        # Same facility is always valid
+        if from_facility == to_facility:
+            return True, None
+
+        # Check adjacency graph
+        adjacent = self.facility_adjacency.get(from_facility, set())
+        if to_facility in adjacent:
+            return True, None
+
+        # Check reverse (adjacency is symmetric)
+        reverse_adjacent = self.facility_adjacency.get(to_facility, set())
+        if from_facility in reverse_adjacent:
+            return True, None
+
+        return False, (
+            f"Handoff not allowed: {from_facility} and {to_facility} are not adjacent. "
+            f"Valid adjacent facilities for {from_facility}: {adjacent}"
+        )
+
+    def _check_facility_transition(
+        self,
+        from_position: "ControllerPosition",
+        to_position: "ControllerPosition",
+    ) -> tuple[bool, Optional[str]]:
+        """Check facility type transition (Alloy: ValidFacilityTransition)."""
+        from_type = self._get_facility_type(from_position.facility)
+        to_type = self._get_facility_type(to_position.facility)
+
+        if from_type is None or to_type is None:
+            # Unknown facility type - allow (may be custom facility)
+            return True, None
+
+        if (from_type, to_type) in self.VALID_TRANSITIONS:
+            return True, None
+
+        return False, (
+            f"Invalid facility transition: {from_type.name} → {to_type.name}. "
+            f"Valid transitions: Tower↔TRACON↔Center"
+        )
+
+    def _get_facility_type(self, facility_id: str) -> Optional[FacilityType]:
+        """Get facility type from ID."""
+        # Direct lookup
+        if facility_id in self.facility_types:
+            return self.facility_types[facility_id]
+
+        # Try prefix matching (e.g., "KJFK_TWR_E" → TOWER)
+        for known_id, ftype in self.facility_types.items():
+            if facility_id.startswith(known_id):
+                return ftype
+
+        # Infer from suffix
+        if "_TWR" in facility_id or "_GND" in facility_id or "_DEL" in facility_id:
+            return FacilityType.TOWER
+        if "_APP" in facility_id or "_DEP" in facility_id:
+            return FacilityType.TRACON
+        if facility_id.startswith("Z"):
+            return FacilityType.CENTER
+
+        return None
+
+    def _check_unique_ownership(
+        self,
+        callsign: str,
+        to_position: "ControllerPosition",
+        all_positions: dict[str, "ControllerPosition"],
+    ) -> tuple[bool, Optional[str]]:
+        """Check that aircraft won't have multiple controllers (Alloy: UniqueOwnership)."""
+        tracking_positions = []
+        for pos_id, pos in all_positions.items():
+            if callsign in pos.aircraft_tracked and pos_id != to_position.position_id:
+                tracking_positions.append(pos_id)
+
+        # During handoff, the from_position still tracks - that's expected
+        # We're checking no OTHER position tracks (besides from and to)
+        if len(tracking_positions) > 1:
+            return False, (
+                f"Aircraft {callsign} already tracked by multiple positions: "
+                f"{tracking_positions}"
+            )
+
+        return True, None
+
+    def check_ifr_tracked(
+        self,
+        ifr_aircraft: set[str],
+        all_positions: dict[str, "ControllerPosition"],
+    ) -> list[str]:
+        """
+        Check that all IFR aircraft have a controller (Alloy: IFRAircraftAlwaysTracked).
+
+        Args:
+            ifr_aircraft: Set of IFR aircraft callsigns
+            all_positions: All controller positions
+
+        Returns:
+            List of untracked IFR aircraft callsigns
+        """
+        tracked = set()
+        for pos in all_positions.values():
+            tracked.update(pos.aircraft_tracked)
+
+        untracked = ifr_aircraft - tracked
+        if untracked:
+            logger.warning(f"IFR aircraft without controller: {untracked}")
+
+        return list(untracked)
+
+    def add_facility_adjacency(self, facility1: str, facility2: str) -> None:
+        """Add adjacency between two facilities (symmetric)."""
+        if facility1 not in self.facility_adjacency:
+            self.facility_adjacency[facility1] = set()
+        if facility2 not in self.facility_adjacency:
+            self.facility_adjacency[facility2] = set()
+
+        self.facility_adjacency[facility1].add(facility2)
+        self.facility_adjacency[facility2].add(facility1)
+
+    def set_facility_type(self, facility_id: str, facility_type: FacilityType) -> None:
+        """Set the type for a facility."""
+        self.facility_types[facility_id] = facility_type
+
+
 @dataclass
 class Handoff:
     """
@@ -312,12 +852,12 @@ class Handoff:
 
     def initiate(self) -> None:
         """Initiate the handoff."""
-        self.initiated_at = datetime.utcnow()
+        self.initiated_at = datetime.now(timezone.utc)
         logger.info(f"Handoff initiated: {self.callsign} from {self.from_position} to {self.to_position}")
 
     def accept(self) -> None:
         """Accept the handoff."""
-        self.accepted_at = datetime.utcnow()
+        self.accepted_at = datetime.now(timezone.utc)
         logger.info(f"Handoff accepted: {self.callsign} by {self.to_position}")
 
     def reject(self, reason: str) -> None:
@@ -328,7 +868,7 @@ class Handoff:
 
     def complete(self) -> None:
         """Complete the handoff (pilot checked in on new freq)."""
-        self.completed_at = datetime.utcnow()
+        self.completed_at = datetime.now(timezone.utc)
         logger.info(f"Handoff complete: {self.callsign} now with {self.to_position}")
 
 
@@ -337,13 +877,23 @@ class HandoffManager:
     Manages handoffs between controller positions.
 
     Tracks pending and completed handoffs, and ensures proper
-    transfer of control.
+    transfer of control. Validates handoffs against Alloy invariants.
     """
 
-    def __init__(self):
+    def __init__(self, validator: Optional[HandoffValidator] = None):
         """Initialize handoff manager."""
         self._pending: dict[str, Handoff] = {}  # By callsign
         self._history: list[Handoff] = []
+        self._validator = validator or HandoffValidator()
+        self._all_positions: dict[str, ControllerPosition] = {}
+
+    def register_position(self, position: ControllerPosition) -> None:
+        """Register a position for tracking (used for uniqueness validation)."""
+        self._all_positions[position.position_id] = position
+
+    def unregister_position(self, position_id: str) -> None:
+        """Unregister a position."""
+        self._all_positions.pop(position_id, None)
 
     def initiate_handoff(
         self,
@@ -351,7 +901,8 @@ class HandoffManager:
         from_position: ControllerPosition,
         to_position: ControllerPosition,
         aircraft: Optional[Aircraft] = None,
-    ) -> Handoff:
+        validate: bool = True,
+    ) -> tuple[Optional[Handoff], Optional[str]]:
         """
         Initiate a handoff between positions.
 
@@ -360,10 +911,20 @@ class HandoffManager:
             from_position: Current controlling position
             to_position: Receiving position
             aircraft: Aircraft object for state info
+            validate: Whether to validate against Alloy constraints
 
         Returns:
-            Handoff object
+            Tuple of (Handoff object or None, error message or None)
         """
+        # Validate handoff if enabled
+        if validate:
+            is_valid, error = self._validator.validate(
+                from_position, to_position, callsign, self._all_positions
+            )
+            if not is_valid:
+                logger.warning(f"Handoff validation failed: {error}")
+                return None, error
+
         handoff = Handoff(
             callsign=callsign,
             from_position=from_position.position_id,
@@ -381,7 +942,7 @@ class HandoffManager:
         from_position.pending_handoffs += 1
         to_position.pending_handoffs += 1
 
-        return handoff
+        return handoff, None
 
     def accept_handoff(
         self,
@@ -509,7 +1070,7 @@ class WorkloadMetrics:
     """Detailed workload metrics for a position."""
 
     position_id: str
-    timestamp: datetime = field(default_factory=datetime.utcnow)
+    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     # Aircraft counts
     aircraft_tracked: int = 0

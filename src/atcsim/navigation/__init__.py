@@ -10,7 +10,7 @@ from atcsim.navigation.waypoint import (
     AirwayType,
     AirwaySegment,
 )
-from atcsim.navigation.procedure import (
+from atcsim.navigation.procedures import (
     Procedure,
     ProcedureType,
     ProcedureLeg,

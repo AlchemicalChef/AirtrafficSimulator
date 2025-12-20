@@ -16,7 +16,7 @@ from atcsim.navigation.waypoint import (
     NavaidType,
     FixType,
 )
-from atcsim.navigation.procedure import SID, STAR, Approach, ApproachType
+from atcsim.navigation.procedures import SID, STAR, Approach, ApproachType
 from atcsim.navigation.database import (
     NavDatabaseStats,
     RouteSegment,

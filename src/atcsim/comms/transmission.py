@@ -7,7 +7,7 @@ Core types for radio communications following aviation standards.
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, IntEnum, auto
 from typing import Any, Optional
 from uuid import uuid4
@@ -149,7 +149,7 @@ class Transmission:
     requires_readback: bool = False
 
     # Timing
-    queued_at: datetime = field(default_factory=datetime.utcnow)
+    queued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     started_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
 
@@ -189,12 +189,12 @@ class Transmission:
     def mark_transmitting(self) -> None:
         """Mark transmission as currently transmitting."""
         self.state = TransmissionState.TRANSMITTING
-        self.started_at = datetime.utcnow()
+        self.started_at = datetime.now(timezone.utc)
 
     def mark_completed(self) -> None:
         """Mark transmission as completed."""
         self.state = TransmissionState.COMPLETED
-        self.completed_at = datetime.utcnow()
+        self.completed_at = datetime.now(timezone.utc)
 
     def mark_blocked(self) -> None:
         """Mark transmission as blocked."""

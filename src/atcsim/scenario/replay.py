@@ -11,7 +11,7 @@ import gzip
 import json
 import logging
 from dataclasses import asdict, dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Optional, TYPE_CHECKING
 
@@ -318,10 +318,10 @@ class ScenarioRecorder:
         self._checkpoint_interval = checkpoint_interval
 
         self._recording = Recording(
-            recording_id=f"rec_{datetime.utcnow().strftime('%Y%m%d_%H%M%S')}",
+            recording_id=f"rec_{datetime.now(timezone.utc).strftime('%Y%m%d_%H%M%S')}",
             scenario_id=scenario.id,
             scenario_name=scenario.name,
-            started_at=datetime.utcnow().isoformat(),
+            started_at=datetime.now(timezone.utc).isoformat(),
             random_seed=scenario.random_seed,
             checkpoint_interval=checkpoint_interval,
         )
@@ -371,7 +371,7 @@ class ScenarioRecorder:
             return self._recording
 
         self._recording_active = False
-        self._recording.finished_at = datetime.utcnow().isoformat()
+        self._recording.finished_at = datetime.now(timezone.utc).isoformat()
 
         # Unsubscribe
         if self._subscription_id:
@@ -423,7 +423,7 @@ class ScenarioRecorder:
             checkpoint_id=f"cp_{len(self._recording.checkpoints)}",
             scenario_id=self._scenario.id,
             scenario_name=self._scenario.name,
-            created_at=datetime.utcnow().isoformat(),
+            created_at=datetime.now(timezone.utc).isoformat(),
             sim_time=sim_time,
             random_seed=self._scenario.random_seed,
             aircraft=aircraft_snapshots,

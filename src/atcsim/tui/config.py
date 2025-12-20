@@ -9,16 +9,40 @@ from typing import Dict
 
 
 # =============================================================================
-# COORDINATE BOUNDS (NY TRACON area - Extended for 7 airports)
+# COORDINATE BOUNDS AND AREA PRESETS
 # =============================================================================
 
-# Extended to include all 7 airports (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
-LAT_MIN: float = 40.55
-LAT_MAX: float = 41.10  # Extended north for KHPN
-LON_MIN: float = -74.35  # Extended west for KCDW
-LON_MAX: float = -73.35  # Extended east for KFRG
+from enum import Enum
+from typing import NamedTuple
 
-# Airport reference points
+
+class AreaPreset(Enum):
+    """Available radar display areas."""
+    N90 = "n90"           # NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
+    PHL = "phl"           # Philadelphia TRACON
+    MIDWEST = "midwest"   # Great Lakes region (DTW/CLE/PIT/IND/CMH/BUF)
+    NORTHEAST = "northeast"  # Combined N90 + PHL corridor
+
+
+class AreaBounds(NamedTuple):
+    """Geographic bounds for a radar area."""
+    lat_min: float
+    lat_max: float
+    lon_min: float
+    lon_max: float
+    title: str
+
+
+# =============================================================================
+# NY TRACON (N90) - Extended for 7 airports
+# =============================================================================
+
+N90_LAT_MIN: float = 40.55
+N90_LAT_MAX: float = 41.10
+N90_LON_MIN: float = -74.35
+N90_LON_MAX: float = -73.35
+
+# N90 Airport reference points
 JFK_LAT: float = 40.6413
 JFK_LON: float = -73.7781
 
@@ -40,8 +64,121 @@ FRG_LON: float = -73.4134
 CDW_LAT: float = 40.8752
 CDW_LON: float = -74.2814
 
-# All airports for rendering
-AIRPORTS: dict[str, tuple[float, float, str]] = {
+# =============================================================================
+# PHILADELPHIA TRACON (PHL)
+# =============================================================================
+
+PHL_LAT_MIN: float = 39.70
+PHL_LAT_MAX: float = 40.30
+PHL_LON_MIN: float = -75.60
+PHL_LON_MAX: float = -74.80
+
+# PHL Airport reference points
+PHL_LAT: float = 39.8721
+PHL_LON: float = -75.2411
+
+PNE_LAT: float = 40.0819  # Northeast Philadelphia
+PNE_LON: float = -75.0105
+
+TTN_LAT: float = 40.2767  # Trenton-Mercer
+TTN_LON: float = -74.8135
+
+ACY_LAT: float = 39.4576  # Atlantic City
+ACY_LON: float = -74.5772
+
+ILG_LAT: float = 39.6787  # Wilmington
+ILG_LON: float = -75.6065
+
+# =============================================================================
+# MIDWEST / GREAT LAKES REGION
+# =============================================================================
+
+MIDWEST_LAT_MIN: float = 39.50
+MIDWEST_LAT_MAX: float = 43.00
+MIDWEST_LON_MIN: float = -86.50
+MIDWEST_LON_MAX: float = -78.50
+
+# Midwest Airport reference points
+DTW_LAT: float = 42.2124  # Detroit Metro
+DTW_LON: float = -83.3534
+
+CLE_LAT: float = 41.4117  # Cleveland Hopkins
+CLE_LON: float = -81.8498
+
+PIT_LAT: float = 40.4915  # Pittsburgh
+PIT_LON: float = -80.2329
+
+IND_LAT: float = 39.7173  # Indianapolis
+IND_LON: float = -86.2944
+
+CMH_LAT: float = 39.9980  # Columbus
+CMH_LON: float = -82.8919
+
+BUF_LAT: float = 42.9405  # Buffalo
+BUF_LON: float = -78.7322
+
+DAY_LAT: float = 39.9024  # Dayton
+DAY_LON: float = -84.2194
+
+CVG_LAT: float = 39.0489  # Cincinnati
+CVG_LON: float = -84.6678
+
+# =============================================================================
+# NORTHEAST CORRIDOR (N90 + PHL combined view)
+# =============================================================================
+
+NORTHEAST_LAT_MIN: float = 39.40
+NORTHEAST_LAT_MAX: float = 41.20
+NORTHEAST_LON_MIN: float = -75.70
+NORTHEAST_LON_MAX: float = -73.30
+
+# =============================================================================
+# AREA BOUNDS DEFINITIONS
+# =============================================================================
+
+AREA_BOUNDS: dict[AreaPreset, AreaBounds] = {
+    AreaPreset.N90: AreaBounds(
+        lat_min=N90_LAT_MIN,
+        lat_max=N90_LAT_MAX,
+        lon_min=N90_LON_MIN,
+        lon_max=N90_LON_MAX,
+        title="NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)",
+    ),
+    AreaPreset.PHL: AreaBounds(
+        lat_min=PHL_LAT_MIN,
+        lat_max=PHL_LAT_MAX,
+        lon_min=PHL_LON_MIN,
+        lon_max=PHL_LON_MAX,
+        title="PHL TRACON (PHL/PNE/TTN/ILG)",
+    ),
+    AreaPreset.MIDWEST: AreaBounds(
+        lat_min=MIDWEST_LAT_MIN,
+        lat_max=MIDWEST_LAT_MAX,
+        lon_min=MIDWEST_LON_MIN,
+        lon_max=MIDWEST_LON_MAX,
+        title="Great Lakes (DTW/CLE/PIT/IND/CMH/BUF)",
+    ),
+    AreaPreset.NORTHEAST: AreaBounds(
+        lat_min=NORTHEAST_LAT_MIN,
+        lat_max=NORTHEAST_LAT_MAX,
+        lon_min=NORTHEAST_LON_MIN,
+        lon_max=NORTHEAST_LON_MAX,
+        title="Northeast Corridor (NYC-PHL)",
+    ),
+}
+
+# Default area for backwards compatibility
+LAT_MIN: float = N90_LAT_MIN
+LAT_MAX: float = N90_LAT_MAX
+LON_MIN: float = N90_LON_MIN
+LON_MAX: float = N90_LON_MAX
+
+# =============================================================================
+# AIRPORT DEFINITIONS BY AREA
+# =============================================================================
+
+# N90 airports
+AIRPORTS_N90: dict[str, tuple[float, float, str]] = {
     "JFK": (JFK_LAT, JFK_LON, "[JFK]"),
     "LGA": (LGA_LAT, LGA_LON, "[LGA]"),
     "EWR": (EWR_LAT, EWR_LON, "[EWR]"),
@@ -50,6 +187,43 @@ AIRPORTS: dict[str, tuple[float, float, str]] = {
     "FRG": (FRG_LAT, FRG_LON, "[FRG]"),
     "CDW": (CDW_LAT, CDW_LON, "[CDW]"),
 }
+
+# PHL airports
+AIRPORTS_PHL: dict[str, tuple[float, float, str]] = {
+    "PHL": (PHL_LAT, PHL_LON, "[PHL]"),
+    "PNE": (PNE_LAT, PNE_LON, "[PNE]"),
+    "TTN": (TTN_LAT, TTN_LON, "[TTN]"),
+    "ILG": (ILG_LAT, ILG_LON, "[ILG]"),
+}
+
+# Midwest airports
+AIRPORTS_MIDWEST: dict[str, tuple[float, float, str]] = {
+    "DTW": (DTW_LAT, DTW_LON, "[DTW]"),
+    "CLE": (CLE_LAT, CLE_LON, "[CLE]"),
+    "PIT": (PIT_LAT, PIT_LON, "[PIT]"),
+    "IND": (IND_LAT, IND_LON, "[IND]"),
+    "CMH": (CMH_LAT, CMH_LON, "[CMH]"),
+    "BUF": (BUF_LAT, BUF_LON, "[BUF]"),
+    "DAY": (DAY_LAT, DAY_LON, "[DAY]"),
+    "CVG": (CVG_LAT, CVG_LON, "[CVG]"),
+}
+
+# Northeast corridor airports (combined)
+AIRPORTS_NORTHEAST: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_N90,
+    **AIRPORTS_PHL,
+}
+
+# Airports by area
+AIRPORTS_BY_AREA: dict[AreaPreset, dict[str, tuple[float, float, str]]] = {
+    AreaPreset.N90: AIRPORTS_N90,
+    AreaPreset.PHL: AIRPORTS_PHL,
+    AreaPreset.MIDWEST: AIRPORTS_MIDWEST,
+    AreaPreset.NORTHEAST: AIRPORTS_NORTHEAST,
+}
+
+# Default airports (N90 for backwards compatibility)
+AIRPORTS: dict[str, tuple[float, float, str]] = AIRPORTS_N90
 
 
 # =============================================================================
@@ -152,6 +326,35 @@ class RadarScopeConfig:
     show_data_blocks: bool = True
     show_airport_marker: bool = True
     background_char: str = ' '
+    area: AreaPreset = AreaPreset.N90
+    title: str = "NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)"
+
+    @classmethod
+    def for_area(cls, area: AreaPreset, **kwargs) -> "RadarScopeConfig":
+        """
+        Create a RadarScopeConfig for a specific area.
+
+        Args:
+            area: The area preset to use
+            **kwargs: Additional config overrides
+
+        Returns:
+            RadarScopeConfig configured for the specified area
+        """
+        bounds = AREA_BOUNDS[area]
+        return cls(
+            lat_min=bounds.lat_min,
+            lat_max=bounds.lat_max,
+            lon_min=bounds.lon_min,
+            lon_max=bounds.lon_max,
+            area=area,
+            title=bounds.title,
+            **kwargs,
+        )
+
+    def get_airports(self) -> dict[str, tuple[float, float, str]]:
+        """Get the airports for this config's area."""
+        return AIRPORTS_BY_AREA.get(self.area, AIRPORTS_N90)
 
 
 @dataclass
@@ -170,6 +373,12 @@ class TUIConfig:
 # Default configurations
 DEFAULT_RADAR_CONFIG = RadarScopeConfig()
 DEFAULT_TUI_CONFIG = TUIConfig()
+
+# Area-specific radar configurations
+RADAR_CONFIG_N90 = RadarScopeConfig.for_area(AreaPreset.N90)
+RADAR_CONFIG_PHL = RadarScopeConfig.for_area(AreaPreset.PHL)
+RADAR_CONFIG_MIDWEST = RadarScopeConfig.for_area(AreaPreset.MIDWEST)
+RADAR_CONFIG_NORTHEAST = RadarScopeConfig.for_area(AreaPreset.NORTHEAST)
 
 
 # =============================================================================

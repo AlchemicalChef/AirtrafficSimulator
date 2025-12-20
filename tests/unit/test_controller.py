@@ -373,14 +373,16 @@ class TestHandoffManager:
         """Initiating handoff should create and track handoff."""
         tower_position.add_aircraft(test_aircraft.callsign)
 
-        handoff = handoff_manager.initiate_handoff(
+        handoff, error = handoff_manager.initiate_handoff(
             test_aircraft.callsign,
             tower_position,
             approach_position,
             test_aircraft,
+            validate=False,
         )
 
         assert handoff is not None
+        assert error is None
         assert handoff.callsign == test_aircraft.callsign
         assert handoff.initiated_at is not None
         assert handoff.altitude_at_handoff == 5000
@@ -397,10 +399,11 @@ class TestHandoffManager:
         """Accepting handoff should update state."""
         tower_position.add_aircraft(test_aircraft.callsign)
 
-        handoff = handoff_manager.initiate_handoff(
+        handoff, _ = handoff_manager.initiate_handoff(
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
 
         accepted = handoff_manager.accept_handoff(
@@ -429,6 +432,7 @@ class TestHandoffManager:
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
         handoff_manager.accept_handoff(
             test_aircraft.callsign,
@@ -461,6 +465,7 @@ class TestHandoffManager:
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
 
         rejected = handoff_manager.reject_handoff(
@@ -489,6 +494,7 @@ class TestHandoffManager:
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
 
         pending = handoff_manager.get_pending()
@@ -511,6 +517,7 @@ class TestHandoffManager:
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
 
         handoff = handoff_manager.get_handoff(test_aircraft.callsign)
@@ -531,6 +538,7 @@ class TestHandoffManager:
             test_aircraft.callsign,
             tower_position,
             approach_position,
+            validate=False,
         )
 
         cancelled = handoff_manager.cancel_handoff(test_aircraft.callsign)

@@ -2,15 +2,26 @@
 ATC Clearance entity and related models.
 
 Defines clearances issued by controllers to aircraft.
+
+Implements invariants from Clearances.als:
+- Clearance dependencies (takeoff requires IFR, landing requires approach)
+- Clearance conflicts (no simultaneous takeoff/landing, unique altitude/heading/speed)
+- Clearance authority (only controlling position can issue)
 """
 
 from __future__ import annotations
 
+import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
-from typing import Any, Optional
+from typing import Any, Optional, TYPE_CHECKING
 from uuid import uuid4
+
+if TYPE_CHECKING:
+    from atcsim.entities.aircraft import Aircraft
+
+logger = logging.getLogger(__name__)
 
 
 class ClearanceType(Enum):
@@ -106,7 +117,7 @@ class Clearance:
     frequency: str = ""  # Frequency issued on
 
     # Timing
-    issued_at: datetime = field(default_factory=datetime.utcnow)
+    issued_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     read_back_at: Optional[datetime] = None
     completed_at: Optional[datetime] = None
 
@@ -151,7 +162,7 @@ class Clearance:
     def mark_read_back(self, correct: bool = True) -> None:
         """Mark the clearance as read back."""
         self.status = ClearanceStatus.READ_BACK
-        self.read_back_at = datetime.utcnow()
+        self.read_back_at = datetime.now(timezone.utc)
         self.readback_correct = correct
 
     def mark_acknowledged(self) -> None:
@@ -165,7 +176,7 @@ class Clearance:
     def mark_completed(self) -> None:
         """Mark the clearance as completed."""
         self.status = ClearanceStatus.COMPLETED
-        self.completed_at = datetime.utcnow()
+        self.completed_at = datetime.now(timezone.utc)
 
     def cancel(self) -> None:
         """Cancel this clearance."""
@@ -267,54 +278,476 @@ class Clearance:
         )
 
 
+class ClearanceValidationError(Exception):
+    """Raised when a clearance fails validation."""
+
+    def __init__(self, message: str, clearance_type: ClearanceType, reason: str):
+        super().__init__(message)
+        self.clearance_type = clearance_type
+        self.reason = reason
+
+
+@dataclass
+class ClearanceValidator:
+    """
+    Validates clearances against Alloy specification invariants.
+
+    Implements the safety constraints from Clearances.als:
+    - Dependency checking (e.g., takeoff requires IFR clearance)
+    - Conflict detection (e.g., no simultaneous takeoff/landing)
+    - Authority validation (only controlling position can issue)
+
+    Per FAA 7110.65, clearances must be properly sequenced.
+    """
+
+    # Clearance dependency graph: child -> required parents
+    DEPENDENCIES: dict[ClearanceType, set[ClearanceType]] = field(default_factory=lambda: {
+        # Ground movement dependencies
+        ClearanceType.PUSHBACK: {ClearanceType.IFR_CLEARANCE},
+        ClearanceType.TAXI: {ClearanceType.PUSHBACK},
+        ClearanceType.LINE_UP_WAIT: {ClearanceType.TAXI},
+        ClearanceType.TAKEOFF: {ClearanceType.IFR_CLEARANCE},
+
+        # Arrival dependencies
+        ClearanceType.LAND: {ClearanceType.APPROACH},
+        ClearanceType.TOUCH_AND_GO: {ClearanceType.APPROACH},
+        ClearanceType.STOP_AND_GO: {ClearanceType.APPROACH},
+        ClearanceType.LOW_APPROACH: {ClearanceType.APPROACH},
+        ClearanceType.OPTION: {ClearanceType.APPROACH},
+
+        # Visual/contact approach dependencies (IFR flight)
+        ClearanceType.CONTACT_APPROACH: {ClearanceType.IFR_CLEARANCE},
+
+        # Cancellation dependencies
+        ClearanceType.CANCEL_HOLD: {ClearanceType.HOLD},
+        ClearanceType.RESUME_NAVIGATION: {ClearanceType.HEADING},
+        ClearanceType.RESUME_SPEED: {ClearanceType.SPEED},
+        ClearanceType.ALTITUDE_RESTRICTION_CANCEL: {ClearanceType.CLIMB_MAINTAIN, ClearanceType.DESCEND_MAINTAIN},
+        ClearanceType.SPEED_RESTRICTION_CANCEL: {ClearanceType.SPEED},
+    })
+
+    # Mutually exclusive clearance sets
+    CONFLICTS: list[set[ClearanceType]] = field(default_factory=lambda: [
+        # Takeoff and landing are mutually exclusive
+        {ClearanceType.TAKEOFF, ClearanceType.LAND},
+        # Takeoff conflicts with all landing-type operations
+        {ClearanceType.TAKEOFF, ClearanceType.TOUCH_AND_GO},
+        {ClearanceType.TAKEOFF, ClearanceType.STOP_AND_GO},
+        {ClearanceType.TAKEOFF, ClearanceType.LOW_APPROACH},
+        {ClearanceType.TAKEOFF, ClearanceType.OPTION},
+        # Visual and contact approach are mutually exclusive
+        {ClearanceType.VISUAL_APPROACH, ClearanceType.CONTACT_APPROACH},
+    ])
+
+    # Unique clearance types (only one allowed at a time)
+    UNIQUE_TYPES: set[ClearanceType] = field(default_factory=lambda: {
+        ClearanceType.CLIMB_MAINTAIN,
+        ClearanceType.DESCEND_MAINTAIN,
+        ClearanceType.MAINTAIN,
+        ClearanceType.HEADING,
+        ClearanceType.TURN,
+        ClearanceType.SPEED,
+        ClearanceType.REDUCE_SPEED,
+        ClearanceType.INCREASE_SPEED,
+    })
+
+    # Runway operation types (only one allowed at a time)
+    RUNWAY_OPERATIONS: set[ClearanceType] = field(default_factory=lambda: {
+        ClearanceType.LAND,
+        ClearanceType.TOUCH_AND_GO,
+        ClearanceType.STOP_AND_GO,
+        ClearanceType.LOW_APPROACH,
+        ClearanceType.OPTION,
+    })
+
+    def validate(
+        self,
+        new_clearance: Clearance,
+        active_clearances: dict[str, Clearance] | list[Clearance],
+        controlling_position: Optional[str] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Validate a clearance against all invariants.
+
+        Args:
+            new_clearance: The clearance to validate
+            active_clearances: Currently active clearances (dict by callsign or list)
+            controlling_position: The position ID that controls this aircraft
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        callsign = new_clearance.aircraft_callsign
+        clearance_type = new_clearance.clearance_type
+
+        # Normalize to list for internal processing
+        if isinstance(active_clearances, dict):
+            clearance_list = list(active_clearances.values())
+        else:
+            clearance_list = active_clearances
+
+        # 1. Check clearance authority (Alloy: ClearanceFromController)
+        if controlling_position and new_clearance.issued_by != controlling_position:
+            return False, f"Clearance must be issued by controlling position ({controlling_position})"
+
+        # 2. Check dependencies (Alloy: TakeoffRequiresIFR, LandingRequiresApproach, etc.)
+        dep_result = self._check_dependencies(clearance_type, clearance_list, callsign)
+        if not dep_result[0]:
+            return dep_result
+
+        # 3. Check conflicts (Alloy: NoTakeoffAndLanding, MutuallyExclusiveRunwayOperations)
+        conflict_result = self._check_conflicts(clearance_type, clearance_list, callsign)
+        if not conflict_result[0]:
+            return conflict_result
+
+        # 4. Check uniqueness (Alloy: SingleAltitude, SingleHeading, SingleSpeed)
+        unique_result = self._check_uniqueness(clearance_type, clearance_list, callsign)
+        if not unique_result[0]:
+            return unique_result
+
+        return True, None
+
+    def _check_dependencies(
+        self,
+        clearance_type: ClearanceType,
+        clearance_list: list[Clearance],
+        callsign: str,
+    ) -> tuple[bool, Optional[str]]:
+        """Check that required prerequisite clearances exist."""
+        required = self.DEPENDENCIES.get(clearance_type, set())
+        if not required:
+            return True, None
+
+        # Get all active clearance types for this aircraft
+        aircraft_clearances = self._get_aircraft_clearances(clearance_list, callsign)
+        active_types = {c.clearance_type for c in aircraft_clearances}
+
+        # For ALTITUDE_RESTRICTION_CANCEL, need either climb or descend
+        if clearance_type == ClearanceType.ALTITUDE_RESTRICTION_CANCEL:
+            if ClearanceType.CLIMB_MAINTAIN in active_types or ClearanceType.DESCEND_MAINTAIN in active_types:
+                return True, None
+            return False, "Altitude restriction cancel requires prior altitude clearance"
+
+        # Check if any required clearance is present
+        missing = required - active_types
+        if missing:
+            missing_names = [ct.name for ct in missing]
+            return False, f"{clearance_type.name} requires: {', '.join(missing_names)}"
+
+        return True, None
+
+    def _check_conflicts(
+        self,
+        clearance_type: ClearanceType,
+        clearance_list: list[Clearance],
+        callsign: str,
+    ) -> tuple[bool, Optional[str]]:
+        """Check for mutually exclusive clearance conflicts."""
+        aircraft_clearances = self._get_aircraft_clearances(clearance_list, callsign)
+        active_types = {c.clearance_type for c in aircraft_clearances}
+
+        # Check each conflict set
+        for conflict_set in self.CONFLICTS:
+            if clearance_type in conflict_set:
+                conflicting = conflict_set.intersection(active_types) - {clearance_type}
+                if conflicting:
+                    conflict_names = [ct.name for ct in conflicting]
+                    return False, f"{clearance_type.name} conflicts with: {', '.join(conflict_names)}"
+
+        # Check runway operations (only one at a time)
+        if clearance_type in self.RUNWAY_OPERATIONS:
+            existing_runway_ops = active_types.intersection(self.RUNWAY_OPERATIONS)
+            if existing_runway_ops:
+                op_names = [ct.name for ct in existing_runway_ops]
+                return False, f"Only one runway operation allowed; existing: {', '.join(op_names)}"
+
+        return True, None
+
+    def _check_uniqueness(
+        self,
+        clearance_type: ClearanceType,
+        clearance_list: list[Clearance],
+        callsign: str,
+    ) -> tuple[bool, Optional[str]]:
+        """Check that only one of unique-type clearances exists."""
+        if clearance_type not in self.UNIQUE_TYPES:
+            return True, None
+
+        aircraft_clearances = self._get_aircraft_clearances(clearance_list, callsign)
+
+        # Group unique types by category
+        altitude_types = {ClearanceType.CLIMB_MAINTAIN, ClearanceType.DESCEND_MAINTAIN, ClearanceType.MAINTAIN}
+        heading_types = {ClearanceType.HEADING, ClearanceType.TURN}
+        speed_types = {ClearanceType.SPEED, ClearanceType.REDUCE_SPEED, ClearanceType.INCREASE_SPEED}
+
+        for clearance in aircraft_clearances:
+            existing_type = clearance.clearance_type
+
+            # Check altitude conflict
+            if clearance_type in altitude_types and existing_type in altitude_types:
+                return False, f"Only one altitude clearance allowed; existing: {existing_type.name}"
+
+            # Check heading conflict
+            if clearance_type in heading_types and existing_type in heading_types:
+                return False, f"Only one heading clearance allowed; existing: {existing_type.name}"
+
+            # Check speed conflict
+            if clearance_type in speed_types and existing_type in speed_types:
+                return False, f"Only one speed clearance allowed; existing: {existing_type.name}"
+
+        return True, None
+
+    def _get_aircraft_clearances(
+        self,
+        clearance_list: list[Clearance],
+        callsign: str,
+    ) -> list[Clearance]:
+        """Get all active clearances for a specific aircraft from a list."""
+        result = []
+        for clearance in clearance_list:
+            if (clearance.aircraft_callsign == callsign and
+                clearance.status not in (ClearanceStatus.COMPLETED, ClearanceStatus.CANCELLED)):
+                result.append(clearance)
+        return result
+
+    def has_prerequisite(
+        self,
+        clearance_type: ClearanceType,
+        clearances: dict[str, Clearance] | list[Clearance],
+        callsign: str,
+    ) -> bool:
+        """Check if prerequisites for a clearance type are met."""
+        if isinstance(clearances, dict):
+            clearance_list = list(clearances.values())
+        else:
+            clearance_list = clearances
+        result, _ = self._check_dependencies(clearance_type, clearance_list, callsign)
+        return result
+
+    def check_runway_conflicts(
+        self,
+        runway: str,
+        clearance_type: ClearanceType,
+        all_clearances: dict[str, Clearance],
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Check for runway conflicts across all aircraft.
+
+        Per Alloy NoTakeoffAndLanding: Cannot have both takeoff and landing
+        on the same runway simultaneously.
+
+        Args:
+            runway: The runway identifier
+            clearance_type: The proposed clearance type
+            all_clearances: All active clearances across all aircraft
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        if clearance_type not in (
+            ClearanceType.TAKEOFF,
+            ClearanceType.LAND,
+            ClearanceType.TOUCH_AND_GO,
+            ClearanceType.STOP_AND_GO,
+            ClearanceType.LOW_APPROACH,
+            ClearanceType.OPTION,
+        ):
+            return True, None
+
+        takeoff_types = {ClearanceType.TAKEOFF}
+        landing_types = {ClearanceType.LAND, ClearanceType.TOUCH_AND_GO,
+                        ClearanceType.STOP_AND_GO, ClearanceType.LOW_APPROACH,
+                        ClearanceType.OPTION}
+
+        for callsign, clearance in all_clearances.items():
+            if clearance.runway != runway:
+                continue
+            if clearance.status in (ClearanceStatus.COMPLETED, ClearanceStatus.CANCELLED):
+                continue
+
+            existing_type = clearance.clearance_type
+
+            # Takeoff conflicts with any landing operation on same runway
+            if clearance_type in takeoff_types and existing_type in landing_types:
+                return False, f"Cannot issue takeoff: {callsign} has {existing_type.name} on {runway}"
+
+            if clearance_type in landing_types and existing_type in takeoff_types:
+                return False, f"Cannot issue {clearance_type.name}: {callsign} has takeoff on {runway}"
+
+        return True, None
+
+
 @dataclass
 class ClearanceDelivery:
     """
     Manages clearance delivery for an airport/facility.
 
     Tracks active clearances and ensures proper sequencing.
+    Validates clearances against Alloy specification invariants.
     """
 
     facility: str = ""
-    active_clearances: dict[str, Clearance] = field(default_factory=dict)  # By callsign
+    # All active clearances by (callsign, clearance_type) for multi-clearance tracking
+    active_clearances: dict[str, Clearance] = field(default_factory=dict)  # By callsign (primary)
+    active_clearances_by_type: dict[tuple[str, ClearanceType], Clearance] = field(default_factory=dict)
     clearance_history: list[Clearance] = field(default_factory=list)
 
-    def issue(self, clearance: Clearance) -> str:
-        """
-        Issue a new clearance.
+    # Validator for enforcing Alloy invariants
+    validator: ClearanceValidator = field(default_factory=ClearanceValidator)
 
-        Returns the clearance ID.
+    # Controller tracking for authority validation
+    aircraft_controllers: dict[str, str] = field(default_factory=dict)  # callsign -> controller_id
+
+    def set_controller(self, callsign: str, controller_id: str) -> None:
+        """Set the controlling position for an aircraft."""
+        self.aircraft_controllers[callsign] = controller_id
+
+    def issue(
+        self,
+        clearance: Clearance,
+        validate: bool = True,
+    ) -> tuple[str, Optional[str]]:
         """
-        # Check for existing clearance
-        existing = self.active_clearances.get(clearance.aircraft_callsign)
+        Issue a new clearance with validation.
+
+        Args:
+            clearance: The clearance to issue
+            validate: Whether to validate against Alloy invariants (default True)
+
+        Returns:
+            Tuple of (clearance_id, error_message). Error is None on success.
+        """
+        callsign = clearance.aircraft_callsign
+
+        if validate:
+            # Get controlling position for authority check
+            controlling_position = self.aircraft_controllers.get(callsign)
+
+            # Get all active clearances for this aircraft
+            aircraft_clearances = self.get_all_active(callsign)
+
+            # Validate against Alloy invariants
+            is_valid, error = self.validator.validate(
+                clearance,
+                aircraft_clearances,  # Pass list directly
+                controlling_position,
+            )
+
+            if not is_valid:
+                logger.warning(
+                    f"Clearance validation failed for {callsign}: {error}"
+                )
+                return "", error
+
+            # Check runway conflicts if applicable
+            if clearance.runway:
+                runway_valid, runway_error = self.validator.check_runway_conflicts(
+                    clearance.runway,
+                    clearance.clearance_type,
+                    self.active_clearances,
+                )
+                if not runway_valid:
+                    logger.warning(
+                        f"Runway conflict for {callsign}: {runway_error}"
+                    )
+                    return "", runway_error
+
+        # Check for existing clearance of same type
+        key = (callsign, clearance.clearance_type)
+        existing = self.active_clearances_by_type.get(key)
         if existing and existing.status not in (
             ClearanceStatus.COMPLETED,
             ClearanceStatus.CANCELLED,
         ):
-            # Amend existing clearance
+            # Amend existing clearance (supersession per Alloy)
             clearance.amends_clearance_id = existing.id
             existing.amended_by_clearance_id = clearance.id
             existing.status = ClearanceStatus.AMENDED
 
-        self.active_clearances[clearance.aircraft_callsign] = clearance
+        # Store clearance
+        self.active_clearances[callsign] = clearance
+        self.active_clearances_by_type[key] = clearance
         self.clearance_history.append(clearance)
 
-        return clearance.id
+        logger.info(
+            f"Issued {clearance.clearance_type.name} to {callsign}"
+        )
+        return clearance.id, None
 
     def get_active(self, callsign: str) -> Optional[Clearance]:
-        """Get the active clearance for an aircraft."""
+        """Get the most recent active clearance for an aircraft."""
         return self.active_clearances.get(callsign)
 
-    def cancel(self, callsign: str) -> Optional[Clearance]:
-        """Cancel the active clearance for an aircraft."""
-        clearance = self.active_clearances.get(callsign)
-        if clearance:
-            clearance.cancel()
-        return clearance
+    def get_active_by_type(
+        self, callsign: str, clearance_type: ClearanceType
+    ) -> Optional[Clearance]:
+        """Get a specific type of active clearance for an aircraft."""
+        key = (callsign, clearance_type)
+        clearance = self.active_clearances_by_type.get(key)
+        if clearance and clearance.status not in (
+            ClearanceStatus.COMPLETED,
+            ClearanceStatus.CANCELLED,
+        ):
+            return clearance
+        return None
 
-    def complete(self, callsign: str) -> Optional[Clearance]:
-        """Mark the active clearance as completed."""
-        clearance = self.active_clearances.get(callsign)
-        if clearance:
-            clearance.mark_completed()
-        return clearance
+    def get_all_active(self, callsign: str) -> list[Clearance]:
+        """Get all active clearances for an aircraft."""
+        result = []
+        for key, clearance in self.active_clearances_by_type.items():
+            if key[0] == callsign and clearance.status not in (
+                ClearanceStatus.COMPLETED,
+                ClearanceStatus.CANCELLED,
+            ):
+                result.append(clearance)
+        return result
+
+    def has_clearance(self, callsign: str, clearance_type: ClearanceType) -> bool:
+        """Check if an aircraft has a specific type of active clearance."""
+        return self.get_active_by_type(callsign, clearance_type) is not None
+
+    def cancel(self, callsign: str, clearance_type: Optional[ClearanceType] = None) -> Optional[Clearance]:
+        """
+        Cancel active clearance(s) for an aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            clearance_type: Specific type to cancel, or None for most recent
+
+        Returns:
+            The cancelled clearance, or None if not found
+        """
+        if clearance_type:
+            key = (callsign, clearance_type)
+            clearance = self.active_clearances_by_type.get(key)
+            if clearance:
+                clearance.cancel()
+            return clearance
+        else:
+            clearance = self.active_clearances.get(callsign)
+            if clearance:
+                clearance.cancel()
+            return clearance
+
+    def complete(self, callsign: str, clearance_type: Optional[ClearanceType] = None) -> Optional[Clearance]:
+        """
+        Mark active clearance(s) as completed.
+
+        Args:
+            callsign: Aircraft callsign
+            clearance_type: Specific type to complete, or None for most recent
+
+        Returns:
+            The completed clearance, or None if not found
+        """
+        if clearance_type:
+            key = (callsign, clearance_type)
+            clearance = self.active_clearances_by_type.get(key)
+            if clearance:
+                clearance.mark_completed()
+            return clearance
+        else:
+            clearance = self.active_clearances.get(callsign)
+            if clearance:
+                clearance.mark_completed()
+            return clearance

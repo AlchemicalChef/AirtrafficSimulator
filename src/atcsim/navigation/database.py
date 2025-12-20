@@ -21,7 +21,7 @@ from atcsim.navigation.waypoint import (
     create_nyc_fixes,
     create_nyc_navaids,
 )
-from atcsim.navigation.procedure import (
+from atcsim.navigation.procedures import (
     Procedure,
     SID,
     STAR,
@@ -48,6 +48,39 @@ from atcsim.navigation.procedure import (
     create_cdw_sids,
     create_cdw_stars,
     create_cdw_approaches,
+    # Midwest airports
+    create_cle_sids,
+    create_cle_stars,
+    create_cle_approaches,
+    create_dtw_sids,
+    create_dtw_stars,
+    create_dtw_approaches,
+    create_pit_sids,
+    create_pit_stars,
+    create_pit_approaches,
+    create_ind_sids,
+    create_ind_stars,
+    create_ind_approaches,
+    create_cmh_sids,
+    create_cmh_stars,
+    create_cmh_approaches,
+    create_buf_sids,
+    create_buf_stars,
+    create_buf_approaches,
+)
+from atcsim.navigation.regions import (
+    create_cle_fixes,
+    create_cle_navaids,
+    create_dtw_fixes,
+    create_dtw_navaids,
+    create_pit_fixes,
+    create_pit_navaids,
+    create_ind_fixes,
+    create_ind_navaids,
+    create_cmh_fixes,
+    create_cmh_navaids,
+    create_buf_fixes,
+    create_buf_navaids,
 )
 
 
@@ -209,6 +242,94 @@ class NavigationDatabase:
             self.add_star(star)
 
         for approach in create_cdw_approaches().values():
+            self.add_approach(approach)
+
+        # =====================================================================
+        # Midwest Region Data
+        # =====================================================================
+
+        # Load Cleveland region navigation data
+        for fix in create_cle_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_cle_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load Detroit region navigation data
+        for fix in create_dtw_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_dtw_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load Pittsburgh region navigation data
+        for fix in create_pit_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_pit_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load Indianapolis region navigation data
+        for fix in create_ind_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_ind_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load Columbus region navigation data
+        for fix in create_cmh_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_cmh_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load Buffalo region navigation data
+        for fix in create_buf_fixes().values():
+            self.add_fix(fix)
+        for navaid in create_buf_navaids().values():
+            self.add_navaid(navaid)
+
+        # Load CLE procedures (Cleveland Hopkins)
+        for sid in create_cle_sids().values():
+            self.add_sid(sid)
+        for star in create_cle_stars().values():
+            self.add_star(star)
+        for approach in create_cle_approaches().values():
+            self.add_approach(approach)
+
+        # Load DTW procedures (Detroit Metro)
+        for sid in create_dtw_sids().values():
+            self.add_sid(sid)
+        for star in create_dtw_stars().values():
+            self.add_star(star)
+        for approach in create_dtw_approaches().values():
+            self.add_approach(approach)
+
+        # Load PIT procedures (Pittsburgh Intl)
+        for sid in create_pit_sids().values():
+            self.add_sid(sid)
+        for star in create_pit_stars().values():
+            self.add_star(star)
+        for approach in create_pit_approaches().values():
+            self.add_approach(approach)
+
+        # Load IND procedures (Indianapolis Intl)
+        for sid in create_ind_sids().values():
+            self.add_sid(sid)
+        for star in create_ind_stars().values():
+            self.add_star(star)
+        for approach in create_ind_approaches().values():
+            self.add_approach(approach)
+
+        # Load CMH procedures (John Glenn Columbus)
+        for sid in create_cmh_sids().values():
+            self.add_sid(sid)
+        for star in create_cmh_stars().values():
+            self.add_star(star)
+        for approach in create_cmh_approaches().values():
+            self.add_approach(approach)
+
+        # Load BUF procedures (Buffalo Niagara)
+        for sid in create_buf_sids().values():
+            self.add_sid(sid)
+        for star in create_buf_stars().values():
+            self.add_star(star)
+        for approach in create_buf_approaches().values():
             self.add_approach(approach)
 
         # Create some sample airways

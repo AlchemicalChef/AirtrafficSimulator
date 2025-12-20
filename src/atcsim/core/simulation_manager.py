@@ -34,6 +34,7 @@ from atcsim.atc.geometric_cd import (
 )
 from atcsim.atc.safety_alerts import SafetyAlert, AlertType, AlertSeverity
 from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
+from atcsim.entities.clearance import ClearanceDelivery, Clearance, ClearanceType
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
@@ -94,6 +95,10 @@ class SimulationManager:
         self.progression = FlightProgressionManager(config=progression_config)
         self.proactive = ProactivePilotManager(config=behavior_config)
         self.conflict_detector = GeometricConflictDetector(is_terminal=True)
+
+        # Create clearance delivery system and connect to flight progression
+        self.clearance_delivery = ClearanceDelivery(facility="N90")
+        self.progression.set_clearance_manager(self.clearance_delivery)
 
         # Event log
         self._events: list[SimulationEvent] = []
@@ -357,6 +362,20 @@ class SimulationManager:
             if crew.assigned_flight:
                 assigned_aircraft.add(crew.assigned_flight)
 
+        # Define flight phases for assignment eligibility
+        AIRBORNE_PHASES = (
+            FlightPhase.TAKEOFF_ROLL, FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB,
+            FlightPhase.CRUISE, FlightPhase.DESCENT, FlightPhase.APPROACH,
+            FlightPhase.FINAL_APPROACH, FlightPhase.HOLDING,
+        )
+        DEPARTURE_GROUND_PHASES = (
+            FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+            FlightPhase.HOLDING_SHORT,
+        )
+        ARRIVAL_GROUND_PHASES = (
+            FlightPhase.LANDING_ROLL, FlightPhase.TAXI_IN, FlightPhase.PARKED,
+        )
+
         for crew in all_crew:
             if crew.status == CrewStatus.RESTING:
                 # Transition RESTING → ON_DUTY after sufficient rest (600 min = 10 hours per FAR 117.25)
@@ -371,9 +390,9 @@ class SimulationManager:
             elif crew.status == CrewStatus.ON_DUTY:
                 # If crew has no assignment, find an aircraft to assign
                 if crew.assigned_flight is None:
+                    # Priority 1: Aircraft about to depart (holding short)
                     for ac in aircraft_list:
-                        if ac.phase == FlightPhase.HOLDING_SHORT and ac.callsign not in assigned_aircraft:
-                            # Assign flight (assume 180 min flight duration)
+                        if ac.phase in DEPARTURE_GROUND_PHASES and ac.callsign not in assigned_aircraft:
                             if self.crew_scheduler.assign_to_flight(crew.crew_id, ac.callsign, 180):
                                 assigned_aircraft.add(ac.callsign)
                                 self._add_event(
@@ -410,7 +429,7 @@ class SimulationManager:
                 if crew.assigned_flight:
                     for ac in aircraft_list:
                         if ac.callsign == crew.assigned_flight:
-                            if ac.phase in (FlightPhase.TAXI_IN, FlightPhase.PARKED):
+                            if ac.phase in ARRIVAL_GROUND_PHASES:
                                 self.crew_scheduler.complete_flight(crew.crew_id)
                                 self._add_event(
                                     "CREW",
@@ -445,3 +464,116 @@ class SimulationManager:
             return []
 
         return self.conflict_detector.check_all_pairs(airborne)
+
+    def issue_initial_clearances(self, aircraft_list: list[Aircraft]) -> int:
+        """
+        Issue appropriate clearances for aircraft based on their current phase.
+
+        This should be called after aircraft are created to bootstrap clearances
+        so that aircraft can progress through phases with enforcement enabled.
+
+        Ground phases get departure clearances (IFR, PUSHBACK, TAXI, TAKEOFF).
+        Airborne phases get arrival clearances (APPROACH, LAND).
+
+        Args:
+            aircraft_list: List of aircraft to issue clearances for
+
+        Returns:
+            Number of clearances issued
+        """
+        # Define phase categories
+        GROUND_DEPARTURE_PHASES = (
+            FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK, FlightPhase.TAXI_OUT,
+            FlightPhase.HOLDING_SHORT,
+        )
+        TAKEOFF_PHASES = (FlightPhase.TAKEOFF_ROLL, FlightPhase.ROTATION)
+        AIRBORNE_PHASES = (
+            FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB, FlightPhase.CRUISE,
+            FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH,
+            FlightPhase.HOLDING,
+        )
+
+        clearances_issued = 0
+
+        for aircraft in aircraft_list:
+            callsign = aircraft.callsign
+
+            if aircraft.phase == FlightPhase.PARKED:
+                # No clearances needed for parked aircraft
+                continue
+
+            # Issue clearances with validate=False to bypass dependency checks
+            # (we're bootstrapping the initial state)
+
+            if aircraft.phase in GROUND_DEPARTURE_PHASES:
+                # Departing aircraft need: IFR_CLEARANCE, PUSHBACK, TAXI, TAKEOFF
+                clearances_to_issue = [
+                    ClearanceType.IFR_CLEARANCE,
+                    ClearanceType.PUSHBACK,
+                    ClearanceType.TAXI,
+                    ClearanceType.TAKEOFF,
+                ]
+            elif aircraft.phase in TAKEOFF_PHASES:
+                # Taking off - need departure clearances
+                clearances_to_issue = [
+                    ClearanceType.IFR_CLEARANCE,
+                    ClearanceType.PUSHBACK,
+                    ClearanceType.TAXI,
+                    ClearanceType.TAKEOFF,
+                ]
+            elif aircraft.phase in AIRBORNE_PHASES:
+                # Airborne - need arrival clearances: APPROACH, LAND
+                clearances_to_issue = [
+                    ClearanceType.APPROACH,
+                    ClearanceType.LAND,
+                ]
+            elif aircraft.phase in (FlightPhase.LANDING_ROLL, FlightPhase.TAXI_IN):
+                # Already landing/taxiing in - clearances already executed
+                clearances_to_issue = [
+                    ClearanceType.APPROACH,
+                    ClearanceType.LAND,
+                ]
+            elif aircraft.phase == FlightPhase.GO_AROUND:
+                # Go-around needs approach clearance for retry
+                clearances_to_issue = [
+                    ClearanceType.APPROACH,
+                ]
+            elif aircraft.phase == FlightPhase.DIVERTING:
+                # Diverting needs approach clearance
+                clearances_to_issue = [
+                    ClearanceType.APPROACH,
+                    ClearanceType.LAND,
+                ]
+            else:
+                # Unknown phase - skip
+                continue
+
+            for clearance_type in clearances_to_issue:
+                clearance = Clearance(
+                    clearance_type=clearance_type,
+                    aircraft_callsign=callsign,
+                    issued_by="SYSTEM",  # Bootstrapped by simulation
+                )
+                # Issue with validate=False to skip dependency checks
+                clearance_id, error = self.clearance_delivery.issue(
+                    clearance, validate=False
+                )
+                if clearance_id:
+                    clearances_issued += 1
+                    logger.debug(
+                        f"Issued {clearance_type.name} to {callsign} (bootstrap)"
+                    )
+                else:
+                    logger.warning(
+                        f"Failed to issue {clearance_type.name} to {callsign}: {error}"
+                    )
+
+            self._add_event(
+                "CLEARANCE",
+                f"Initial clearances issued to {callsign} ({aircraft.phase.name})",
+                callsign,
+                "INFO",
+            )
+
+        self._clearances_issued += clearances_issued
+        return clearances_issued

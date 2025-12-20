@@ -4,6 +4,13 @@ Flight Progression Manager.
 Handles automatic flight phase transitions based on aircraft state,
 position, altitude, and speed. Makes the simulation actually progress
 through realistic flight phases.
+
+Implements TLA+ properties for clearance-gated transitions:
+- HOLDING_SHORT → TAKEOFF_ROLL requires TAKEOFF clearance
+- APPROACH → FINAL_APPROACH requires LANDING clearance
+
+Correspondence:
+    TLA+: specs/tla/AircraftStateMachine.tla
 """
 
 from __future__ import annotations
@@ -18,6 +25,7 @@ from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
     from atcsim.atc.go_around import GoAroundReason
+    from atcsim.entities.clearance import ClearanceDelivery, ClearanceType
 
 logger = logging.getLogger(__name__)
 
@@ -65,12 +73,20 @@ class FlightProgressionManager:
     - Altitude
     - Speed
     - Time in phase
+    - Clearance status (for clearance-gated transitions)
+
+    Implements TLA+ AircraftStateMachine properties:
+    - HOLDING_SHORT → TAKEOFF_ROLL requires TAKEOFF clearance
+    - APPROACH → FINAL_APPROACH requires LANDING/APPROACH clearance
+    - HOLDING → exit requires CANCEL_HOLD or release clearance
     """
 
     def __init__(
         self,
         config: Optional[ProgressionConfig] = None,
         airport_position: Optional[Position3D] = None,
+        clearance_manager: Optional["ClearanceDelivery"] = None,
+        require_clearances: bool = True,
     ):
         """
         Initialize the progression manager.
@@ -78,9 +94,13 @@ class FlightProgressionManager:
         Args:
             config: Progression configuration
             airport_position: Reference airport position
+            clearance_manager: Optional clearance delivery for validation
+            require_clearances: Whether to require clearances for gated transitions
         """
         self.config = config or ProgressionConfig()
         self.airport_position = airport_position or JFK_POSITION
+        self.clearance_manager = clearance_manager
+        self.require_clearances = require_clearances
 
         # Track time in current phase for each aircraft
         self._phase_start_times: dict[str, float] = {}
@@ -94,6 +114,46 @@ class FlightProgressionManager:
     ) -> None:
         """Register a callback for phase changes."""
         self._on_phase_change.append(callback)
+
+    def set_clearance_manager(self, clearance_manager: "ClearanceDelivery") -> None:
+        """Set the clearance manager for gated transitions."""
+        self.clearance_manager = clearance_manager
+
+    def _has_clearance(self, callsign: str, clearance_type_name: str) -> bool:
+        """
+        Check if aircraft has the specified clearance.
+
+        FAIL CLOSED: If no clearance manager is set, this returns False
+        to prevent aircraft from transitioning without proper ATC oversight.
+
+        Args:
+            callsign: Aircraft callsign
+            clearance_type_name: Name of clearance type to check
+
+        Returns:
+            True if clearance is present and active, False otherwise
+        """
+        if not self.clearance_manager:
+            # FAIL CLOSED: No clearance manager means no clearances
+            # This prevents aircraft from taking off/landing without ATC
+            if self.require_clearances:
+                logger.warning(
+                    f"No clearance manager set - blocking {callsign} {clearance_type_name}"
+                )
+                return False
+            # Only bypass if explicitly configured for testing/demo mode
+            return True
+
+        # Import here to avoid circular imports
+        from atcsim.entities.clearance import ClearanceType
+
+        try:
+            clearance_type = ClearanceType[clearance_type_name]
+            return self.clearance_manager.has_clearance(callsign, clearance_type)
+        except (KeyError, AttributeError):
+            logger.warning(f"Unknown clearance type: {clearance_type_name}")
+            # FAIL CLOSED on unknown clearance types
+            return False
 
     def update(self, aircraft: Aircraft, sim_time: float) -> Optional[FlightPhase]:
         """
@@ -168,13 +228,23 @@ class FlightProgressionManager:
 
         if phase == FlightPhase.PREFLIGHT:
             # Ready for pushback after some preflight time
+            # REQUIRES PUSHBACK clearance from ground control
             if time_in_phase >= 60.0:  # 1 minute preflight
-                return FlightPhase.PUSHBACK
+                if self._has_clearance(aircraft.callsign, "PUSHBACK"):
+                    return FlightPhase.PUSHBACK
+                # No pushback clearance yet
+                elif time_in_phase % 60 < 1:  # Log every ~60 seconds
+                    logger.debug(f"{aircraft.callsign}: Ready for pushback, awaiting clearance")
 
         elif phase == FlightPhase.PUSHBACK:
-            # Pushback complete after min time and moving slowly
+            # Pushback complete after min time
+            # REQUIRES TAXI clearance from ground control
             if time_in_phase >= self.config.min_pushback_time:
-                return FlightPhase.TAXI_OUT
+                if self._has_clearance(aircraft.callsign, "TAXI"):
+                    return FlightPhase.TAXI_OUT
+                # No taxi clearance yet
+                elif time_in_phase % 60 < 1:
+                    logger.debug(f"{aircraft.callsign}: Pushback complete, awaiting taxi clearance")
 
         elif phase == FlightPhase.TAXI_OUT:
             # Reached hold short line (simplified: after min taxi time)
@@ -182,10 +252,14 @@ class FlightProgressionManager:
                 return FlightPhase.HOLDING_SHORT
 
         elif phase == FlightPhase.HOLDING_SHORT:
-            # Cleared for takeoff (after brief hold)
-            # In real sim, this would wait for ATC clearance
-            if time_in_phase >= 30.0:  # 30 second hold
-                return FlightPhase.TAKEOFF_ROLL
+            # TLA+ Property: HOLDING_SHORT → TAKEOFF_ROLL requires TAKEOFF clearance
+            # Wait for ATC clearance before taking the runway
+            if time_in_phase >= 30.0:  # 30 second minimum hold
+                if self._has_clearance(aircraft.callsign, "TAKEOFF"):
+                    return FlightPhase.TAKEOFF_ROLL
+                # No clearance yet - continue holding (don't log every tick)
+                elif time_in_phase % 60 < 1:  # Log every ~60 seconds
+                    logger.debug(f"{aircraft.callsign}: Holding short, awaiting takeoff clearance")
 
         elif phase == FlightPhase.TAKEOFF_ROLL:
             # Rotation when speed exceeds rotation speed
@@ -218,19 +292,43 @@ class FlightProgressionManager:
                 return FlightPhase.APPROACH
 
         elif phase == FlightPhase.APPROACH:
-            # Transition to final approach
+            # TLA+ Property: APPROACH → FINAL_APPROACH requires LAND or APPROACH clearance
+            # Check position/altitude requirements
             if altitude <= self.config.final_approach_altitude or \
                distance_to_airport <= self.config.final_approach_distance:
-                return FlightPhase.FINAL_APPROACH
+                # Must have landing or approach clearance to continue to final
+                if self._has_clearance(aircraft.callsign, "LAND") or \
+                   self._has_clearance(aircraft.callsign, "APPROACH"):
+                    return FlightPhase.FINAL_APPROACH
+                # No clearance - may need to hold or go around
+                elif time_in_phase % 60 < 1:
+                    logger.debug(
+                        f"{aircraft.callsign}: On approach, awaiting landing clearance"
+                    )
 
         elif phase == FlightPhase.FINAL_APPROACH:
             # Touchdown when very close to runway and low altitude
+            # REQUIRES LAND clearance to prevent unauthorized landings
             if distance_to_airport <= self.config.runway_threshold_distance and \
                altitude <= 100:
-                return FlightPhase.LANDING_ROLL
-            # Also transition if altitude is essentially ground level
+                if self._has_clearance(aircraft.callsign, "LAND"):
+                    return FlightPhase.LANDING_ROLL
+                # No landing clearance - must go around!
+                elif time_in_phase % 30 < 1:  # Log periodically
+                    logger.warning(
+                        f"{aircraft.callsign}: At runway threshold without landing "
+                        f"clearance - should go around!"
+                    )
+            # Also transition if altitude is essentially ground level (with clearance)
             if altitude <= 50 and speed > 50:
-                return FlightPhase.LANDING_ROLL
+                if self._has_clearance(aircraft.callsign, "LAND"):
+                    return FlightPhase.LANDING_ROLL
+                # At ground level without clearance - critical safety violation
+                elif time_in_phase % 30 < 1:
+                    logger.warning(
+                        f"{aircraft.callsign}: At ground level without landing "
+                        f"clearance - go-around required!"
+                    )
 
         elif phase == FlightPhase.LANDING_ROLL:
             # Transition to taxi when slowed down
@@ -247,13 +345,23 @@ class FlightProgressionManager:
         # =====================================================================
 
         elif phase == FlightPhase.HOLDING:
-            # Exit holding when cleared (check for clearance)
-            # For now, exit after 5 minutes
-            if time_in_phase >= 300.0:
+            # TLA+ Property: HOLDING → exit requires CANCEL_HOLD or other release
+            # Check for explicit release clearance or timeout with clearance
+            if self._has_clearance(aircraft.callsign, "CANCEL_HOLD") or \
+               self._has_clearance(aircraft.callsign, "APPROACH") or \
+               self._has_clearance(aircraft.callsign, "DIRECT"):
                 if altitude > self.config.approach_altitude:
                     return FlightPhase.DESCENT
                 else:
                     return FlightPhase.APPROACH
+            # Fallback after 5 minutes if clearances disabled
+            elif time_in_phase >= 300.0 and not self.require_clearances:
+                if altitude > self.config.approach_altitude:
+                    return FlightPhase.DESCENT
+                else:
+                    return FlightPhase.APPROACH
+            elif time_in_phase % 60 < 1:
+                logger.debug(f"{aircraft.callsign}: Holding, awaiting release clearance")
 
         # =====================================================================
         # GO-AROUND (Missed Approach)

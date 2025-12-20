@@ -508,9 +508,10 @@ class TestClearanceDelivery:
             aircraft_callsign="AAL123",
         )
 
-        clearance_id = delivery.issue(clearance)
+        clearance_id, error = delivery.issue(clearance, validate=False)
 
         assert clearance_id == clearance.id
+        assert error is None
         assert "AAL123" in delivery.active_clearances
         assert delivery.active_clearances["AAL123"] == clearance
         assert clearance in delivery.clearance_history
@@ -520,8 +521,8 @@ class TestClearanceDelivery:
         c1 = Clearance(clearance_type=ClearanceType.IFR_CLEARANCE, aircraft_callsign="AAL123")
         c2 = Clearance(clearance_type=ClearanceType.IFR_CLEARANCE, aircraft_callsign="DAL456")
 
-        delivery.issue(c1)
-        delivery.issue(c2)
+        delivery.issue(c1, validate=False)
+        delivery.issue(c2, validate=False)
 
         assert len(delivery.active_clearances) == 2
         assert len(delivery.clearance_history) == 2
@@ -533,14 +534,14 @@ class TestClearanceDelivery:
             aircraft_callsign="AAL123",
             altitude=10000,
         )
-        delivery.issue(original)
+        delivery.issue(original, validate=False)
 
         amended = Clearance(
             clearance_type=ClearanceType.CLIMB_MAINTAIN,
             aircraft_callsign="AAL123",
             altitude=15000,
         )
-        delivery.issue(amended)
+        delivery.issue(amended, validate=False)
 
         assert original.status == ClearanceStatus.AMENDED
         assert original.amended_by_clearance_id == amended.id
@@ -553,7 +554,7 @@ class TestClearanceDelivery:
             clearance_type=ClearanceType.TAKEOFF,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(original)
+        delivery.issue(original, validate=False)
         original.mark_completed()
 
         new_clearance = Clearance(
@@ -561,7 +562,7 @@ class TestClearanceDelivery:
             aircraft_callsign="AAL123",
             altitude=10000,
         )
-        delivery.issue(new_clearance)
+        delivery.issue(new_clearance, validate=False)
 
         # Original should not be amended (it was completed)
         assert original.status == ClearanceStatus.COMPLETED
@@ -573,14 +574,14 @@ class TestClearanceDelivery:
             clearance_type=ClearanceType.TAXI,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(original)
+        delivery.issue(original, validate=False)
         original.cancel()
 
         new_clearance = Clearance(
             clearance_type=ClearanceType.TAXI,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(new_clearance)
+        delivery.issue(new_clearance, validate=False)
 
         # Original should not be amended (it was cancelled)
         assert original.status == ClearanceStatus.CANCELLED
@@ -592,7 +593,7 @@ class TestClearanceDelivery:
             clearance_type=ClearanceType.TAXI,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(clearance)
+        delivery.issue(clearance, validate=False)
 
         result = delivery.get_active("AAL123")
 
@@ -609,7 +610,7 @@ class TestClearanceDelivery:
             clearance_type=ClearanceType.TAXI,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(clearance)
+        delivery.issue(clearance, validate=False)
 
         result = delivery.cancel("AAL123")
 
@@ -627,7 +628,7 @@ class TestClearanceDelivery:
             clearance_type=ClearanceType.TAKEOFF,
             aircraft_callsign="AAL123",
         )
-        delivery.issue(clearance)
+        delivery.issue(clearance, validate=False)
 
         result = delivery.complete("AAL123")
 
@@ -646,9 +647,9 @@ class TestClearanceDelivery:
         c2 = Clearance(clearance_type=ClearanceType.TAKEOFF, aircraft_callsign="AAL123")
         c3 = Clearance(clearance_type=ClearanceType.CLIMB_MAINTAIN, aircraft_callsign="AAL123")
 
-        delivery.issue(c1)
-        delivery.issue(c2)
-        delivery.issue(c3)
+        delivery.issue(c1, validate=False)
+        delivery.issue(c2, validate=False)
+        delivery.issue(c3, validate=False)
 
         assert len(delivery.clearance_history) == 3
         assert delivery.clearance_history[0] == c1
@@ -663,7 +664,7 @@ class TestClearanceIntegration:
         """Test full clearance lifecycle from issue to completion."""
         delivery = ClearanceDelivery(facility="KJFK_TWR")
 
-        # Issue takeoff clearance
+        # Issue takeoff clearance (skip validation for lifecycle test)
         clearance = Clearance(
             clearance_type=ClearanceType.TAKEOFF,
             aircraft_callsign="AAL123",
@@ -671,7 +672,7 @@ class TestClearanceIntegration:
             runway="31L",
             heading=330,
         )
-        delivery.issue(clearance)
+        delivery.issue(clearance, validate=False)
         assert clearance.status == ClearanceStatus.ISSUED
 
         # Pilot reads back
@@ -702,28 +703,28 @@ class TestClearanceIntegration:
             altitude=35000,
             squawk_code="4523",
         )
-        delivery.issue(ifr)
+        delivery.issue(ifr, validate=False)
         ifr.mark_read_back()
         delivery.complete("AAL123")
 
-        # 2. Taxi Clearance
+        # 2. Taxi Clearance (skip validation for lifecycle test)
         taxi = Clearance(
             clearance_type=ClearanceType.TAXI,
             aircraft_callsign="AAL123",
             runway="31L",
             taxi_route=["A", "K"],
         )
-        delivery.issue(taxi)
+        delivery.issue(taxi, validate=False)
         taxi.mark_in_progress()
         delivery.complete("AAL123")
 
-        # 3. Takeoff Clearance
+        # 3. Takeoff Clearance (skip validation for lifecycle test)
         takeoff = Clearance(
             clearance_type=ClearanceType.TAKEOFF,
             aircraft_callsign="AAL123",
             runway="31L",
         )
-        delivery.issue(takeoff)
+        delivery.issue(takeoff, validate=False)
         takeoff.mark_in_progress()
         delivery.complete("AAL123")
 

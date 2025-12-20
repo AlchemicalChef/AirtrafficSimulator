@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from typing import Any, Callable, Optional, TYPE_CHECKING
 
 from atcsim.comms.channel import ChannelState, RadioChannel
@@ -314,7 +314,7 @@ class RadioManager:
         if result and result.success:
             if sender in self._agents:
                 self._agents[sender].transmitting_on = frequency
-                self._agents[sender].last_transmission_time = datetime.utcnow()
+                self._agents[sender].last_transmission_time = datetime.now(timezone.utc)
 
         return result
 
@@ -359,7 +359,7 @@ class RadioManager:
         # Update agent state
         if sender in self._agents:
             self._agents[sender].transmitting_on = frequency
-            self._agents[sender].last_transmission_time = datetime.utcnow()
+            self._agents[sender].last_transmission_time = datetime.now(timezone.utc)
 
         # Update statistics
         self._stats.total_transmissions += 1

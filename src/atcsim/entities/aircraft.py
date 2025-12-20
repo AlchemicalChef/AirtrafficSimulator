@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import math
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timezone
 from enum import Enum, auto
 from typing import Optional, TYPE_CHECKING
 from uuid import uuid4
@@ -365,8 +365,8 @@ class Aircraft:
     cleared_runway: Optional[str] = None
 
     # Timing
-    created_at: datetime = field(default_factory=datetime.utcnow)
-    last_updated: datetime = field(default_factory=datetime.utcnow)
+    created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
     @property
     def is_airborne(self) -> bool:
@@ -396,12 +396,32 @@ class Aircraft:
     def update_state(self, new_state: AircraftState) -> None:
         """Update the aircraft state."""
         self.state = new_state
-        self.last_updated = datetime.utcnow()
+        self.last_updated = datetime.now(timezone.utc)
 
-    def set_phase(self, phase: FlightPhase) -> None:
-        """Update the flight phase."""
+    def set_phase(self, phase: FlightPhase, *, _internal: bool = False) -> None:
+        """
+        Update the flight phase.
+
+        WARNING: Critical phases (TAKEOFF_ROLL, LANDING_ROLL) should only be
+        set via FlightProgressionManager which validates clearances. Direct
+        calls to this method bypass clearance checks.
+
+        Args:
+            phase: New flight phase
+            _internal: If True, skip audit logging (used by FlightProgressionManager)
+        """
+        # Audit log for critical phase changes via direct call
+        CLEARANCE_GATED_PHASES = {FlightPhase.TAKEOFF_ROLL, FlightPhase.LANDING_ROLL}
+        if phase in CLEARANCE_GATED_PHASES and not _internal:
+            import logging
+            logger = logging.getLogger(__name__)
+            logger.warning(
+                f"AUDIT: {self.callsign} phase set directly to {phase.name} "
+                f"(bypasses clearance checks). Use FlightProgressionManager instead."
+            )
+
         self.phase = phase
-        self.last_updated = datetime.utcnow()
+        self.last_updated = datetime.now(timezone.utc)
 
     def assign_squawk(self, code: str) -> None:
         """Assign a new squawk code."""
