@@ -24,6 +24,7 @@ from atcsim.core.engine import SimulationEngine, SimulationConfig
 from atcsim.core.time_manager import TimeManagerConfig, TimeMode
 from atcsim.entities.aircraft import (
     Aircraft,
+    AircraftConfiguration,
     AircraftState,
     AircraftCategory,
     FlightPhase,
@@ -140,12 +141,12 @@ def create_expanded_aircraft() -> list[Aircraft]:
     """
     Create an expanded aircraft fleet for the simulation.
 
-    Returns 24 aircraft at various flight phases:
+    Returns 25 aircraft at various flight phases:
     - 6 departures (preflight to initial climb)
     - 6 arrivals (cruise to taxi in)
     - 2 overflights (cargo)
     - 1 holding
-    - 1 emergency
+    - 2 emergencies (fuel emergency + engine failure on final)
     - 2 additional arrivals (final approach)
     - 6 Teterboro GA/Executive aircraft (various phases)
     """
@@ -514,6 +515,41 @@ def create_expanded_aircraft() -> list[Aircraft]:
             squawk_code="7700",  # Emergency squawk
             assigned_altitude=2500,
             cleared_altitude=2500,
+        )
+    )
+
+    # AAL1549 - ENGINE FAILURE, short final to 13L, priority landing
+    # 4nm from threshold, 1200ft, descending - critical emergency
+    aircraft_list.append(
+        Aircraft(
+            callsign="AAL1549",
+            aircraft_type="A320",
+            category=AircraftCategory.LARGE,
+            airline_icao="AAL",
+            registration="N106US",
+            state=AircraftState(
+                position=Position3D(
+                    latitude=40.6850,   # 4nm out on 13L approach
+                    longitude=-73.7200,
+                    altitude_msl=1200,  # Low, on glideslope
+                ),
+                velocity=Velocity3D(
+                    ground_speed=145,
+                    vertical_speed=-700,
+                    track=134,  # Runway 13L heading
+                ),
+                heading=134.0,
+                indicated_airspeed=140,
+                fuel_remaining=12000,
+                gross_weight=145000,
+                gear_down=True,
+                configuration=AircraftConfiguration.FLAPS_FULL,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="7700",  # EMERGENCY
+            assigned_altitude=0,
+            cleared_altitude=0,
+            cleared_runway="13L",
         )
     )
 

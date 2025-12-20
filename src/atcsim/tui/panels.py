@@ -591,3 +591,64 @@ def create_side_panels(
     )
 
     return layout
+
+
+# =============================================================================
+# EMERGENCY COMMUNICATIONS PANEL
+# =============================================================================
+
+@dataclass
+class EmergencyComm:
+    """A single emergency communication entry."""
+    timestamp: str
+    sender: str  # "PILOT" or "ATC"
+    callsign: str
+    message: str
+    frequency: str = "121.5"  # Emergency frequency
+
+
+def create_emergency_comms_panel(
+    comms: list[EmergencyComm],
+    max_display: int = 8,
+) -> Panel:
+    """
+    Create the emergency communications panel.
+
+    Shows radio communications between emergency aircraft and ATC.
+
+    Args:
+        comms: List of EmergencyComm entries
+        max_display: Maximum number of messages to display
+
+    Returns:
+        Rich Panel with emergency communications
+    """
+    text = Text()
+
+    if not comms:
+        text.append("No emergency communications", style="dim")
+    else:
+        # Show most recent communications
+        recent_comms = comms[-max_display:]
+
+        for comm in recent_comms:
+            # Timestamp
+            text.append(f"{comm.timestamp} ", style="dim")
+
+            # Frequency indicator
+            text.append(f"[{comm.frequency}] ", style="yellow dim")
+
+            # Sender and message
+            if comm.sender == "PILOT":
+                text.append(f"{comm.callsign}: ", style="bold red")
+                text.append(f"{comm.message}\n", style="white")
+            else:  # ATC
+                text.append(f"ATC: ", style="bold cyan")
+                text.append(f"{comm.callsign}, {comm.message}\n", style="white")
+
+    return Panel(
+        text,
+        title="[bold red]⚠ EMERGENCY COMMUNICATIONS[/bold red]",
+        border_style="red",
+        padding=(0, 1),
+    )

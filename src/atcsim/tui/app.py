@@ -34,8 +34,12 @@ from atcsim.tui.panels import (
     create_metrics_bar,
     create_validation_panel,
     create_side_panels,
+    create_emergency_comms_panel,
     MetricsSnapshot,
+    EmergencyComm,
 )
+
+from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
@@ -127,6 +131,17 @@ class ATCSimTUI:
         # Track simulation timing
         self._start_time: float = 0.0
         self._duration_seconds: float = 0.0
+
+        # Emergency communications log
+        self._emergency_comms: list[EmergencyComm] = []
+        self._last_emergency_update: float = 0.0
+        self._emergency_phase: dict[str, int] = {}  # Track comm phase per callsign
+
+        # Dynamic emergency manager
+        self.emergency_manager = EmergencyManager()
+        self.emergency_manager.on_emergency_declared = self._on_emergency_declared
+        self.emergency_manager.on_emergency_update = self._on_emergency_update
+        self.emergency_manager.on_emergency_resolved = self._on_emergency_resolved
 
     def _get_phase_name(self) -> str:
         """Get the current simulation phase name."""
@@ -236,6 +251,276 @@ class ATCSimTUI:
             turnaround_manager=self.turnaround_manager,
         )
 
+    def _format_sim_time(self, elapsed_seconds: float) -> str:
+        """Format elapsed time as HH:MM:SS."""
+        hours = int(elapsed_seconds // 3600)
+        minutes = int((elapsed_seconds % 3600) // 60)
+        seconds = int(elapsed_seconds % 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    def _on_emergency_declared(self, callsign: str, state: EmergencyState) -> None:
+        """Callback when a new emergency is declared."""
+        timestamp = self._format_sim_time(state.declared_time)
+
+        # Determine emergency call type
+        if state.severity.value >= 2:  # MAYDAY or MAYDAY_FUEL
+            call_type = "MAYDAY MAYDAY MAYDAY"
+        else:
+            call_type = "PAN PAN PAN"
+
+        # Pilot initial call
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="PILOT",
+            callsign=callsign,
+            message=f"{call_type}, {state.description}",
+            frequency="121.5",
+        ))
+
+        # ATC acknowledgment
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="ATC",
+            callsign=callsign,
+            message=f"roger {call_type.split()[0]}, squawk 7700, say souls on board and fuel remaining",
+            frequency="121.5",
+        ))
+
+        # Pilot response with souls and fuel
+        fuel_minutes = int(state.fuel_remaining_lbs / 60)
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="PILOT",
+            callsign=callsign,
+            message=f"{state.souls_on_board} souls, approximately {fuel_minutes} minutes fuel",
+            frequency="121.5",
+        ))
+
+        # Log to event log
+        self.event_log.add_event(
+            f"EMERGENCY: {callsign} - {state.emergency_type.name}",
+            "EMERGENCY",
+            "CRITICAL",
+        )
+
+    def _on_emergency_update(self, callsign: str, state: EmergencyState) -> None:
+        """Callback when an emergency state updates."""
+        # Generate communications based on emergency manager state
+        comms = self.emergency_manager.get_communication_for_state(
+            state,
+            self.engine.sim_time.epoch_seconds - self._start_time
+        )
+
+        timestamp = self._format_sim_time(
+            self.engine.sim_time.epoch_seconds - self._start_time
+        )
+
+        for sender, message, frequency in comms:
+            # Avoid duplicating initial declaration
+            if state.phase > 0 or "MAYDAY" not in message:
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender=sender,
+                    callsign=callsign,
+                    message=message,
+                    frequency=frequency,
+                ))
+
+        # Increment phase to track progression
+        state.phase += 1
+
+        # Limit stored communications
+        if len(self._emergency_comms) > 50:
+            self._emergency_comms = self._emergency_comms[-50:]
+
+    def _on_emergency_resolved(self, callsign: str, state: EmergencyState) -> None:
+        """Callback when an emergency is resolved (aircraft landed)."""
+        timestamp = self._format_sim_time(
+            state.resolution_time or (self.engine.sim_time.epoch_seconds - self._start_time)
+        )
+
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="ATC",
+            callsign=callsign,
+            message="on the ground, turn right when able, follow emergency vehicles",
+            frequency="121.9",
+        ))
+
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="PILOT",
+            callsign=callsign,
+            message="clear of runway, thank you for your assistance",
+            frequency="121.9",
+        ))
+
+        # Log resolution
+        self.event_log.add_event(
+            f"EMERGENCY RESOLVED: {callsign} landed safely",
+            "SYSTEM",
+            "INFO",
+        )
+
+    def _update_emergency_comms(self, elapsed_seconds: float) -> None:
+        """Generate emergency communications based on aircraft state.
+
+        Uses EmergencyManager state when available for dynamic emergencies.
+        Falls back to phase-based generation for aircraft not tracked by EmergencyManager.
+        """
+        from atcsim.entities.aircraft import FlightPhase
+
+        # Only update every 10 simulation seconds
+        if elapsed_seconds - self._last_emergency_update < 10.0:
+            return
+        self._last_emergency_update = elapsed_seconds
+
+        aircraft_list = self.engine.get_all_aircraft()
+        timestamp = self._format_sim_time(elapsed_seconds)
+
+        for aircraft in aircraft_list:
+            if aircraft.squawk_code != "7700":
+                continue
+
+            callsign = aircraft.callsign
+            phase = aircraft.phase
+            altitude = int(aircraft.state.position.altitude_msl)
+
+            # Check if this emergency is tracked by EmergencyManager
+            em_state = self.emergency_manager.get_emergency(callsign)
+            if em_state is not None:
+                # EmergencyManager handles communications via callbacks
+                # Just generate phase-based ATC responses here
+                comm_phase = self._emergency_phase.get(callsign, 0)
+
+                if phase == FlightPhase.FINAL_APPROACH and comm_phase <= 1:
+                    self._emergency_phase[callsign] = 2
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="PILOT",
+                        callsign=callsign,
+                        message=f"on final, {altitude} feet, gear down, runway in sight",
+                        frequency="121.5",
+                    ))
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="ATC",
+                        callsign=callsign,
+                        message="cleared to land, winds calm, equipment standing by",
+                        frequency="121.5",
+                    ))
+                continue
+
+            # Legacy path: aircraft not tracked by EmergencyManager
+            # Initialize phase tracker for new emergencies
+            if callsign not in self._emergency_phase:
+                self._emergency_phase[callsign] = 0
+                # Initial MAYDAY call
+                if "1549" in callsign:
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="PILOT",
+                        callsign=callsign,
+                        message="MAYDAY MAYDAY MAYDAY, engine failure, we've lost thrust in both engines",
+                        frequency="119.1",
+                    ))
+                else:
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="PILOT",
+                        callsign=callsign,
+                        message="MAYDAY MAYDAY MAYDAY, declaring fuel emergency, minimum fuel",
+                        frequency="125.9",
+                    ))
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender="ATC",
+                    callsign=callsign,
+                    message=f"roger MAYDAY, squawk 7700, say souls on board and fuel remaining",
+                    frequency="119.1" if "1549" in callsign else "125.9",
+                ))
+
+            comm_phase = self._emergency_phase[callsign]
+
+            # Generate communications based on flight phase and comm phase
+            if phase == FlightPhase.APPROACH and comm_phase == 0:
+                self._emergency_phase[callsign] = 1
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender="PILOT",
+                    callsign=callsign,
+                    message=f"155 souls, requesting immediate vectors to nearest runway",
+                    frequency="119.1" if "1549" in callsign else "125.9",
+                ))
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender="ATC",
+                    callsign=callsign,
+                    message=f"fly heading 250, vectors ILS runway 13L, cleared to land, equipment is rolling",
+                    frequency="119.1" if "1549" in callsign else "125.9",
+                ))
+
+            elif phase == FlightPhase.FINAL_APPROACH and comm_phase <= 1:
+                self._emergency_phase[callsign] = 2
+                if "1549" in callsign:
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="PILOT",
+                        callsign=callsign,
+                        message=f"we're on final, {altitude} feet, gear down, runway in sight",
+                        frequency="119.1",
+                    ))
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="ATC",
+                        callsign=callsign,
+                        message="roger, runway 13L cleared to land, winds 130 at 8, emergency equipment standing by",
+                        frequency="119.1",
+                    ))
+                else:
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="PILOT",
+                        callsign=callsign,
+                        message=f"on final runway 13L, {altitude} feet",
+                        frequency="125.9",
+                    ))
+                    self._emergency_comms.append(EmergencyComm(
+                        timestamp=timestamp,
+                        sender="ATC",
+                        callsign=callsign,
+                        message="roger, cleared to land runway 13L, equipment standing by",
+                        frequency="125.9",
+                    ))
+
+            elif phase == FlightPhase.LANDING_ROLL and comm_phase <= 2:
+                self._emergency_phase[callsign] = 3
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender="ATC",
+                    callsign=callsign,
+                    message="on the ground, turn right when able, follow the fire truck",
+                    frequency="121.9",
+                ))
+
+            elif phase == FlightPhase.TAXI_IN and comm_phase <= 3:
+                self._emergency_phase[callsign] = 4
+                self._emergency_comms.append(EmergencyComm(
+                    timestamp=timestamp,
+                    sender="PILOT",
+                    callsign=callsign,
+                    message="clear of the runway, thank you for your assistance",
+                    frequency="121.9",
+                ))
+
+        # Limit stored communications
+        if len(self._emergency_comms) > 50:
+            self._emergency_comms = self._emergency_comms[-50:]
+
+    def _build_emergency_comms_panel(self) -> Panel:
+        """Build the emergency communications panel."""
+        return create_emergency_comms_panel(self._emergency_comms, max_display=6)
+
     def _build_event_log(self) -> Panel:
         """Build the event log panel."""
         return self.event_log.render(height=self.tui_config.event_log_height - 2)
@@ -260,15 +545,31 @@ class ATCSimTUI:
         Returns:
             Rich Layout with all components
         """
+        # Update emergency communications
+        self._update_emergency_comms(elapsed_seconds)
+
         layout = Layout()
 
-        # Main vertical split - use fixed sizes to prevent jumping
-        layout.split_column(
-            Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
-            Layout(name="main", size=38),  # Height for radar scope
-            Layout(self._build_event_log(), name="events", size=8),
-            Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
-        )
+        # Check if we have any emergency aircraft
+        aircraft_list = self.engine.get_all_aircraft()
+        has_emergency = any(ac.squawk_code == "7700" for ac in aircraft_list)
+
+        # Main vertical split - adjust sizes based on emergency status
+        if has_emergency and self._emergency_comms:
+            layout.split_column(
+                Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                Layout(name="main", size=32),  # Reduced height for radar scope
+                Layout(self._build_event_log(), name="events", size=6),
+                Layout(self._build_emergency_comms_panel(), name="emergency", size=8),
+                Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+            )
+        else:
+            layout.split_column(
+                Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                Layout(name="main", size=38),  # Height for radar scope
+                Layout(self._build_event_log(), name="events", size=8),
+                Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+            )
 
         # Split main into radar and side panels
         layout["main"].split_row(
@@ -437,6 +738,21 @@ class ATCSimTUI:
             f"Issued {clearances_issued} initial clearances to {len(aircraft_list)} aircraft"
         )
 
+        # Register any existing emergency aircraft with the EmergencyManager
+        for aircraft in aircraft_list:
+            if aircraft.squawk_code == "7700":
+                # Determine emergency type from callsign/position
+                if "1549" in aircraft.callsign:
+                    etype = EmergencyType.ENGINE_FAILURE
+                else:
+                    etype = EmergencyType.FUEL_EMERGENCY
+                self.emergency_manager.declare_emergency(aircraft, etype, 0.0)
+                self.event_log.add_event(
+                    f"INITIAL EMERGENCY: {aircraft.callsign} - {etype.name}",
+                    "EMERGENCY",
+                    "CRITICAL",
+                )
+
         # Register event callback to log to TUI
         def on_sim_event(event):
             self.event_log.add_event(
@@ -474,6 +790,16 @@ class ATCSimTUI:
 
                 # Update simulation manager (flight progression, conflicts, pilot requests)
                 self.sim_manager.update(elapsed)
+
+                # Update dynamic emergency system (random emergencies, state progression)
+                aircraft_list = self.engine.get_all_aircraft()
+                new_emergencies = self.emergency_manager.update(elapsed, aircraft_list)
+                for emergency in new_emergencies:
+                    self.event_log.add_event(
+                        f"NEW EMERGENCY: {emergency.callsign} - {emergency.emergency_type.name}",
+                        "EMERGENCY",
+                        "CRITICAL",
+                    )
 
                 # Update crew scheduler every simulated minute
                 if elapsed_minutes > last_minute:
