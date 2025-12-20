@@ -1,7 +1,7 @@
 # ATC Simulator
 
 A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude or some other local model for the individual actor. 
-This is based off of the NASA/FAA FACET Program from the 90s. 
+This is based off of the NASA/FAA FACET Program from the 90s. The development of that program was constrained by the technology of the time, this is me trying to see if it's possible to implement the original ideas with modern infrastructure. 
 
 ## Features
 
