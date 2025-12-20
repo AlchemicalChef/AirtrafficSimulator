@@ -168,15 +168,29 @@ class PhysicsEngine:
         new_vs = state.velocity.vertical_speed
         if target_altitude is not None:
             altitude_diff = target_altitude - state.position.altitude_msl
-            if abs(altitude_diff) > 50:  # More than 50ft from target
-                # Calculate required VS
+            if abs(altitude_diff) > 5:  # More than 5ft from target (tight level-off)
+                # Calculate required VS based on phase
+                # Departures climb more aggressively
                 if altitude_diff > 0:
                     # Climbing
-                    required_vs = min(altitude_diff * 0.5, self.config.max_climb_rate)
+                    if aircraft.phase in (FlightPhase.INITIAL_CLIMB, FlightPhase.CLIMB):
+                        # Aggressive climb for departures - maintain high VS until close to target
+                        if altitude_diff > 200:
+                            required_vs = self.config.max_climb_rate  # Full climb rate
+                        else:
+                            # Smooth but not too slow approach to target (min 500 fpm)
+                            required_vs = max(500, min(altitude_diff * 5.0, self.config.max_climb_rate))
+                    else:
+                        # Conservative climb for level-off - use higher gain to reach target
+                        # altitude_diff * 20 gives reasonable approach (1000fpm at 50ft diff)
+                        required_vs = min(altitude_diff * 20.0, self.config.max_climb_rate)
                     new_vs = min(state.velocity.vertical_speed + 500, required_vs)
                 else:
                     # Descending
-                    required_vs = max(altitude_diff * 0.5, -self.config.max_descent_rate)
+                    if abs(altitude_diff) > 500:
+                        required_vs = max(-self.config.max_descent_rate, altitude_diff * 0.5)
+                    else:
+                        required_vs = max(altitude_diff * 2.0, -self.config.max_descent_rate)
                     new_vs = max(state.velocity.vertical_speed - 500, required_vs)
             else:
                 # Level off

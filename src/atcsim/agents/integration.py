@@ -78,6 +78,11 @@ from atcsim.atc.safety_alerts import (
     AlertType,
     AlertSeverity,
 )
+from atcsim.agents.crew_scheduling import (
+    CrewScheduler,
+    CrewDutyState,
+    CrewStatus,
+)
 
 if TYPE_CHECKING:
     from atcsim.entities.aircraft import Aircraft
@@ -217,6 +222,10 @@ class AircraftPilot:
         if self.on_clearance_processed:
             self.on_clearance_processed(clearance, decision, readback)
 
+        # CRITICAL: Apply clearance to aircraft when pilot complies
+        if decision == PilotDecision.COMPLY and self.aircraft:
+            self._apply_clearance_to_aircraft(clearance)
+
         # Log for debugging
         logger.debug(
             f"{self.callsign}: Clearance {clearance.clearance_type.name} "
@@ -224,6 +233,64 @@ class AircraftPilot:
         )
 
         return decision, readback
+
+    def _apply_clearance_to_aircraft(self, clearance: Clearance) -> None:
+        """
+        Apply clearance values to the aircraft state.
+
+        This is the critical link between pilot decisions and physics updates.
+        The physics engine reads aircraft.assigned_* values to determine movement.
+
+        Args:
+            clearance: Clearance to apply
+        """
+        aircraft = self.aircraft
+        if not aircraft:
+            return
+
+        # Apply altitude clearances
+        if clearance.altitude is not None:
+            if clearance.clearance_type in (
+                ClearanceType.CLIMB_MAINTAIN,
+                ClearanceType.DESCEND_MAINTAIN,
+                ClearanceType.IFR_CLEARANCE,
+            ):
+                aircraft.assigned_altitude = clearance.altitude
+                aircraft.cleared_altitude = clearance.altitude
+                logger.info(
+                    f"{self.callsign}: Applied altitude {clearance.altitude}ft"
+                )
+
+        # Apply heading clearances
+        if clearance.heading is not None:
+            if clearance.clearance_type in (
+                ClearanceType.HEADING,
+                ClearanceType.TURN,
+                ClearanceType.TAKEOFF,
+            ):
+                aircraft.assigned_heading = clearance.heading
+                logger.info(
+                    f"{self.callsign}: Applied heading {clearance.heading}°"
+                )
+
+        # Apply speed clearances
+        if clearance.speed is not None:
+            if clearance.clearance_type == ClearanceType.SPEED:
+                aircraft.assigned_speed = clearance.speed
+                logger.info(
+                    f"{self.callsign}: Applied speed {clearance.speed}kt"
+                )
+
+        # Apply squawk code
+        if clearance.squawk_code is not None:
+            if clearance.clearance_type in (
+                ClearanceType.SQUAWK,
+                ClearanceType.IFR_CLEARANCE,
+            ):
+                aircraft.squawk_code = clearance.squawk_code
+                logger.info(
+                    f"{self.callsign}: Applied squawk {clearance.squawk_code}"
+                )
 
     def handle_tcas_encounter(
         self,
@@ -271,10 +338,53 @@ class AircraftPilot:
             recommended_maneuver=recommended,
         )
 
+        # CRITICAL: Apply TCAS maneuver to aircraft
+        if alert_type == TCASAlertType.RESOLUTION_ADVISORY and self.aircraft:
+            self._apply_tcas_maneuver(response, recommended)
+
         if self.on_tcas_alert:
             self.on_tcas_alert(response)
 
         return response
+
+    def _apply_tcas_maneuver(self, response: TCASResponse, maneuver: str) -> None:
+        """
+        Apply TCAS RA maneuver to aircraft.
+
+        TCAS RAs override ATC clearances temporarily.
+        Standard TCAS climb/descend rates are 1500-2000 fpm.
+
+        Args:
+            response: Pilot's TCAS response
+            maneuver: "CLIMB" or "DESCEND"
+        """
+        aircraft = self.aircraft
+        if not aircraft:
+            return
+
+        # TCAS standard vertical rates
+        TCAS_CLIMB_RATE = 1500  # fpm
+        TCAS_DESCEND_RATE = -1500  # fpm
+        TCAS_ALTITUDE_OFFSET = 1000  # feet to climb/descend
+
+        current_alt = aircraft.state.position.altitude_msl
+
+        if maneuver == "CLIMB":
+            # Set a target altitude 1000ft above current
+            target_altitude = int(current_alt + TCAS_ALTITUDE_OFFSET)
+            aircraft.assigned_altitude = target_altitude
+            aircraft.cleared_altitude = target_altitude
+            logger.warning(
+                f"{self.callsign}: TCAS RA - Climbing to {target_altitude}ft"
+            )
+        elif maneuver == "DESCEND":
+            # Set a target altitude 1000ft below current
+            target_altitude = max(1000, int(current_alt - TCAS_ALTITUDE_OFFSET))
+            aircraft.assigned_altitude = target_altitude
+            aircraft.cleared_altitude = target_altitude
+            logger.warning(
+                f"{self.callsign}: TCAS RA - Descending to {target_altitude}ft"
+            )
 
     def assess_weather(
         self,
@@ -438,6 +548,10 @@ class AircraftCrewIntegration:
                 result.pm_cross_check.correction,
             )
 
+        # CRITICAL: Apply clearance to aircraft when pilot complies
+        if result.decision == PilotDecision.COMPLY and self.aircraft:
+            self._apply_clearance_to_aircraft(clearance)
+
         # Log for debugging
         logger.debug(
             f"{self.callsign}: Clearance {clearance.clearance_type.name} "
@@ -446,6 +560,64 @@ class AircraftCrewIntegration:
         )
 
         return result
+
+    def _apply_clearance_to_aircraft(self, clearance: Clearance) -> None:
+        """
+        Apply clearance values to the aircraft state.
+
+        This is the critical link between pilot decisions and physics updates.
+        The physics engine reads aircraft.assigned_* values to determine movement.
+
+        Args:
+            clearance: Clearance to apply
+        """
+        aircraft = self.aircraft
+        if not aircraft:
+            return
+
+        # Apply altitude clearances
+        if clearance.altitude is not None:
+            if clearance.clearance_type in (
+                ClearanceType.CLIMB_MAINTAIN,
+                ClearanceType.DESCEND_MAINTAIN,
+                ClearanceType.IFR_CLEARANCE,
+            ):
+                aircraft.assigned_altitude = clearance.altitude
+                aircraft.cleared_altitude = clearance.altitude
+                logger.info(
+                    f"{self.callsign}: Applied altitude {clearance.altitude}ft"
+                )
+
+        # Apply heading clearances
+        if clearance.heading is not None:
+            if clearance.clearance_type in (
+                ClearanceType.HEADING,
+                ClearanceType.TURN,
+                ClearanceType.TAKEOFF,
+            ):
+                aircraft.assigned_heading = clearance.heading
+                logger.info(
+                    f"{self.callsign}: Applied heading {clearance.heading}°"
+                )
+
+        # Apply speed clearances
+        if clearance.speed is not None:
+            if clearance.clearance_type == ClearanceType.SPEED:
+                aircraft.assigned_speed = clearance.speed
+                logger.info(
+                    f"{self.callsign}: Applied speed {clearance.speed}kt"
+                )
+
+        # Apply squawk code
+        if clearance.squawk_code is not None:
+            if clearance.clearance_type in (
+                ClearanceType.SQUAWK,
+                ClearanceType.IFR_CLEARANCE,
+            ):
+                aircraft.squawk_code = clearance.squawk_code
+                logger.info(
+                    f"{self.callsign}: Applied squawk {clearance.squawk_code}"
+                )
 
     def handle_tcas_encounter(
         self,
@@ -462,6 +634,11 @@ class AircraftCrewIntegration:
         """
         result = self.crew.handle_tcas_encounter(encounter)
 
+        # CRITICAL: Apply TCAS maneuver to aircraft
+        if encounter.alert_type == TCASAlertType.RESOLUTION_ADVISORY and self.aircraft:
+            recommended = encounter.recommended_maneuver or "CLIMB"
+            self._apply_tcas_maneuver(result.response, recommended)
+
         if self.on_tcas_alert:
             self.on_tcas_alert(result)
 
@@ -469,6 +646,43 @@ class AircraftCrewIntegration:
             self.on_pm_correction("tcas", result.pm_callout)
 
         return result
+
+    def _apply_tcas_maneuver(self, response: TCASResponse, maneuver: str) -> None:
+        """
+        Apply TCAS RA maneuver to aircraft.
+
+        TCAS RAs override ATC clearances temporarily.
+        Standard TCAS climb/descend rates are 1500-2000 fpm.
+
+        Args:
+            response: Pilot's TCAS response
+            maneuver: "CLIMB" or "DESCEND"
+        """
+        aircraft = self.aircraft
+        if not aircraft:
+            return
+
+        # TCAS standard vertical rates
+        TCAS_ALTITUDE_OFFSET = 1000  # feet to climb/descend
+
+        current_alt = aircraft.state.position.altitude_msl
+
+        if maneuver == "CLIMB":
+            # Set a target altitude 1000ft above current
+            target_altitude = int(current_alt + TCAS_ALTITUDE_OFFSET)
+            aircraft.assigned_altitude = target_altitude
+            aircraft.cleared_altitude = target_altitude
+            logger.warning(
+                f"{self.callsign}: TCAS RA - Climbing to {target_altitude}ft"
+            )
+        elif maneuver == "DESCEND":
+            # Set a target altitude 1000ft below current
+            target_altitude = max(1000, int(current_alt - TCAS_ALTITUDE_OFFSET))
+            aircraft.assigned_altitude = target_altitude
+            aircraft.cleared_altitude = target_altitude
+            logger.warning(
+                f"{self.callsign}: TCAS RA - Descending to {target_altitude}ft"
+            )
 
     def assess_weather(
         self,
@@ -645,20 +859,44 @@ class FacilityController:
         self,
         callsign: str,
         clearance: Clearance,
+        check_separation: bool = True,
     ) -> Optional[tuple[PilotDecision, ReadbackResult]]:
         """
         Issue a clearance to an aircraft and process pilot response.
 
+        By default, checks separation before issuing the clearance to prevent
+        conflicts. Set check_separation=False only for emergency clearances.
+
         Args:
             callsign: Target aircraft
             clearance: Clearance to issue
+            check_separation: Whether to verify separation (default True)
 
         Returns:
             (pilot_decision, readback) tuple or None if aircraft not tracked
+            or clearance rejected due to separation conflict
         """
         if callsign not in self.aircraft_pilots:
             logger.warning(f"{self.position_id}: Aircraft {callsign} not tracked")
             return None
+
+        # Check separation before issuing clearance (if manager available)
+        if check_separation and self._separation_manager:
+            sep_result = self.check_separation_for_clearance(callsign, clearance)
+            if not sep_result.is_safe:
+                logger.warning(
+                    f"{self.position_id}: Clearance to {callsign} rejected - "
+                    f"would violate separation with: {sep_result.conflicting_aircraft}"
+                )
+                # Notify via callback
+                if self.on_separation_conflict:
+                    for conflict in sep_result.conflicts:
+                        self.on_separation_conflict(
+                            conflict.aircraft1,
+                            conflict.aircraft2,
+                            conflict.severity,
+                        )
+                return None
 
         # Controller issues clearance
         issued_clearance, response_time = self.controller.issue_clearance(
@@ -954,8 +1192,9 @@ class FacilityController:
         """
         Issue a clearance with separation verification.
 
-        This method extends issue_clearance_to() by first checking
-        that the clearance will not cause a separation violation.
+        DEPRECATED: Use issue_clearance_to() directly - it now includes
+        separation checking by default. This method exists for backward
+        compatibility.
 
         Args:
             callsign: Target aircraft
@@ -965,30 +1204,10 @@ class FacilityController:
         Returns:
             (pilot_decision, readback) tuple or None if failed/rejected
         """
-        if callsign not in self.aircraft_pilots:
-            logger.warning(f"{self.position_id}: Aircraft {callsign} not tracked")
-            return None
-
-        # Check separation before issuing clearance
-        if not skip_separation_check:
-            sep_result = self.check_separation_for_clearance(callsign, clearance)
-            if not sep_result.is_safe:
-                logger.warning(
-                    f"{self.position_id}: Clearance to {callsign} rejected - "
-                    f"would violate separation. Notes: {sep_result.notes}"
-                )
-                # Notify via callback
-                if self.on_separation_conflict:
-                    for conflict in sep_result.conflicts:
-                        self.on_separation_conflict(
-                            conflict.aircraft1,
-                            conflict.aircraft2,
-                            conflict.severity,
-                        )
-                return None
-
-        # Delegate to standard issue_clearance_to
-        return self.issue_clearance_to(callsign, clearance)
+        # Delegate to issue_clearance_to with appropriate flag
+        return self.issue_clearance_to(
+            callsign, clearance, check_separation=not skip_separation_check
+        )
 
 
 # =============================================================================
@@ -1032,6 +1251,9 @@ class SimulationCoordinator:
     departure_sequencer: Optional[DepartureSequencer] = None
     flow_manager: Optional[FlowManager] = None
 
+    # Crew scheduling (Part 117 compliance)
+    crew_scheduler: Optional[CrewScheduler] = None
+
     # Airport configuration (for sequencers)
     airport_icao: str = ""
     runways: list[str] = field(default_factory=list)
@@ -1043,6 +1265,10 @@ class SimulationCoordinator:
     # Event log
     events: list[dict] = field(default_factory=list)
 
+    # Active TCAS encounters tracking (pair_key -> TCASEncounter)
+    # pair_key is "{callsign1}:{callsign2}" sorted alphabetically
+    active_tcas_encounters: dict[str, TCASEncounter] = field(default_factory=dict)
+
     # Callbacks
     on_weather_change: Optional[Callable[[WeatherState], None]] = None
     on_equipment_failure: Optional[Callable[[EquipmentState], None]] = None
@@ -1050,6 +1276,7 @@ class SimulationCoordinator:
     on_conflict_detected: Optional[Callable[[ConflictPrediction], None]] = None
     on_separation_violation: Optional[Callable[[SeparationState], None]] = None
     on_sequence_change: Optional[Callable[[str, SequenceEntry], None]] = None
+    on_crew_fatigue: Optional[Callable[[str, str, float], None]] = None  # (crew_id, name, fdp_remaining)
 
     def __post_init__(self) -> None:
         """Initialize default models if not provided."""
@@ -1059,6 +1286,8 @@ class SimulationCoordinator:
             self.equipment_model = EquipmentFailureModel()
         if self.tcas_model is None:
             self.tcas_model = TCASPerformanceModel()
+        if self.crew_scheduler is None:
+            self.crew_scheduler = CrewScheduler()
 
     def add_aircraft(self, aircraft_pilot: AircraftPilot) -> None:
         """Add an aircraft to the simulation."""
@@ -1168,11 +1397,15 @@ class SimulationCoordinator:
         sequencing_events = self._step_sequencing(dt)
         step_events.extend(sequencing_events)
 
-        # 5. TCAS encounters (simplified - would need aircraft positions)
-        # In full implementation, would check all aircraft pairs
-        # and simulate encounters for proximate aircraft
+        # 5. TCAS encounters - check for close conflicts and generate encounters
+        tcas_events = self._step_tcas(dt)
+        step_events.extend(tcas_events)
 
-        # 6. Update fatigue for all agents
+        # 6. Crew scheduling updates (Part 117 compliance)
+        crew_events = self._step_crew_scheduling(dt)
+        step_events.extend(crew_events)
+
+        # 7. Update fatigue for all agents
         for aircraft_pilot in self.aircraft_pilots.values():
             aircraft_pilot.update_duty_time(self.simulation_hours)
 
@@ -1280,6 +1513,271 @@ class SimulationCoordinator:
                                 )
                     except Exception as e:
                         logger.debug(f"Error updating arrival position for {callsign}: {e}")
+
+        return events
+
+    def _step_tcas(self, dt: float) -> list[dict]:
+        """
+        Generate TCAS encounters for proximate aircraft.
+
+        Uses separation manager and geometric conflict detection to identify
+        aircraft pairs that should trigger TCAS alerts. When aircraft are
+        close enough, creates TCAS encounters and invokes pilot responses.
+
+        TCAS thresholds (simplified):
+        - TA: ~35-48 seconds to CPA (or ~6nm horizontal)
+        - RA: ~15-35 seconds to CPA (depending on altitude)
+
+        Args:
+            dt: Time step in seconds
+
+        Returns:
+            List of TCAS-related events
+        """
+        events = []
+        if not self.tcas_model or not self.separation_manager:
+            return events
+
+        # Check current conflicts for TCAS triggers
+        try:
+            conflicts = self.separation_manager.get_conflicts()
+        except Exception as e:
+            logger.debug(f"Error getting conflicts for TCAS: {e}")
+            return events
+
+        for conflict in conflicts:
+            # Generate pair key (sorted for consistency)
+            callsigns = sorted([conflict.aircraft1, conflict.aircraft2])
+            pair_key = f"{callsigns[0]}:{callsigns[1]}"
+
+            # Skip if already processing this pair
+            if pair_key in self.active_tcas_encounters:
+                encounter = self.active_tcas_encounters[pair_key]
+                if not encounter.is_terminal:
+                    continue
+                else:
+                    # Clean up resolved encounters
+                    del self.active_tcas_encounters[pair_key]
+
+            # Check if this conflict warrants TCAS
+            # CRITICAL or VIOLATION severity = TCAS RA trigger
+            if conflict.severity not in (ConflictSeverity.CRITICAL, ConflictSeverity.VIOLATION):
+                continue
+
+            # Get both aircraft pilots
+            ac1_pilot = self.aircraft_pilots.get(conflict.aircraft1)
+            ac2_pilot = self.aircraft_pilots.get(conflict.aircraft2)
+
+            if not ac1_pilot or not ac2_pilot:
+                continue
+            if not ac1_pilot.aircraft or not ac2_pilot.aircraft:
+                continue
+
+            # Determine relative altitude for maneuver recommendation
+            alt1 = ac1_pilot.aircraft.state.position.altitude_msl
+            alt2 = ac2_pilot.aircraft.state.position.altitude_msl
+            relative_alt = alt2 - alt1  # Positive = intruder above
+
+            # Create TCAS encounter
+            encounter = self.tcas_model.create_encounter(
+                encounter_id=f"tcas_{pair_key}_{self.simulation_hours:.2f}",
+                is_genuine_threat=True,
+            )
+
+            # Set encounter properties
+            encounter.state = TCASState.RA_ACTIVE
+            encounter.alert_type = TCASAlertType.RESOLUTION_ADVISORY
+            encounter.intruder_relative_altitude = relative_alt
+
+            # Determine recommended maneuvers (coordinated)
+            # Aircraft 1 climbs if intruder is above, aircraft 2 descends
+            if relative_alt > 0:
+                # Intruder (ac2) is above, so ac1 should descend, ac2 should climb
+                maneuver1 = "DESCEND"
+                maneuver2 = "CLIMB"
+            else:
+                # Intruder (ac2) is below, so ac1 should climb, ac2 should descend
+                maneuver1 = "CLIMB"
+                maneuver2 = "DESCEND"
+
+            # Store encounter
+            self.active_tcas_encounters[pair_key] = encounter
+
+            # Generate events for both aircraft
+            logger.warning(
+                f"TCAS RA: {conflict.aircraft1} vs {conflict.aircraft2}, "
+                f"lateral={conflict.lateral_nm:.1f}nm, vertical={conflict.vertical_ft:.0f}ft"
+            )
+
+            # Invoke pilot responses
+            try:
+                # Create encounter for ac1 (with appropriate maneuver)
+                encounter1 = TCASEncounter(
+                    encounter_id=f"{encounter.encounter_id}_1",
+                    state=TCASState.RA_ACTIVE,
+                    alert_type=TCASAlertType.RESOLUTION_ADVISORY,
+                    recommended_maneuver=maneuver1,
+                    intruder_relative_altitude=relative_alt,
+                    is_genuine_threat=True,
+                )
+                response1 = ac1_pilot.handle_tcas_encounter(encounter1)
+
+                events.append({
+                    "type": "tcas_ra",
+                    "aircraft": conflict.aircraft1,
+                    "intruder": conflict.aircraft2,
+                    "maneuver": maneuver1,
+                    "response": response1.response.name if response1 else "UNKNOWN",
+                    "time": self.simulation_hours,
+                })
+
+                # Create encounter for ac2 (with coordinated maneuver)
+                encounter2 = TCASEncounter(
+                    encounter_id=f"{encounter.encounter_id}_2",
+                    state=TCASState.RA_ACTIVE,
+                    alert_type=TCASAlertType.RESOLUTION_ADVISORY,
+                    recommended_maneuver=maneuver2,
+                    intruder_relative_altitude=-relative_alt,
+                    is_genuine_threat=True,
+                )
+                response2 = ac2_pilot.handle_tcas_encounter(encounter2)
+
+                events.append({
+                    "type": "tcas_ra",
+                    "aircraft": conflict.aircraft2,
+                    "intruder": conflict.aircraft1,
+                    "maneuver": maneuver2,
+                    "response": response2.response.name if response2 else "UNKNOWN",
+                    "time": self.simulation_hours,
+                })
+
+                # Notify via callback
+                if self.on_tcas_encounter:
+                    self.on_tcas_encounter(
+                        conflict.aircraft1, conflict.aircraft2, encounter
+                    )
+
+            except Exception as e:
+                logger.error(f"Error processing TCAS encounter: {e}")
+
+        # Also check predicted conflicts with short time to CPA
+        try:
+            predictions = self.separation_manager.predict_all_conflicts()
+        except Exception as e:
+            logger.debug(f"Error predicting conflicts for TCAS: {e}")
+            return events
+
+        for prediction in predictions:
+            # Only trigger TCAS for imminent conflicts (< 40 seconds to CPA)
+            if prediction.time_to_cpa_sec is None or prediction.time_to_cpa_sec > 40:
+                continue
+
+            callsigns = sorted([prediction.aircraft1, prediction.aircraft2])
+            pair_key = f"{callsigns[0]}:{callsigns[1]}"
+
+            # Skip if already tracking this pair
+            if pair_key in self.active_tcas_encounters:
+                continue
+
+            # Get pilots and check if both are airborne
+            ac1_pilot = self.aircraft_pilots.get(prediction.aircraft1)
+            ac2_pilot = self.aircraft_pilots.get(prediction.aircraft2)
+
+            if not ac1_pilot or not ac2_pilot:
+                continue
+            if not ac1_pilot.aircraft or not ac2_pilot.aircraft:
+                continue
+
+            # Skip ground aircraft
+            alt1 = ac1_pilot.aircraft.state.position.altitude_msl
+            alt2 = ac2_pilot.aircraft.state.position.altitude_msl
+            if alt1 < 500 or alt2 < 500:  # Below 500ft AGL, likely on ground
+                continue
+
+            # Create Traffic Advisory for predicted conflicts (not full RA)
+            relative_alt = alt2 - alt1
+
+            events.append({
+                "type": "tcas_ta",
+                "aircraft": prediction.aircraft1,
+                "intruder": prediction.aircraft2,
+                "time_to_cpa_sec": prediction.time_to_cpa_sec,
+                "severity": prediction.severity.name,
+                "time": self.simulation_hours,
+            })
+
+            logger.info(
+                f"TCAS TA: {prediction.aircraft1} vs {prediction.aircraft2}, "
+                f"time_to_CPA={prediction.time_to_cpa_sec:.0f}s"
+            )
+
+        return events
+
+    def _step_crew_scheduling(self, dt: float) -> list[dict]:
+        """
+        Update crew scheduling and check for fatigue issues.
+
+        Implements Part 117 compliance monitoring:
+        - Updates crew time tracking
+        - Monitors FDP (Flight Duty Period) limits
+        - Generates events for crew nearing limits
+
+        Args:
+            dt: Time step in seconds
+
+        Returns:
+            List of crew scheduling events
+        """
+        events = []
+        if not self.crew_scheduler:
+            return events
+
+        # Update crew scheduler time
+        self.crew_scheduler.update_time(self.current_time)
+
+        # Check each registered crew member
+        for crew in self.crew_scheduler.get_all_crew():
+            # Calculate remaining FDP (Flight Duty Period)
+            # Part 117 FDP limits vary from 9-14 hours based on start time and segments
+            fdp_limit_hours = 12.0  # Simplified - actual varies by acclimation and start time
+            fdp_used_hours = crew.duty_time_minutes / 60.0
+            fdp_remaining_hours = max(0, fdp_limit_hours - fdp_used_hours)
+
+            # Check for fatigue warnings
+            if fdp_remaining_hours < 2.0 and crew.status == CrewStatus.ON_DUTY:
+                events.append({
+                    "type": "crew_fatigue_warning",
+                    "crew_id": crew.crew_id,
+                    "name": crew.name,
+                    "fdp_remaining_hours": fdp_remaining_hours,
+                    "status": crew.status.name,
+                    "time": self.simulation_hours,
+                })
+
+                logger.warning(
+                    f"Crew {crew.name} ({crew.crew_id}): "
+                    f"FDP warning - {fdp_remaining_hours:.1f}h remaining"
+                )
+
+                # Notify via callback
+                if self.on_crew_fatigue:
+                    self.on_crew_fatigue(crew.crew_id, crew.name, fdp_remaining_hours)
+
+            # Check for exceeded limits (Part 117 violation)
+            if fdp_remaining_hours <= 0 and crew.status == CrewStatus.ON_DUTY:
+                events.append({
+                    "type": "crew_fdp_exceeded",
+                    "crew_id": crew.crew_id,
+                    "name": crew.name,
+                    "fdp_used_hours": fdp_used_hours,
+                    "severity": "CRITICAL",
+                    "time": self.simulation_hours,
+                })
+
+                logger.error(
+                    f"Part 117 VIOLATION: Crew {crew.name} ({crew.crew_id}) "
+                    f"exceeded FDP limit - {fdp_used_hours:.1f}h on duty"
+                )
 
         return events
 

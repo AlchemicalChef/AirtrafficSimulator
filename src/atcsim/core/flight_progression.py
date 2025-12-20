@@ -17,6 +17,7 @@ from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
+    from atcsim.atc.go_around import GoAroundReason
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +123,9 @@ class FlightProgressionManager:
             aircraft.phase = new_phase
             self._phase_start_times[callsign] = sim_time
 
+            # Set appropriate altitude/speed targets for the new phase
+            self._set_phase_targets(aircraft, new_phase)
+
             logger.info(f"{callsign}: {old_phase.name} → {new_phase.name}")
 
             # Notify callbacks
@@ -189,8 +193,8 @@ class FlightProgressionManager:
                 return FlightPhase.INITIAL_CLIMB
 
         elif phase == FlightPhase.INITIAL_CLIMB:
-            # Transition to climb above initial climb altitude
-            if altitude >= self.config.initial_climb_altitude:
+            # Transition to climb above initial climb altitude (with 10ft tolerance)
+            if altitude >= self.config.initial_climb_altitude - 10:
                 return FlightPhase.CLIMB
 
         elif phase == FlightPhase.CLIMB:
@@ -251,7 +255,90 @@ class FlightProgressionManager:
                 else:
                     return FlightPhase.APPROACH
 
+        # =====================================================================
+        # GO-AROUND (Missed Approach)
+        # =====================================================================
+
+        elif phase == FlightPhase.GO_AROUND:
+            # Aircraft executing missed approach procedure
+            # Transition back to APPROACH when:
+            # 1. Reached missed approach altitude
+            # 2. Ready for re-sequencing
+
+            missed_approach_altitude = aircraft.assigned_altitude or 3000.0
+            if altitude >= missed_approach_altitude - 100:
+                # Ready for re-sequence
+                return FlightPhase.APPROACH
+
         return None
+
+    def _set_phase_targets(self, aircraft: Aircraft, new_phase: FlightPhase) -> None:
+        """
+        Set appropriate altitude and speed targets for the new phase.
+
+        This ensures the physics engine has targets to fly towards
+        after phase transitions.
+
+        Args:
+            aircraft: Aircraft that just transitioned
+            new_phase: The new flight phase
+        """
+        # Set targets based on the new phase
+        if new_phase == FlightPhase.INITIAL_CLIMB:
+            # Climb to initial climb altitude
+            if aircraft.cleared_altitude is None:
+                aircraft.cleared_altitude = self.config.initial_climb_altitude
+            if aircraft.assigned_speed is None:
+                aircraft.assigned_speed = 200.0  # V2 + 20
+
+        elif new_phase == FlightPhase.CLIMB:
+            # Climb towards cruise altitude
+            target_alt = aircraft.assigned_altitude or self.config.cruise_altitude
+            if aircraft.cleared_altitude is None or aircraft.cleared_altitude < target_alt:
+                aircraft.cleared_altitude = target_alt  # Clear to target altitude
+            if aircraft.assigned_speed is None:
+                aircraft.assigned_speed = 280.0  # Climb speed
+
+        elif new_phase == FlightPhase.CRUISE:
+            # Level off at cruise
+            target_alt = aircraft.assigned_altitude or self.config.cruise_altitude
+            aircraft.cleared_altitude = target_alt
+            if aircraft.assigned_speed is None:
+                aircraft.assigned_speed = 300.0  # Cruise speed
+
+        elif new_phase == FlightPhase.DESCENT:
+            # Begin descent towards approach altitude
+            if aircraft.cleared_altitude is None or aircraft.cleared_altitude > self.config.approach_altitude:
+                aircraft.cleared_altitude = self.config.approach_altitude
+            if aircraft.assigned_speed is None:
+                aircraft.assigned_speed = 280.0
+
+        elif new_phase == FlightPhase.APPROACH:
+            # Continue descent towards final approach
+            if aircraft.cleared_altitude is None or aircraft.cleared_altitude > self.config.final_approach_altitude:
+                aircraft.cleared_altitude = self.config.final_approach_altitude
+            if aircraft.assigned_speed is None:
+                aircraft.assigned_speed = 180.0
+
+        elif new_phase == FlightPhase.FINAL_APPROACH:
+            # Descend to runway
+            aircraft.cleared_altitude = 0  # Field elevation
+            aircraft.assigned_speed = 140.0  # Final approach speed
+
+        elif new_phase == FlightPhase.LANDING_ROLL:
+            # On the ground, decelerate
+            aircraft.cleared_altitude = aircraft.state.position.altitude_msl
+            aircraft.assigned_speed = 0.0
+
+        elif new_phase == FlightPhase.TAXI_IN:
+            # Taxi speed
+            aircraft.assigned_speed = 20.0
+
+        elif new_phase == FlightPhase.GO_AROUND:
+            # Climb to missed approach altitude
+            # Typical missed approach: climb to 3000ft, maintain approach speed
+            aircraft.cleared_altitude = 3000.0  # Standard missed approach altitude
+            aircraft.assigned_speed = 160.0  # V approach + 10
 
     def update_all(
         self,
@@ -285,3 +372,33 @@ class FlightProgressionManager:
         """Mark an aircraft as cleared to land."""
         if callsign in self._phase_start_times:
             self._phase_start_times[callsign] -= 1000
+
+    def trigger_go_around(
+        self,
+        callsign: str,
+        reason: "GoAroundReason",
+    ) -> None:
+        """
+        Trigger a go-around for an aircraft.
+
+        Called by GoAroundManager when safety conditions require
+        a missed approach. The aircraft phase will be set to GO_AROUND
+        and appropriate climb targets will be configured.
+
+        Args:
+            callsign: Aircraft callsign
+            reason: GoAroundReason (for logging)
+
+        Note:
+            The actual aircraft state change requires the aircraft object.
+            This method tracks the go-around request; the phase change
+            happens when the aircraft is next updated.
+        """
+        # Track that this aircraft should transition to go-around
+        # The actual phase change will happen via direct aircraft.phase assignment
+        # by the GoAroundManager which has access to the aircraft object
+        if callsign in self._phase_start_times:
+            # Reset phase timer for the new phase
+            self._phase_start_times[callsign] = 0.0
+
+        logger.info(f"{callsign}: Go-around triggered ({reason.name})")

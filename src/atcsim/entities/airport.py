@@ -433,6 +433,78 @@ def create_kjfk() -> Airport:
         AirportFrequency("135.900", "New York Departure", "DEPARTURE"),
     ]
 
+    # Gates - JFK has 8 terminals (1, 2, 4, 5, 7, 8 active; 3 demolished, 6 under construction)
+    gates = {}
+    # Terminal 1 - International (Air France, Japan Airlines, Korean Air, Lufthansa)
+    for i in range(1, 13):
+        gate_id = f"T1-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="1",
+            position=Position3D(40.6425, -73.7875, 13),
+            max_aircraft_size="E" if i <= 6 else "D",
+            jet_bridge=True,
+        )
+    # Terminal 2 - Delta (Domestic)
+    for i in range(20, 32):
+        gate_id = f"T2-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="2",
+            position=Position3D(40.6410, -73.7820, 13),
+            max_aircraft_size="D",
+            jet_bridge=True,
+        )
+    # Terminal 4 - International (Delta international, Virgin Atlantic, Emirates)
+    for i in range(1, 16):
+        gate_id = f"T4-A{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="4",
+            position=Position3D(40.6435, -73.7780, 13),
+            max_aircraft_size="F" if i <= 8 else "E",
+            jet_bridge=True,
+        )
+    for i in range(20, 40):
+        gate_id = f"T4-B{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="4",
+            position=Position3D(40.6440, -73.7760, 13),
+            max_aircraft_size="E",
+            jet_bridge=True,
+        )
+    # Terminal 5 - JetBlue
+    for i in range(1, 30):
+        gate_id = f"T5-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="5",
+            position=Position3D(40.6455, -73.7735, 13),
+            max_aircraft_size="D",
+            jet_bridge=True,
+        )
+    # Terminal 7 - British Airways, Iberia, other international
+    for i in range(1, 13):
+        gate_id = f"T7-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="7",
+            position=Position3D(40.6475, -73.7700, 13),
+            max_aircraft_size="E",
+            jet_bridge=True,
+        )
+    # Terminal 8 - American Airlines
+    for i in range(1, 50):
+        gate_id = f"T8-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="8",
+            position=Position3D(40.6490, -73.7850, 13),
+            max_aircraft_size="E" if i <= 30 else "D",
+            jet_bridge=True,
+        )
+
     return Airport(
         icao="KJFK",
         iata="JFK",
@@ -448,6 +520,7 @@ def create_kjfk() -> Airport:
             "13L/31R": rwy_13l_31r,
             "13R/31L": rwy_13r_31l,
         },
+        gates=gates,
         frequencies=frequencies,
         is_towered=True,
         operating_hours="24HR",
@@ -525,6 +598,39 @@ def create_kewr() -> Airport:
         AirportFrequency("119.20", "Newark Departure", "DEPARTURE"),
     ]
 
+    # Gates - EWR has 3 terminals (A, B, C) - United Airlines hub
+    gates = {}
+    # Terminal A - Regional/domestic airlines (Delta, Southwest, JetBlue)
+    for i in range(1, 39):
+        gate_id = f"A{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="A",
+            position=Position3D(40.6850, -74.1760, 18),
+            max_aircraft_size="D" if i <= 20 else "C",
+            jet_bridge=True,
+        )
+    # Terminal B - International (United international, Virgin Atlantic)
+    for i in range(40, 90):
+        gate_id = f"B{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="B",
+            position=Position3D(40.6900, -74.1720, 18),
+            max_aircraft_size="F" if i <= 60 else "E",
+            jet_bridge=True,
+        )
+    # Terminal C - United Airlines hub (domestic)
+    for i in range(70, 140):
+        gate_id = f"C{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="C",
+            position=Position3D(40.6940, -74.1680, 18),
+            max_aircraft_size="E" if i <= 100 else "D",
+            jet_bridge=True,
+        )
+
     return Airport(
         icao="KEWR",
         iata="EWR",
@@ -538,6 +644,7 @@ def create_kewr() -> Airport:
             "04L/22R": rwy_04l_22r,
             "04R/22L": rwy_04r_22l,
         },
+        gates=gates,
         frequencies=frequencies,
         is_towered=True,
         operating_hours="24HR",
@@ -615,6 +722,29 @@ def create_klga() -> Airport:
         AirportFrequency("125.95", "LaGuardia Departure", "DEPARTURE"),
     ]
 
+    # Gates - LGA has 2 active terminals (B, C) after renovation
+    gates = {}
+    # Terminal B - Delta hub (newly renovated)
+    for i in range(1, 33):
+        gate_id = f"B{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="B",
+            position=Position3D(40.7755, -73.8750, 22),
+            max_aircraft_size="D",  # LGA has perimeter rule - mostly narrowbodies
+            jet_bridge=True,
+        )
+    # Terminal C - American, United, Southwest, JetBlue (newly renovated)
+    for i in range(1, 31):
+        gate_id = f"C{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="C",
+            position=Position3D(40.7780, -73.8720, 22),
+            max_aircraft_size="D",  # Narrowbodies due to perimeter rule
+            jet_bridge=True,
+        )
+
     return Airport(
         icao="KLGA",
         iata="LGA",
@@ -628,6 +758,7 @@ def create_klga() -> Airport:
             "04/22": rwy_04_22,
             "13/31": rwy_13_31,
         },
+        gates=gates,
         frequencies=frequencies,
         is_towered=True,
         operating_hours="24HR",
@@ -714,6 +845,53 @@ def create_kteb() -> Airport:
         AirportFrequency("125.05", "New York Departure (TEB)", "DEPARTURE"),
     ]
 
+    # Gates/Parking - TEB is GA/Corporate, uses FBO parking rather than terminals
+    gates = {}
+    # Signature Flight Support (largest FBO at TEB)
+    for i in range(1, 16):
+        gate_id = f"SIG-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Signature",
+            position=Position3D(40.8490, -74.0630, 9),
+            max_aircraft_size="D" if i <= 10 else "C",  # Mix of large and mid-size jets
+            jet_bridge=False,  # Ramp parking
+            ground_power=True,
+        )
+    # Atlantic Aviation
+    for i in range(1, 12):
+        gate_id = f"ATL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Atlantic",
+            position=Position3D(40.8510, -74.0600, 9),
+            max_aircraft_size="D" if i <= 6 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Meridian Teterboro
+    for i in range(1, 10):
+        gate_id = f"MER-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Meridian",
+            position=Position3D(40.8480, -74.0580, 9),
+            max_aircraft_size="D" if i <= 4 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Jet Aviation
+    for i in range(1, 8):
+        gate_id = f"JET-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="JetAviation",
+            position=Position3D(40.8520, -74.0640, 9),
+            max_aircraft_size="D",
+            jet_bridge=False,
+            ground_power=True,
+        )
+
     return Airport(
         icao="KTEB",
         iata="TEB",
@@ -727,6 +905,426 @@ def create_kteb() -> Airport:
             "01/19": rwy_01_19,
             "06/24": rwy_06_24,
         },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_khpn() -> Airport:
+    """
+    Create the HPN airport model with accurate data.
+
+    Westchester County Airport - Major corporate/business aviation hub.
+    Serves Westchester County and southwestern Connecticut.
+    Two runways (16/34, 11/29). ILS on runway 16.
+
+    Class D airspace within Class B (NYC).
+    """
+    # HPN reference position (airport reference point)
+    hpn_arp = Position3D(
+        latitude=41.0670,
+        longitude=-73.7076,
+        altitude_msl=439.0,
+    )
+
+    # Create runway 16/34 (6,549 ft) - primary runway with ILS
+    rwy_16_34 = Runway(
+        identifier="16/34",
+        length=6549,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="16",
+            heading=160.0,
+            threshold_position=Position3D(41.0770, -73.7025, 439),
+            threshold_elevation=439,
+            ils=ILSData(frequency="109.30", course=160.0, identifier="IHPN"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="34",
+            heading=340.0,
+            threshold_position=Position3D(41.0570, -73.7127, 439),
+            threshold_elevation=439,
+            ils=None,  # No ILS - RNAV only
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 11/29 (4,451 ft) - secondary runway
+    rwy_11_29 = Runway(
+        identifier="11/29",
+        length=4451,
+        width=100,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="11",
+            heading=110.0,
+            threshold_position=Position3D(41.0690, -73.7180, 439),
+            threshold_elevation=439,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="29",
+            heading=290.0,
+            threshold_position=Position3D(41.0650, -73.6970, 439),
+            threshold_elevation=439,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("124.45", "HPN ATIS", "ATIS"),
+        AirportFrequency("121.00", "Westchester Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.60", "Westchester Ground", "GROUND"),
+        AirportFrequency("118.50", "Westchester Tower", "TOWER"),
+        AirportFrequency("127.45", "New York Approach (HPN)", "APPROACH"),
+        AirportFrequency("127.45", "New York Departure (HPN)", "DEPARTURE"),
+    ]
+
+    # Gates/Parking - HPN has commercial terminal + FBOs
+    gates = {}
+    # Main Terminal (JetBlue, American Eagle, United Express)
+    for i in range(1, 9):
+        gate_id = f"T-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Main",
+            position=Position3D(41.0660, -73.7080, 439),
+            max_aircraft_size="C",  # Regional jets (E175, CRJ)
+            jet_bridge=True,
+            ground_power=True,
+        )
+    # Signature Flight Support
+    for i in range(1, 12):
+        gate_id = f"SIG-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Signature",
+            position=Position3D(41.0680, -73.7050, 439),
+            max_aircraft_size="D" if i <= 6 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Million Air
+    for i in range(1, 8):
+        gate_id = f"MIL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="MillionAir",
+            position=Position3D(41.0650, -73.7100, 439),
+            max_aircraft_size="D" if i <= 3 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+
+    return Airport(
+        icao="KHPN",
+        iata="HPN",
+        faa_id="HPN",
+        name="Westchester County Airport",
+        position=hpn_arp,
+        elevation=439.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_D,  # Class D within Class B
+        runways={
+            "16/34": rwy_16_34,
+            "11/29": rwy_11_29,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_kfrg() -> Airport:
+    """
+    Create the FRG airport model with accurate data.
+
+    Republic Airport (Farmingdale) - Busiest GA airport on Long Island.
+    Major flight training center and corporate aviation hub.
+    Two runways (01/19, 14/32). ILS on runway 14.
+
+    Class D airspace.
+    """
+    # FRG reference position (airport reference point)
+    frg_arp = Position3D(
+        latitude=40.7288,
+        longitude=-73.4134,
+        altitude_msl=82.0,
+    )
+
+    # Create runway 01/19 (6,827 ft) - primary runway
+    rwy_01_19 = Runway(
+        identifier="01/19",
+        length=6827,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="01",
+            heading=10.0,
+            threshold_position=Position3D(40.7188, -73.4175, 82),
+            threshold_elevation=82,
+            ils=None,  # No ILS - RNAV only
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="19",
+            heading=190.0,
+            threshold_position=Position3D(40.7388, -73.4093, 82),
+            threshold_elevation=82,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 14/32 (5,516 ft) - secondary runway with ILS
+    rwy_14_32 = Runway(
+        identifier="14/32",
+        length=5516,
+        width=150,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="14",
+            heading=140.0,
+            threshold_position=Position3D(40.7368, -73.4220, 82),
+            threshold_elevation=82,
+            ils=ILSData(frequency="111.30", course=140.0, identifier="IFRG"),
+            has_papi=True,
+            approach_lights="MALSR",
+        ),
+        secondary_end=RunwayEnd(
+            designator="32",
+            heading=320.0,
+            threshold_position=Position3D(40.7208, -73.4048, 82),
+            threshold_elevation=82,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("124.80", "FRG ATIS", "ATIS"),
+        AirportFrequency("121.80", "Republic Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.80", "Republic Ground", "GROUND"),
+        AirportFrequency("118.80", "Republic Tower", "TOWER"),
+        AirportFrequency("124.55", "New York Approach (FRG)", "APPROACH"),
+        AirportFrequency("124.55", "New York Departure (FRG)", "DEPARTURE"),
+    ]
+
+    # Gates/Parking - FRG is GA/Training with multiple FBOs
+    gates = {}
+    # Sheltair Aviation (largest FBO)
+    for i in range(1, 12):
+        gate_id = f"SHL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Sheltair",
+            position=Position3D(40.7280, -73.4140, 82),
+            max_aircraft_size="D" if i <= 5 else "C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Atlantic Aviation
+    for i in range(1, 8):
+        gate_id = f"ATL-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Atlantic",
+            position=Position3D(40.7300, -73.4120, 82),
+            max_aircraft_size="C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Flight training areas (for training aircraft)
+    for i in range(1, 15):
+        gate_id = f"TRN-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Training",
+            position=Position3D(40.7260, -73.4160, 82),
+            max_aircraft_size="A",  # Training aircraft (C172, PA28)
+            jet_bridge=False,
+            ground_power=False,
+        )
+    # Transient parking
+    for i in range(1, 10):
+        gate_id = f"TST-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Transient",
+            position=Position3D(40.7290, -73.4100, 82),
+            max_aircraft_size="C",
+            jet_bridge=False,
+            ground_power=True,
+        )
+
+    return Airport(
+        icao="KFRG",
+        iata="FRG",
+        faa_id="FRG",
+        name="Republic Airport",
+        position=frg_arp,
+        elevation=82.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_D,
+        runways={
+            "01/19": rwy_01_19,
+            "14/32": rwy_14_32,
+        },
+        gates=gates,
+        frequencies=frequencies,
+        is_towered=True,
+        operating_hours="24HR",
+        time_zone="America/New_York",
+    )
+
+
+def create_kcdw() -> Airport:
+    """
+    Create the CDW airport model with accurate data.
+
+    Essex County Airport (Caldwell) - Busy GA airport in northern NJ.
+    Close proximity to TEB creates realistic traffic conflicts.
+    Two runways (04/22, 10/28). No ILS - RNAV approaches only.
+
+    Class D airspace.
+    """
+    # CDW reference position (airport reference point)
+    cdw_arp = Position3D(
+        latitude=40.8752,
+        longitude=-74.2814,
+        altitude_msl=173.0,
+    )
+
+    # Create runway 04/22 (4,553 ft) - primary runway
+    rwy_04_22 = Runway(
+        identifier="04/22",
+        length=4553,
+        width=80,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="04",
+            heading=44.0,
+            threshold_position=Position3D(40.8682, -74.2894, 173),
+            threshold_elevation=173,
+            ils=None,  # No ILS - RNAV only
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="22",
+            heading=224.0,
+            threshold_position=Position3D(40.8822, -74.2734, 173),
+            threshold_elevation=173,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Create runway 10/28 (3,717 ft) - secondary runway
+    rwy_10_28 = Runway(
+        identifier="10/28",
+        length=3717,
+        width=75,
+        surface=RunwaySurface.ASPHALT,
+        primary_end=RunwayEnd(
+            designator="10",
+            heading=100.0,
+            threshold_position=Position3D(40.8760, -74.2900, 173),
+            threshold_elevation=173,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+        secondary_end=RunwayEnd(
+            designator="28",
+            heading=280.0,
+            threshold_position=Position3D(40.8744, -74.2728, 173),
+            threshold_elevation=173,
+            ils=None,  # No ILS
+            has_papi=True,
+            approach_lights="REIL",
+        ),
+    )
+
+    # Frequencies
+    frequencies = [
+        AirportFrequency("118.30", "CDW ATIS", "ATIS"),
+        AirportFrequency("121.60", "Caldwell Clearance Delivery", "CLEARANCE"),
+        AirportFrequency("121.60", "Caldwell Ground", "GROUND"),
+        AirportFrequency("119.00", "Caldwell Tower", "TOWER"),
+        AirportFrequency("127.45", "New York Approach (CDW)", "APPROACH"),
+        AirportFrequency("127.45", "New York Departure (CDW)", "DEPARTURE"),
+    ]
+
+    # Gates/Parking - CDW is a smaller GA airport
+    gates = {}
+    # Essex County Aviation (main FBO)
+    for i in range(1, 10):
+        gate_id = f"ECA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="EssexCountyAviation",
+            position=Position3D(40.8750, -74.2810, 173),
+            max_aircraft_size="C" if i <= 4 else "B",
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Air Bound Aviation
+    for i in range(1, 6):
+        gate_id = f"ABA-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="AirBound",
+            position=Position3D(40.8760, -74.2800, 173),
+            max_aircraft_size="B",  # Smaller props and light twins
+            jet_bridge=False,
+            ground_power=True,
+        )
+    # Transient/tiedown parking
+    for i in range(1, 20):
+        gate_id = f"TD-{i}"
+        gates[gate_id] = Gate(
+            identifier=gate_id,
+            terminal="Tiedown",
+            position=Position3D(40.8745, -74.2820, 173),
+            max_aircraft_size="A",  # Small GA aircraft
+            jet_bridge=False,
+            ground_power=False,
+        )
+
+    return Airport(
+        icao="KCDW",
+        iata="CDW",
+        faa_id="CDW",
+        name="Essex County Airport",
+        position=cdw_arp,
+        elevation=173.0,
+        magnetic_variation=-13.0,  # West
+        airport_class=AirportClass.CLASS_D,
+        runways={
+            "04/22": rwy_04_22,
+            "10/28": rwy_10_28,
+        },
+        gates=gates,
         frequencies=frequencies,
         is_towered=True,
         operating_hours="24HR",

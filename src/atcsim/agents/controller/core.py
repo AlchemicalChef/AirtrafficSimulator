@@ -60,6 +60,7 @@ from atcsim.agents.controller.phraseology import ControllerPhraseologyGenerator
 
 if TYPE_CHECKING:
     from atcsim.atc.safety_alerts import SafetyAlert
+    from atcsim.atc.workload_monitor import WorkloadMonitor
     from atcsim.llm import LocalLLMClient
 
 
@@ -149,6 +150,9 @@ class ControllerAgent(Agent[ControllerState]):
         # Current state
         self.controller_state = ControllerState.MONITORING
         self._workload = WorkloadState.OPTIMAL
+
+        # Workload monitoring for TFM integration (optional)
+        self._workload_monitor: Optional["WorkloadMonitor"] = None
 
         # Aircraft being controlled
         self.tracked_aircraft: Set[str] = set()
@@ -248,10 +252,15 @@ class ControllerAgent(Agent[ControllerState]):
     @workload.setter
     def workload(self, value: WorkloadState) -> None:
         """Set workload and sync to handlers."""
+        old_workload = self._workload
         self._workload = value
         self._request_handler.workload = value
         self._clearance_manager.workload = value
         self._conflict_handler.workload = value
+
+        # Notify workload monitor of state change for TFM integration
+        if old_workload != value and self._workload_monitor is not None:
+            self._workload_monitor.on_workload_change(old_workload, value)
 
     @property
     def state(self) -> ControllerState:
@@ -262,6 +271,18 @@ class ControllerAgent(Agent[ControllerState]):
     def state(self, value: ControllerState) -> None:
         """Set current controller state."""
         self.controller_state = value
+
+    def set_workload_monitor(self, monitor: "WorkloadMonitor") -> None:
+        """
+        Attach a workload monitor for TFM integration.
+
+        The monitor will be notified when workload state changes,
+        allowing proactive flow management per FAA Order 7210.3.
+
+        Args:
+            monitor: WorkloadMonitor instance to attach
+        """
+        self._workload_monitor = monitor
 
     # Handler property accessors for backward compatibility
     @property

@@ -30,7 +30,10 @@ from atcsim.entities.aircraft import (
     Position3D,
     Velocity3D,
 )
-from atcsim.entities.airport import create_kjfk, create_kewr, create_klga, create_kteb
+from atcsim.entities.airport import (
+    create_kjfk, create_kewr, create_klga, create_kteb,
+    create_khpn, create_kfrg, create_kcdw,
+)
 from atcsim.agents.controller.core import ControllerAgent
 from atcsim.agents.human_factors import ExperienceLevel, FatigueLevel
 
@@ -46,12 +49,15 @@ try:
         CrewScheduler, CrewDutyState, CrewBase, CrewStatus,
         create_crew_member, create_crew_base,
     )
-    from atcsim.demo.event_scheduler import DemoEventScheduler, DemoEvent, EventPhase
+    from atcsim.demo.event_scheduler import (
+        DemoEventScheduler, DemoEvent, EventPhase, DemoEventType
+    )
     from atcsim.demo.validation_collector import ValidationCollector
     from atcsim.demo.ground_demo import (
         DemoTurnaroundManager,
         create_demo_turnaround_manager,
     )
+    from atcsim.atc.safety_alerts import SafetyAlert, AlertType, AlertSeverity
     MAS_DEMO_AVAILABLE = True
 except ImportError:
     pass  # MAS_DEMO_AVAILABLE stays False
@@ -654,6 +660,708 @@ def create_expanded_aircraft() -> list[Aircraft]:
         )
     )
 
+    # ========== WESTCHESTER (HPN) CORPORATE AIRCRAFT (4) ==========
+
+    # N900EJ - Embraer Legacy 600, departing HPN, taxi out
+    aircraft_list.append(
+        Aircraft(
+            callsign="N900EJ",
+            aircraft_type="E35L",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N900EJ",
+            state=AircraftState(
+                position=Position3D(latitude=41.0665, longitude=-73.7080, altitude_msl=439.0),
+                velocity=Velocity3D(ground_speed=12, vertical_speed=0, track=160),
+                heading=160.0,
+                indicated_airspeed=0,
+                fuel_remaining=15000,
+                gross_weight=42000,
+            ),
+            phase=FlightPhase.TAXI_OUT,
+            squawk_code="5001",
+        )
+    )
+
+    # N700GV - Gulfstream G700, climbing out of HPN, 6000ft
+    aircraft_list.append(
+        Aircraft(
+            callsign="N700GV",
+            aircraft_type="GLF7",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N700GV",
+            state=AircraftState(
+                position=Position3D(latitude=41.10, longitude=-73.75, altitude_msl=6000),
+                velocity=Velocity3D(ground_speed=250, vertical_speed=2500, track=180),
+                heading=180.0,
+                indicated_airspeed=220,
+                fuel_remaining=35000,
+                gross_weight=95000,
+            ),
+            phase=FlightPhase.CLIMB,
+            squawk_code="5002",
+            assigned_altitude=12000,
+            cleared_altitude=12000,
+        )
+    )
+
+    # JBU615 - JetBlue E190, final approach HPN runway 16
+    aircraft_list.append(
+        Aircraft(
+            callsign="JBU615",
+            aircraft_type="E190",
+            category=AircraftCategory.LARGE,
+            airline_icao="JBU",
+            registration="N615JB",
+            state=AircraftState(
+                position=Position3D(latitude=41.15, longitude=-73.72, altitude_msl=2000),
+                velocity=Velocity3D(ground_speed=140, vertical_speed=-700, track=160),
+                heading=160.0,
+                indicated_airspeed=140,
+                fuel_remaining=8000,
+                gross_weight=95000,
+            ),
+            phase=FlightPhase.FINAL_APPROACH,
+            squawk_code="5003",
+            assigned_altitude=0,
+        )
+    )
+
+    # ENY4521 - Envoy E175, on approach to HPN
+    aircraft_list.append(
+        Aircraft(
+            callsign="ENY4521",
+            aircraft_type="E175",
+            category=AircraftCategory.LARGE,
+            airline_icao="ENY",
+            registration="N421YX",
+            state=AircraftState(
+                position=Position3D(latitude=41.20, longitude=-73.65, altitude_msl=5000),
+                velocity=Velocity3D(ground_speed=200, vertical_speed=-1000, track=200),
+                heading=200.0,
+                indicated_airspeed=180,
+                fuel_remaining=6000,
+                gross_weight=75000,
+            ),
+            phase=FlightPhase.APPROACH,
+            squawk_code="5004",
+            assigned_altitude=3000,
+            cleared_altitude=3000,
+        )
+    )
+
+    # ========== REPUBLIC (FRG) GA AIRCRAFT (4) ==========
+
+    # N172SP - Cessna 172, training flight departing FRG
+    aircraft_list.append(
+        Aircraft(
+            callsign="N172SP",
+            aircraft_type="C172",
+            category=AircraftCategory.SMALL,
+            airline_icao=None,
+            registration="N172SP",
+            state=AircraftState(
+                position=Position3D(latitude=40.7290, longitude=-73.4130, altitude_msl=82.0),
+                velocity=Velocity3D(ground_speed=0, vertical_speed=0, track=10),
+                heading=10.0,
+                indicated_airspeed=0,
+                fuel_remaining=50,
+                gross_weight=2300,
+            ),
+            phase=FlightPhase.PREFLIGHT,
+            squawk_code="6001",
+        )
+    )
+
+    # N560XL - Citation Excel, climbing out of FRG
+    aircraft_list.append(
+        Aircraft(
+            callsign="N560XL",
+            aircraft_type="C56X",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N560XL",
+            state=AircraftState(
+                position=Position3D(latitude=40.75, longitude=-73.35, altitude_msl=4500),
+                velocity=Velocity3D(ground_speed=200, vertical_speed=2000, track=90),
+                heading=90.0,
+                indicated_airspeed=180,
+                fuel_remaining=6000,
+                gross_weight=18000,
+            ),
+            phase=FlightPhase.CLIMB,
+            squawk_code="6002",
+            assigned_altitude=8000,
+            cleared_altitude=8000,
+        )
+    )
+
+    # N28PA - Piper PA-28, pattern work at FRG
+    aircraft_list.append(
+        Aircraft(
+            callsign="N28PA",
+            aircraft_type="P28A",
+            category=AircraftCategory.SMALL,
+            airline_icao=None,
+            registration="N28PA",
+            state=AircraftState(
+                position=Position3D(latitude=40.72, longitude=-73.42, altitude_msl=1000),
+                velocity=Velocity3D(ground_speed=100, vertical_speed=0, track=190),
+                heading=190.0,
+                indicated_airspeed=95,
+                fuel_remaining=40,
+                gross_weight=2400,
+            ),
+            phase=FlightPhase.APPROACH,
+            squawk_code="6003",
+            assigned_altitude=1000,
+        )
+    )
+
+    # N350PC - Pilatus PC-12, inbound to FRG
+    aircraft_list.append(
+        Aircraft(
+            callsign="N350PC",
+            aircraft_type="PC12",
+            category=AircraftCategory.LARGE,
+            airline_icao=None,
+            registration="N350PC",
+            state=AircraftState(
+                position=Position3D(latitude=40.80, longitude=-73.30, altitude_msl=6000),
+                velocity=Velocity3D(ground_speed=220, vertical_speed=-1200, track=250),
+                heading=250.0,
+                indicated_airspeed=200,
+                fuel_remaining=2000,
+                gross_weight=9000,
+            ),
+            phase=FlightPhase.DESCENT,
+            squawk_code="6004",
+            assigned_altitude=2500,
+            cleared_altitude=2500,
+        )
+    )
+
+    # ========== ESSEX COUNTY (CDW) SMALL GA AIRCRAFT (3) ==========
+
+    # N182RG - Cessna 182RG, departing CDW
+    aircraft_list.append(
+        Aircraft(
+            callsign="N182RG",
+            aircraft_type="R182",
+            category=AircraftCategory.SMALL,
+            airline_icao=None,
+            registration="N182RG",
+            state=AircraftState(
+                position=Position3D(latitude=40.8760, longitude=-74.2800, altitude_msl=173.0),
+                velocity=Velocity3D(ground_speed=0, vertical_speed=0, track=40),
+                heading=40.0,
+                indicated_airspeed=0,
+                fuel_remaining=60,
+                gross_weight=3000,
+            ),
+            phase=FlightPhase.TAXI_OUT,
+            squawk_code="7001",
+        )
+    )
+
+    # N90KT - Beech Bonanza, climbing out of CDW
+    aircraft_list.append(
+        Aircraft(
+            callsign="N90KT",
+            aircraft_type="BE36",
+            category=AircraftCategory.SMALL,
+            airline_icao=None,
+            registration="N90KT",
+            state=AircraftState(
+                position=Position3D(latitude=40.90, longitude=-74.25, altitude_msl=2500),
+                velocity=Velocity3D(ground_speed=140, vertical_speed=800, track=40),
+                heading=40.0,
+                indicated_airspeed=130,
+                fuel_remaining=70,
+                gross_weight=3500,
+            ),
+            phase=FlightPhase.CLIMB,
+            squawk_code="7002",
+            assigned_altitude=5500,
+            cleared_altitude=5500,
+        )
+    )
+
+    # N421TW - Piper Seneca, inbound to CDW
+    aircraft_list.append(
+        Aircraft(
+            callsign="N421TW",
+            aircraft_type="PA34",
+            category=AircraftCategory.SMALL,
+            airline_icao=None,
+            registration="N421TW",
+            state=AircraftState(
+                position=Position3D(latitude=40.95, longitude=-74.35, altitude_msl=3000),
+                velocity=Velocity3D(ground_speed=140, vertical_speed=-500, track=120),
+                heading=120.0,
+                indicated_airspeed=130,
+                fuel_remaining=50,
+                gross_weight=4200,
+            ),
+            phase=FlightPhase.APPROACH,
+            squawk_code="7003",
+            assigned_altitude=2000,
+            cleared_altitude=2000,
+        )
+    )
+
+    # Add the additional 200 aircraft
+    aircraft_list.extend(create_additional_fleet())
+
+    return aircraft_list
+
+
+def create_additional_fleet() -> list[Aircraft]:
+    """
+    Generate 200 additional aircraft distributed across all NY Metro airports.
+
+    Distribution:
+        - KJFK: 50 aircraft (major international hub)
+        - KEWR: 45 aircraft (United hub, international)
+        - KLGA: 35 aircraft (domestic narrowbodies - perimeter rule)
+        - KTEB: 25 aircraft (busy GA/corporate)
+        - KHPN: 20 aircraft (corporate/regional)
+        - KFRG: 15 aircraft (GA/training)
+        - KCDW: 10 aircraft (small GA)
+
+    Returns:
+        List of 200 Aircraft objects at various flight phases
+    """
+    import random
+    random.seed(42)  # Reproducible fleet
+
+    aircraft_list = []
+    squawk_base = 10000
+
+    # Airport reference positions and elevations
+    airports = {
+        "KJFK": {"lat": 40.6398, "lon": -73.7789, "elev": 13.0},
+        "KEWR": {"lat": 40.6895, "lon": -74.1745, "elev": 18.0},
+        "KLGA": {"lat": 40.7769, "lon": -73.8740, "elev": 22.0},
+        "KTEB": {"lat": 40.8501, "lon": -74.0608, "elev": 9.0},
+        "KHPN": {"lat": 41.0670, "lon": -73.7076, "elev": 439.0},
+        "KFRG": {"lat": 40.7288, "lon": -73.4134, "elev": 82.0},
+        "KCDW": {"lat": 40.8752, "lon": -74.2814, "elev": 173.0},
+    }
+
+    # Aircraft type definitions with category and typical weights
+    aircraft_types = {
+        # Domestic narrowbody
+        "B738": {"cat": AircraftCategory.LARGE, "fuel": 21000, "weight": 155000},
+        "A320": {"cat": AircraftCategory.LARGE, "fuel": 18000, "weight": 150000},
+        "B739": {"cat": AircraftCategory.LARGE, "fuel": 21000, "weight": 158000},
+        "A321": {"cat": AircraftCategory.LARGE, "fuel": 23000, "weight": 175000},
+        "E175": {"cat": AircraftCategory.LARGE, "fuel": 9000, "weight": 75000},
+        "CRJ9": {"cat": AircraftCategory.LARGE, "fuel": 8000, "weight": 70000},
+        "E190": {"cat": AircraftCategory.LARGE, "fuel": 12000, "weight": 95000},
+        # International widebody
+        "B77W": {"cat": AircraftCategory.HEAVY, "fuel": 145000, "weight": 550000},
+        "A359": {"cat": AircraftCategory.HEAVY, "fuel": 130000, "weight": 470000},
+        "B789": {"cat": AircraftCategory.HEAVY, "fuel": 100000, "weight": 420000},
+        "B788": {"cat": AircraftCategory.HEAVY, "fuel": 90000, "weight": 380000},
+        "B744": {"cat": AircraftCategory.HEAVY, "fuel": 170000, "weight": 650000},
+        "A388": {"cat": AircraftCategory.SUPER, "fuel": 250000, "weight": 950000},
+        "B763": {"cat": AircraftCategory.HEAVY, "fuel": 60000, "weight": 280000},
+        # Cargo
+        "B77L": {"cat": AircraftCategory.HEAVY, "fuel": 145000, "weight": 550000},
+        "MD11": {"cat": AircraftCategory.HEAVY, "fuel": 110000, "weight": 450000},
+        # Corporate jets
+        "GLF5": {"cat": AircraftCategory.LARGE, "fuel": 18000, "weight": 75000},
+        "GLF6": {"cat": AircraftCategory.LARGE, "fuel": 18000, "weight": 80000},
+        "GLF7": {"cat": AircraftCategory.LARGE, "fuel": 25000, "weight": 95000},
+        "C750": {"cat": AircraftCategory.LARGE, "fuel": 10000, "weight": 32000},
+        "CL35": {"cat": AircraftCategory.LARGE, "fuel": 8000, "weight": 35000},
+        "CL30": {"cat": AircraftCategory.LARGE, "fuel": 8000, "weight": 35000},
+        "E55P": {"cat": AircraftCategory.LARGE, "fuel": 4000, "weight": 16000},
+        "E545": {"cat": AircraftCategory.LARGE, "fuel": 8000, "weight": 38000},
+        "C56X": {"cat": AircraftCategory.LARGE, "fuel": 6000, "weight": 18000},
+        "PC12": {"cat": AircraftCategory.LARGE, "fuel": 2800, "weight": 9000},
+        # Small GA
+        "C172": {"cat": AircraftCategory.SMALL, "fuel": 50, "weight": 2300},
+        "C182": {"cat": AircraftCategory.SMALL, "fuel": 80, "weight": 3100},
+        "BE36": {"cat": AircraftCategory.SMALL, "fuel": 70, "weight": 3500},
+        "PA28": {"cat": AircraftCategory.SMALL, "fuel": 40, "weight": 2400},
+        "PA34": {"cat": AircraftCategory.SMALL, "fuel": 90, "weight": 4200},
+        "SR22": {"cat": AircraftCategory.SMALL, "fuel": 80, "weight": 3400},
+    }
+
+    # Airlines by type
+    domestic_airlines = ["AAL", "UAL", "DAL", "SWA", "JBU", "ASA", "NKS", "FFT"]
+    international_airlines = ["BAW", "DLH", "AFR", "KLM", "UAE", "SIA", "CPA", "ANA", "JAL", "QFA", "VIR", "IBE"]
+    regional_airlines = ["SKW", "RPA", "ENY", "PDT", "AWI"]
+    cargo_airlines = ["FDX", "UPS"]
+    corporate_airlines = ["EJA", "LXJ", "XOJ"]
+
+    def generate_registration(airline: str, idx: int) -> str:
+        """Generate a realistic N-number or registration."""
+        if airline is None:
+            return f"N{idx:03d}{'ABCDEFGHJKLMNPQRSTUVWXYZ'[idx % 24]}{random.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}"
+        return f"N{idx:03d}{airline[:2]}"
+
+    def generate_callsign(airline: str, idx: int, is_ga: bool = False) -> str:
+        """Generate a realistic callsign."""
+        if is_ga or airline is None:
+            return f"N{random.randint(100, 999)}{random.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}{random.choice('ABCDEFGHJKLMNPQRSTUVWXYZ')}"
+        return f"{airline}{random.randint(100, 9999)}"
+
+    def position_for_phase(apt: dict, phase: FlightPhase, bearing: float = 0) -> tuple:
+        """Generate position based on airport and flight phase."""
+        import math
+        lat, lon, elev = apt["lat"], apt["lon"], apt["elev"]
+
+        if phase == FlightPhase.PREFLIGHT:
+            return (lat + random.uniform(-0.005, 0.005), lon + random.uniform(-0.005, 0.005), elev, 0, 0)
+        elif phase == FlightPhase.PUSHBACK:
+            return (lat + random.uniform(-0.003, 0.003), lon + random.uniform(-0.003, 0.003), elev, 3, 0)
+        elif phase == FlightPhase.TAXI_OUT:
+            return (lat + random.uniform(-0.008, 0.008), lon + random.uniform(-0.008, 0.008), elev, 15, 0)
+        elif phase == FlightPhase.HOLDING_SHORT:
+            return (lat + random.uniform(-0.01, 0.01), lon + random.uniform(-0.01, 0.01), elev, 0, 0)
+        elif phase == FlightPhase.TAKEOFF_ROLL:
+            return (lat, lon, elev, 120, 0)
+        elif phase == FlightPhase.INITIAL_CLIMB:
+            dist = random.uniform(3, 8) / 60  # 3-8 nm in degrees
+            alt = random.randint(1500, 4000)
+            return (lat + dist * math.cos(math.radians(bearing)), lon + dist * math.sin(math.radians(bearing)), alt, 200, 2500)
+        elif phase == FlightPhase.CLIMB:
+            dist = random.uniform(15, 40) / 60
+            alt = random.randint(8000, 20000)
+            return (lat + dist * math.cos(math.radians(bearing)), lon + dist * math.sin(math.radians(bearing)), alt, 280, 2000)
+        elif phase == FlightPhase.CRUISE:
+            dist = random.uniform(50, 120) / 60
+            alt = random.randint(28000, 41000)
+            return (lat + dist * math.cos(math.radians(bearing)), lon + dist * math.sin(math.radians(bearing)), alt, 450, 0)
+        elif phase == FlightPhase.DESCENT:
+            dist = random.uniform(30, 60) / 60
+            alt = random.randint(12000, 25000)
+            return (lat + dist * math.cos(math.radians(bearing + 180)), lon + dist * math.sin(math.radians(bearing + 180)), alt, 320, -1800)
+        elif phase == FlightPhase.APPROACH:
+            dist = random.uniform(10, 20) / 60
+            alt = random.randint(3000, 6000)
+            return (lat + dist * math.cos(math.radians(bearing + 180)), lon + dist * math.sin(math.radians(bearing + 180)), alt, 200, -1000)
+        elif phase == FlightPhase.FINAL_APPROACH:
+            dist = random.uniform(3, 8) / 60
+            alt = random.randint(1000, 2500)
+            return (lat + dist * math.cos(math.radians(bearing + 180)), lon + dist * math.sin(math.radians(bearing + 180)), alt, 140, -700)
+        elif phase == FlightPhase.LANDING_ROLL:
+            return (lat + random.uniform(-0.005, 0.005), lon + random.uniform(-0.005, 0.005), elev, 60, 0)
+        elif phase == FlightPhase.TAXI_IN:
+            return (lat + random.uniform(-0.008, 0.008), lon + random.uniform(-0.008, 0.008), elev, 12, 0)
+        elif phase == FlightPhase.HOLDING:
+            dist = random.uniform(20, 40) / 60
+            alt = random.randint(8000, 14000)
+            return (lat + dist * math.cos(math.radians(bearing)), lon + dist * math.sin(math.radians(bearing)), alt, 220, 0)
+        else:
+            return (lat, lon, elev, 0, 0)
+
+    # ========== KJFK - 50 Aircraft ==========
+    apt = airports["KJFK"]
+    jfk_phases = [
+        (FlightPhase.PREFLIGHT, 4), (FlightPhase.PUSHBACK, 2), (FlightPhase.TAXI_OUT, 4),
+        (FlightPhase.HOLDING_SHORT, 2), (FlightPhase.TAKEOFF_ROLL, 1), (FlightPhase.INITIAL_CLIMB, 3),
+        (FlightPhase.CLIMB, 4), (FlightPhase.CRUISE, 8), (FlightPhase.DESCENT, 5),
+        (FlightPhase.APPROACH, 6), (FlightPhase.FINAL_APPROACH, 5), (FlightPhase.LANDING_ROLL, 2),
+        (FlightPhase.TAXI_IN, 3), (FlightPhase.HOLDING, 1),
+    ]
+    jfk_types = ["B738", "A320", "B739", "A321", "B77W", "A359", "B789", "B788", "B744", "A388", "B763"]
+
+    idx = 0
+    for phase, count in jfk_phases:
+        for _ in range(count):
+            actype = random.choice(jfk_types)
+            if actype in ["B77W", "A359", "B789", "B788", "B744", "A388"]:
+                airline = random.choice(international_airlines)
+            elif actype == "B763":
+                airline = random.choice(["DAL", "UAL", "FDX"])
+            else:
+                airline = random.choice(domestic_airlines)
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(airline, 1000 + idx),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=airline,
+                registration=generate_registration(airline, 1000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs * 0.85 if gs > 200 else gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KEWR - 45 Aircraft ==========
+    apt = airports["KEWR"]
+    ewr_phases = [
+        (FlightPhase.PREFLIGHT, 4), (FlightPhase.PUSHBACK, 2), (FlightPhase.TAXI_OUT, 4),
+        (FlightPhase.HOLDING_SHORT, 2), (FlightPhase.INITIAL_CLIMB, 3),
+        (FlightPhase.CLIMB, 4), (FlightPhase.CRUISE, 7), (FlightPhase.DESCENT, 5),
+        (FlightPhase.APPROACH, 5), (FlightPhase.FINAL_APPROACH, 4), (FlightPhase.LANDING_ROLL, 2),
+        (FlightPhase.TAXI_IN, 3),
+    ]
+    ewr_types = ["B738", "A320", "B739", "A321", "E175", "B77W", "A359", "B789", "B763"]
+
+    for phase, count in ewr_phases:
+        for _ in range(count):
+            actype = random.choice(ewr_types)
+            if actype in ["B77W", "A359", "B789"]:
+                airline = random.choice(["UAL"] * 5 + international_airlines)  # United hub
+            else:
+                airline = random.choice(["UAL"] * 3 + domestic_airlines)  # United heavy
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(airline, 2000 + idx),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=airline,
+                registration=generate_registration(airline, 2000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs * 0.85 if gs > 200 else gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KLGA - 35 Aircraft (Narrowbodies only - Perimeter Rule) ==========
+    apt = airports["KLGA"]
+    lga_phases = [
+        (FlightPhase.PREFLIGHT, 3), (FlightPhase.PUSHBACK, 2), (FlightPhase.TAXI_OUT, 3),
+        (FlightPhase.HOLDING_SHORT, 2), (FlightPhase.INITIAL_CLIMB, 3),
+        (FlightPhase.CLIMB, 4), (FlightPhase.CRUISE, 4), (FlightPhase.DESCENT, 4),
+        (FlightPhase.APPROACH, 4), (FlightPhase.FINAL_APPROACH, 3), (FlightPhase.LANDING_ROLL, 1),
+        (FlightPhase.TAXI_IN, 2),
+    ]
+    lga_types = ["B738", "A320", "B739", "A321", "E175", "CRJ9", "E190"]  # No widebodies!
+
+    for phase, count in lga_phases:
+        for _ in range(count):
+            actype = random.choice(lga_types)
+            if actype in ["E175", "CRJ9"]:
+                airline = random.choice(regional_airlines)
+            else:
+                airline = random.choice(["DAL"] * 4 + ["AAL"] * 3 + domestic_airlines)  # Delta hub
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(airline, 3000 + idx),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=airline,
+                registration=generate_registration(airline, 3000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs * 0.85 if gs > 200 else gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KTEB - 25 Aircraft (Corporate/Business Aviation) ==========
+    apt = airports["KTEB"]
+    teb_phases = [
+        (FlightPhase.PREFLIGHT, 3), (FlightPhase.TAXI_OUT, 3),
+        (FlightPhase.INITIAL_CLIMB, 2), (FlightPhase.CLIMB, 4),
+        (FlightPhase.CRUISE, 4), (FlightPhase.DESCENT, 3),
+        (FlightPhase.APPROACH, 3), (FlightPhase.FINAL_APPROACH, 2),
+        (FlightPhase.TAXI_IN, 1),
+    ]
+    teb_types = ["GLF5", "GLF6", "GLF7", "C750", "CL35", "CL30", "E55P", "E545", "C56X"]
+
+    for phase, count in teb_phases:
+        for _ in range(count):
+            actype = random.choice(teb_types)
+            airline = random.choice([None] * 5 + corporate_airlines)  # Mostly private
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(airline, 4000 + idx, is_ga=(airline is None)),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=airline,
+                registration=generate_registration(airline, 4000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs * 0.85 if gs > 200 else gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KHPN - 20 Aircraft (Corporate + Regional) ==========
+    apt = airports["KHPN"]
+    hpn_phases = [
+        (FlightPhase.PREFLIGHT, 2), (FlightPhase.TAXI_OUT, 2),
+        (FlightPhase.INITIAL_CLIMB, 2), (FlightPhase.CLIMB, 3),
+        (FlightPhase.CRUISE, 3), (FlightPhase.DESCENT, 2),
+        (FlightPhase.APPROACH, 3), (FlightPhase.FINAL_APPROACH, 2),
+        (FlightPhase.TAXI_IN, 1),
+    ]
+    hpn_types = ["GLF5", "CL35", "C750", "E55P", "E175", "E190", "C56X"]
+
+    for phase, count in hpn_phases:
+        for _ in range(count):
+            actype = random.choice(hpn_types)
+            if actype in ["E175", "E190"]:
+                airline = random.choice(["JBU", "ENY", "RPA"])
+            else:
+                airline = random.choice([None] * 4 + corporate_airlines)
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(airline, 5000 + idx, is_ga=(airline is None)),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=airline,
+                registration=generate_registration(airline, 5000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs * 0.85 if gs > 200 else gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KFRG - 15 Aircraft (GA + Training) ==========
+    apt = airports["KFRG"]
+    frg_phases = [
+        (FlightPhase.PREFLIGHT, 2), (FlightPhase.TAXI_OUT, 2),
+        (FlightPhase.INITIAL_CLIMB, 2), (FlightPhase.CLIMB, 2),
+        (FlightPhase.CRUISE, 2), (FlightPhase.DESCENT, 1),
+        (FlightPhase.APPROACH, 2), (FlightPhase.FINAL_APPROACH, 1),
+        (FlightPhase.TAXI_IN, 1),
+    ]
+    frg_types = ["C172", "C182", "PA28", "SR22", "BE36", "C56X", "PC12"]
+
+    for phase, count in frg_phases:
+        for _ in range(count):
+            actype = random.choice(frg_types)
+            airline = None  # All GA
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+            # Scale down for small aircraft
+            if spec["cat"] == AircraftCategory.SMALL:
+                gs = min(gs, 140)
+                vs = min(abs(vs), 500) * (-1 if vs < 0 else 1)
+                alt = min(alt, 8000)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(None, 6000 + idx, is_ga=True),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=None,
+                registration=generate_registration(None, 6000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
+    # ========== KCDW - 10 Aircraft (Small GA) ==========
+    apt = airports["KCDW"]
+    cdw_phases = [
+        (FlightPhase.PREFLIGHT, 1), (FlightPhase.TAXI_OUT, 2),
+        (FlightPhase.INITIAL_CLIMB, 1), (FlightPhase.CLIMB, 2),
+        (FlightPhase.APPROACH, 2), (FlightPhase.FINAL_APPROACH, 1),
+        (FlightPhase.TAXI_IN, 1),
+    ]
+    cdw_types = ["C172", "C182", "PA28", "PA34", "BE36", "SR22"]
+
+    for phase, count in cdw_phases:
+        for _ in range(count):
+            actype = random.choice(cdw_types)
+
+            spec = aircraft_types[actype]
+            bearing = random.uniform(0, 360)
+            plat, plon, alt, gs, vs = position_for_phase(apt, phase, bearing)
+            # Scale down for small aircraft
+            gs = min(gs, 130)
+            vs = min(abs(vs), 500) * (-1 if vs < 0 else 1)
+            alt = min(alt, 6000)
+
+            aircraft_list.append(Aircraft(
+                callsign=generate_callsign(None, 7000 + idx, is_ga=True),
+                aircraft_type=actype,
+                category=spec["cat"],
+                airline_icao=None,
+                registration=generate_registration(None, 7000 + idx),
+                state=AircraftState(
+                    position=Position3D(latitude=plat, longitude=plon, altitude_msl=alt),
+                    velocity=Velocity3D(ground_speed=gs, vertical_speed=vs, track=bearing),
+                    heading=bearing,
+                    indicated_airspeed=gs,
+                    fuel_remaining=int(spec["fuel"] * random.uniform(0.3, 0.95)),
+                    gross_weight=int(spec["weight"] * random.uniform(0.7, 0.95)),
+                ),
+                phase=phase,
+                squawk_code=str(squawk_base + idx),
+                assigned_altitude=int(alt) if alt > 1000 else None,
+            ))
+            idx += 1
+
     return aircraft_list
 
 
@@ -715,23 +1423,102 @@ def create_controllers() -> list[ControllerAgent]:
 def create_ground_operations() -> list[GroundOperation]:
     """Create active ground operations for display."""
     return [
+        # JFK Operations (Terminal B)
         GroundOperation(
-            gate="B32",
+            gate="JFK-B32",
             registration="N789DL",
             activity="Deplaning",
             minutes_remaining=8,
         ),
         GroundOperation(
-            gate="B28",
+            gate="JFK-B28",
             registration="N456UA",
             activity="Fueling + Catering",
             minutes_remaining=15,
         ),
         GroundOperation(
-            gate="B24",
+            gate="JFK-B24",
             registration="N123AA",
             activity="Boarding complete",
             minutes_remaining=2,
+        ),
+        # EWR Operations (Terminal C)
+        GroundOperation(
+            gate="EWR-C71",
+            registration="N301UA",
+            activity="Deplaning",
+            minutes_remaining=12,
+        ),
+        GroundOperation(
+            gate="EWR-C85",
+            registration="N892UP",
+            activity="Cargo loading",
+            minutes_remaining=20,
+        ),
+        # LGA Operations (Terminal B)
+        GroundOperation(
+            gate="LGA-B12",
+            registration="N234JB",
+            activity="Boarding",
+            minutes_remaining=8,
+        ),
+        GroundOperation(
+            gate="LGA-B18",
+            registration="N415WN",
+            activity="Fueling",
+            minutes_remaining=6,
+        ),
+        # Teterboro GA Operations (FBO)
+        GroundOperation(
+            gate="TEB-FBO1",
+            registration="N550GV",
+            activity="Fueling",
+            minutes_remaining=10,
+        ),
+        GroundOperation(
+            gate="TEB-FBO2",
+            registration="N100FX",
+            activity="Pax boarding",
+            minutes_remaining=5,
+        ),
+        # Westchester (HPN) Corporate Operations
+        GroundOperation(
+            gate="HPN-SIG-1",
+            registration="N900EJ",
+            activity="Fueling + Catering",
+            minutes_remaining=12,
+        ),
+        GroundOperation(
+            gate="HPN-T-2",
+            registration="N615JB",
+            activity="Deplaning",
+            minutes_remaining=8,
+        ),
+        # Republic (FRG) GA Operations
+        GroundOperation(
+            gate="FRG-TRN-5",
+            registration="N172SP",
+            activity="Preflight",
+            minutes_remaining=15,
+        ),
+        GroundOperation(
+            gate="FRG-SHL-1",
+            registration="N560XL",
+            activity="Fueling",
+            minutes_remaining=10,
+        ),
+        # Essex County (CDW) GA Operations
+        GroundOperation(
+            gate="CDW-ECA-1",
+            registration="N182RG",
+            activity="Preflight",
+            minutes_remaining=8,
+        ),
+        GroundOperation(
+            gate="CDW-ABA-2",
+            registration="N90KT",
+            activity="Tiedown",
+            minutes_remaining=5,
         ),
     ]
 
@@ -1043,7 +1830,7 @@ async def run_demo(duration_seconds: float = 60.0, time_scale: float = 10.0) -> 
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add NY Metro airports
+    # Add NY Metro airports (7 airports)
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]Added airport:[/green] {jfk.icao} - {jfk.name}")
@@ -1059,6 +1846,18 @@ async def run_demo(duration_seconds: float = 60.0, time_scale: float = 10.0) -> 
     teb = create_kteb()
     engine.add_airport(teb)
     console.print(f"[green]Added airport:[/green] {teb.icao} - {teb.name}")
+
+    hpn = create_khpn()
+    engine.add_airport(hpn)
+    console.print(f"[green]Added airport:[/green] {hpn.icao} - {hpn.name}")
+
+    frg = create_kfrg()
+    engine.add_airport(frg)
+    console.print(f"[green]Added airport:[/green] {frg.icao} - {frg.name}")
+
+    cdw = create_kcdw()
+    engine.add_airport(cdw)
+    console.print(f"[green]Added airport:[/green] {cdw.icao} - {cdw.name}")
 
     # Add demo aircraft
     for aircraft in create_demo_aircraft():
@@ -1121,7 +1920,7 @@ async def run_expanded_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add NY Metro airports
+    # Add NY Metro airports (7 airports)
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
@@ -1137,6 +1936,18 @@ async def run_expanded_demo(
     teb = create_kteb()
     engine.add_airport(teb)
     console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
+
+    hpn = create_khpn()
+    engine.add_airport(hpn)
+    console.print(f"[green]+ Airport:[/green] {hpn.icao} - {hpn.name}")
+
+    frg = create_kfrg()
+    engine.add_airport(frg)
+    console.print(f"[green]+ Airport:[/green] {frg.icao} - {frg.name}")
+
+    cdw = create_kcdw()
+    engine.add_airport(cdw)
+    console.print(f"[green]+ Airport:[/green] {cdw.icao} - {cdw.name}")
 
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
@@ -1365,12 +2176,19 @@ def create_crew_table(crew_scheduler: "CrewScheduler") -> Table:
     """Create crew status table."""
     table = Table(title="Crew Status", show_lines=False)
 
-    table.add_column("Crew ID", style="cyan", width=10)
+    table.add_column("Crew ID", style="cyan", width=12)
+    table.add_column("Base", style="dim", width=4)
     table.add_column("Status", style="magenta", width=10)
-    table.add_column("FDP Rem", justify="right", width=8)
+    table.add_column("FDP Rem", justify="right", width=7)
     table.add_column("Fatigue", style="yellow", width=10)
 
-    for crew in list(crew_scheduler.get_all_crew())[:8]:  # Show first 8
+    # Show up to 16 crew members (mix of all airports)
+    all_crew = list(crew_scheduler.get_all_crew())
+    # Sort by base: JFK, EWR, LGA, TEB
+    base_order = {"jfk": 0, "ewr": 1, "lga": 2, "teb": 3}
+    all_crew.sort(key=lambda c: (base_order.get(c.crew_id.split("_")[0], 9), c.crew_id))
+
+    for crew in all_crew[:16]:
         status = crew.status.name
         if status == "FLYING":
             status_str = "[green]FLYING[/green]"
@@ -1391,8 +2209,13 @@ def create_crew_table(crew_scheduler: "CrewScheduler") -> Table:
 
         fdp_str = f"{crew.fdp_remaining_minutes}m" if crew.status == CrewStatus.ON_DUTY else "-"
 
+        # Determine base from crew ID prefix
+        crew_prefix = crew.crew_id.split("_")[0].upper()
+        base = crew_prefix if crew_prefix in ("JFK", "EWR", "LGA", "TEB") else "???"
+
         table.add_row(
-            crew.crew_id[:10],
+            crew.crew_id[:12],
+            base,
             status_str,
             fdp_str,
             fatigue_str,
@@ -1405,17 +2228,29 @@ def create_turnaround_table(manager: "DemoTurnaroundManager") -> Table:
     """Create turnaround operations table."""
     table = Table(title="Ground Operations", show_lines=False)
 
-    table.add_column("Gate", style="cyan", width=6)
+    table.add_column("Gate", style="cyan", width=10)
     table.add_column("Aircraft", style="magenta", width=8)
     table.add_column("Activity", style="green", width=12)
     table.add_column("Remain", justify="right", width=6)
     table.add_column("Crew", width=6)
 
-    for op in manager.get_active_operations()[:6]:  # Show first 6
+    # Show up to 10 operations (all airports)
+    for op in manager.get_active_operations()[:10]:
         crew_str = "[green]OK[/green]" if op['crew_arrived'] else "[yellow]Wait[/yellow]"
 
+        # Color-code by airport
+        gate = op['gate']
+        if gate.startswith("TEB"):
+            gate_str = f"[bold magenta]{gate}[/bold magenta]"
+        elif gate.startswith("EWR"):
+            gate_str = f"[blue]{gate}[/blue]"
+        elif gate.startswith("LGA"):
+            gate_str = f"[yellow]{gate}[/yellow]"
+        else:  # JFK
+            gate_str = f"[green]{gate}[/green]"
+
         table.add_row(
-            op['gate'],
+            gate_str,
             op['registration'][:8],
             op['activity'][:12],
             f"{op['remaining_min']}m",
@@ -1472,7 +2307,7 @@ async def run_mas_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add NY Metro airports
+    # Add NY Metro airports (7 airports)
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
@@ -1489,6 +2324,18 @@ async def run_mas_demo(
     engine.add_airport(teb)
     console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
 
+    hpn = create_khpn()
+    engine.add_airport(hpn)
+    console.print(f"[green]+ Airport:[/green] {hpn.icao} - {hpn.name}")
+
+    frg = create_kfrg()
+    engine.add_airport(frg)
+    console.print(f"[green]+ Airport:[/green] {frg.icao} - {frg.name}")
+
+    cdw = create_kcdw()
+    engine.add_airport(cdw)
+    console.print(f"[green]+ Airport:[/green] {cdw.icao} - {cdw.name}")
+
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
     for aircraft in aircraft_list:
@@ -1501,25 +2348,130 @@ async def run_mas_demo(
 
     # Create crew scheduler
     crew_scheduler = CrewScheduler()
+
+    # JFK Base - Airline crews
     jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
     crew_scheduler.register_base(jfk_base)
 
-    # Create crew members (12 crew = 6 pairs)
-    for i in range(12):
+    # Create JFK crew members (8 crew = 4 pairs)
+    for i in range(8):
         crew = create_crew_member(
-            name=f"Crew_{i:02d}",
+            name=f"JFK_Crew_{i:02d}",
             position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
             base=jfk_base,
-            crew_id=f"crew_{i:02d}",
+            crew_id=f"jfk_crew_{i:02d}",
         )
-        # Set initial state for some crew as on-duty
-        if i < 6:
+        if i < 4:
             crew.status = CrewStatus.ON_DUTY
-            crew.fdp_remaining_minutes = 600  # 10 hours
-            crew.flight_time_remaining_minutes = 480  # 8 hours
+            crew.fdp_remaining_minutes = 600
+            crew.flight_time_remaining_minutes = 480
         crew_scheduler.register_crew(crew)
 
-    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members")
+    # EWR Base - United hub crews
+    ewr_base = create_crew_base("EWR", "Newark Liberty", -5.0)
+    crew_scheduler.register_base(ewr_base)
+
+    # Create EWR crew members (6 crew = 3 pairs)
+    for i in range(6):
+        crew = create_crew_member(
+            name=f"EWR_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=ewr_base,
+            crew_id=f"ewr_crew_{i:02d}",
+        )
+        if i < 4:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 540
+            crew.flight_time_remaining_minutes = 420
+        crew_scheduler.register_crew(crew)
+
+    # LGA Base - Delta/American crews
+    lga_base = create_crew_base("LGA", "LaGuardia", -5.0)
+    crew_scheduler.register_base(lga_base)
+
+    # Create LGA crew members (6 crew = 3 pairs)
+    for i in range(6):
+        crew = create_crew_member(
+            name=f"LGA_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=lga_base,
+            crew_id=f"lga_crew_{i:02d}",
+        )
+        if i < 4:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 480
+            crew.flight_time_remaining_minutes = 360
+        crew_scheduler.register_crew(crew)
+
+    # TEB Base - Corporate/Charter crews
+    teb_base = create_crew_base("TEB", "Teterboro", -5.0)
+    crew_scheduler.register_base(teb_base)
+
+    # Create TEB crew members (4 crew = 2 pairs for GA/Executive ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"TEB_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=teb_base,
+            crew_id=f"teb_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 720  # Part 91 ops
+        crew.flight_time_remaining_minutes = 600
+        crew_scheduler.register_crew(crew)
+
+    # HPN Base - Corporate crews
+    hpn_base = create_crew_base("HPN", "Westchester", -5.0)
+    crew_scheduler.register_base(hpn_base)
+
+    # Create HPN crew members (4 crew = 2 pairs for corporate ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"HPN_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=hpn_base,
+            crew_id=f"hpn_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 660
+        crew.flight_time_remaining_minutes = 540
+        crew_scheduler.register_crew(crew)
+
+    # FRG Base - GA/Training crews
+    frg_base = create_crew_base("FRG", "Republic", -5.0)
+    crew_scheduler.register_base(frg_base)
+
+    # Create FRG crew members (4 crew = 2 pairs for GA/training ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"FRG_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=frg_base,
+            crew_id=f"frg_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY if i < 2 else CrewStatus.RESTING
+        crew.fdp_remaining_minutes = 600
+        crew.flight_time_remaining_minutes = 480
+        crew_scheduler.register_crew(crew)
+
+    # CDW Base - Small GA crews
+    cdw_base = create_crew_base("CDW", "Caldwell", -5.0)
+    crew_scheduler.register_base(cdw_base)
+
+    # Create CDW crew members (2 crew = 1 pair for small GA ops)
+    for i in range(2):
+        crew = create_crew_member(
+            name=f"CDW_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=cdw_base,
+            crew_id=f"cdw_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 600
+        crew.flight_time_remaining_minutes = 480
+        crew_scheduler.register_crew(crew)
+
+    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members (JFK/EWR/LGA/TEB/HPN/FRG/CDW)")
 
     # Create controllers and register with MAS
     controllers = create_controllers()
@@ -1600,15 +2552,84 @@ async def run_mas_demo(
     )
     console.print(f"[green]+ Events:[/green] {len(event_scheduler.events)} scheduled across 4 phases")
 
+    # Set up event handlers that cause real state changes
+    # These connect the event scheduler to the simulation state
+
+    def handle_ground_stop(event: DemoEvent) -> None:
+        """Stop all departures when ground stop is implemented."""
+        logger.warning(f"GROUND STOP: {event.description}")
+        # Mark engine as ground-stopped (departures should check this)
+        if hasattr(engine, 'ground_stop_active'):
+            engine.ground_stop_active = True
+        # Notify all controllers
+        for fc in facility_controllers:
+            fc.controller.queue_safety_alert(
+                SafetyAlert(
+                    alert_type=AlertType.CA,
+                    severity=AlertSeverity.WARNING,
+                    callsign="ALL",
+                    time_to_conflict_seconds=0,
+                )
+            )
+
+    def handle_ground_stop_lifted(event: DemoEvent) -> None:
+        """Resume departures when ground stop is lifted."""
+        logger.info(f"GROUND STOP LIFTED: {event.description}")
+        if hasattr(engine, 'ground_stop_active'):
+            engine.ground_stop_active = False
+
+    def handle_weather_change(event: DemoEvent) -> None:
+        """Update weather state based on event."""
+        logger.info(f"WEATHER: {event.description}")
+        if coordinator.weather_model:
+            # Transition weather based on event type
+            if event.event_type == DemoEventType.IFR_CONDITIONS:
+                # Force weather to IFR
+                coordinator.weather_model.state.ceiling_ft = event.data.get("ceiling_ft", 800)
+                coordinator.weather_model.state.visibility_sm = event.data.get("visibility_sm", 2)
+            elif event.event_type == DemoEventType.VFR_RESTORED:
+                # Force weather to VFR
+                coordinator.weather_model.state.ceiling_ft = event.data.get("ceiling_ft", 5000)
+                coordinator.weather_model.state.visibility_sm = event.data.get("visibility_sm", 10)
+
+    def handle_irops(event: DemoEvent) -> None:
+        """Handle irregular operations declaration."""
+        logger.warning(f"IROPS DECLARED: {event.description}")
+        # Could increase controller workload, trigger crew reassignments, etc.
+
+    def handle_mechanical_return(event: DemoEvent) -> None:
+        """Handle aircraft returning for mechanical issue."""
+        callsign = event.data.get("callsign", "")
+        reason = event.data.get("reason", "MECHANICAL")
+        logger.warning(f"MECHANICAL RETURN: {callsign} - {reason}")
+        # In full implementation, would find aircraft and change its flight phase
+
+    def handle_crew_issue(event: DemoEvent) -> None:
+        """Handle crew duty time approaching limits."""
+        crew_id = event.data.get("crew_id", "")
+        remaining = event.data.get("remaining_minutes", 0)
+        logger.warning(f"CREW DUTY ISSUE: {crew_id} - {remaining}min remaining")
+        # Crew scheduler will handle this via its update loop
+
+    # Subscribe handlers to event types
+    event_scheduler.subscribe(DemoEventType.GROUND_STOP, handle_ground_stop)
+    event_scheduler.subscribe(DemoEventType.GROUND_STOP_LIFTED, handle_ground_stop_lifted)
+    event_scheduler.subscribe(DemoEventType.WEATHER_UPDATE, handle_weather_change)
+    event_scheduler.subscribe(DemoEventType.IFR_CONDITIONS, handle_weather_change)
+    event_scheduler.subscribe(DemoEventType.VFR_RESTORED, handle_weather_change)
+    event_scheduler.subscribe(DemoEventType.IROPS_DECLARED, handle_irops)
+    event_scheduler.subscribe(DemoEventType.MECHANICAL_RETURN, handle_mechanical_return)
+    event_scheduler.subscribe(DemoEventType.CREW_DUTY_ISSUE, handle_crew_issue)
+
     # Create validation collector
     validation = ValidationCollector()
 
-    # Create turnaround manager
+    # Create turnaround manager (all airports)
     turnaround_manager = create_demo_turnaround_manager(
         start_time=start_time,
-        num_turnarounds=4,
+        include_all_airports=True,
     )
-    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active")
+    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active (JFK/EWR/LGA/TEB)")
 
     console.print()
     console.print(f"[bold]MAS Status:[/bold] {engine.agent_count} agents registered")
@@ -1788,7 +2809,7 @@ async def run_tui_demo(
     # Create engine
     engine = SimulationEngine(config)
 
-    # Add NY Metro airports
+    # Add NY Metro airports (7 airports)
     jfk = create_kjfk()
     engine.add_airport(jfk)
     console.print(f"[green]+ Airport:[/green] {jfk.icao} - {jfk.name}")
@@ -1805,6 +2826,18 @@ async def run_tui_demo(
     engine.add_airport(teb)
     console.print(f"[green]+ Airport:[/green] {teb.icao} - {teb.name}")
 
+    hpn = create_khpn()
+    engine.add_airport(hpn)
+    console.print(f"[green]+ Airport:[/green] {hpn.icao} - {hpn.name}")
+
+    frg = create_kfrg()
+    engine.add_airport(frg)
+    console.print(f"[green]+ Airport:[/green] {frg.icao} - {frg.name}")
+
+    cdw = create_kcdw()
+    engine.add_airport(cdw)
+    console.print(f"[green]+ Airport:[/green] {cdw.icao} - {cdw.name}")
+
     # Create and add expanded aircraft fleet
     aircraft_list = create_expanded_aircraft()
     for aircraft in aircraft_list:
@@ -1813,24 +2846,130 @@ async def run_tui_demo(
 
     # Create crew scheduler
     crew_scheduler = CrewScheduler()
+
+    # JFK Base - Airline crews
     jfk_base = create_crew_base("JFK", "New York JFK", -5.0)
     crew_scheduler.register_base(jfk_base)
 
-    # Create crew members
-    for i in range(12):
+    # Create JFK crew members (8 crew = 4 pairs)
+    for i in range(8):
         crew = create_crew_member(
-            name=f"Crew_{i:02d}",
+            name=f"JFK_Crew_{i:02d}",
             position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
             base=jfk_base,
-            crew_id=f"crew_{i:02d}",
+            crew_id=f"jfk_crew_{i:02d}",
         )
-        if i < 6:
+        if i < 4:
             crew.status = CrewStatus.ON_DUTY
             crew.fdp_remaining_minutes = 600
             crew.flight_time_remaining_minutes = 480
         crew_scheduler.register_crew(crew)
 
-    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members")
+    # EWR Base - United hub crews
+    ewr_base = create_crew_base("EWR", "Newark Liberty", -5.0)
+    crew_scheduler.register_base(ewr_base)
+
+    # Create EWR crew members (6 crew = 3 pairs)
+    for i in range(6):
+        crew = create_crew_member(
+            name=f"EWR_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=ewr_base,
+            crew_id=f"ewr_crew_{i:02d}",
+        )
+        if i < 4:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 540
+            crew.flight_time_remaining_minutes = 420
+        crew_scheduler.register_crew(crew)
+
+    # LGA Base - Delta/American crews
+    lga_base = create_crew_base("LGA", "LaGuardia", -5.0)
+    crew_scheduler.register_base(lga_base)
+
+    # Create LGA crew members (6 crew = 3 pairs)
+    for i in range(6):
+        crew = create_crew_member(
+            name=f"LGA_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=lga_base,
+            crew_id=f"lga_crew_{i:02d}",
+        )
+        if i < 4:
+            crew.status = CrewStatus.ON_DUTY
+            crew.fdp_remaining_minutes = 480
+            crew.flight_time_remaining_minutes = 360
+        crew_scheduler.register_crew(crew)
+
+    # TEB Base - Corporate/Charter crews
+    teb_base = create_crew_base("TEB", "Teterboro", -5.0)
+    crew_scheduler.register_base(teb_base)
+
+    # Create TEB crew members (4 crew = 2 pairs for GA/Executive ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"TEB_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=teb_base,
+            crew_id=f"teb_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 720  # Part 91 ops
+        crew.flight_time_remaining_minutes = 600
+        crew_scheduler.register_crew(crew)
+
+    # HPN Base - Corporate crews
+    hpn_base = create_crew_base("HPN", "Westchester", -5.0)
+    crew_scheduler.register_base(hpn_base)
+
+    # Create HPN crew members (4 crew = 2 pairs for corporate ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"HPN_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=hpn_base,
+            crew_id=f"hpn_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 660
+        crew.flight_time_remaining_minutes = 540
+        crew_scheduler.register_crew(crew)
+
+    # FRG Base - GA/Training crews
+    frg_base = create_crew_base("FRG", "Republic", -5.0)
+    crew_scheduler.register_base(frg_base)
+
+    # Create FRG crew members (4 crew = 2 pairs for GA/training ops)
+    for i in range(4):
+        crew = create_crew_member(
+            name=f"FRG_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=frg_base,
+            crew_id=f"frg_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY if i < 2 else CrewStatus.RESTING
+        crew.fdp_remaining_minutes = 600
+        crew.flight_time_remaining_minutes = 480
+        crew_scheduler.register_crew(crew)
+
+    # CDW Base - Small GA crews
+    cdw_base = create_crew_base("CDW", "Caldwell", -5.0)
+    crew_scheduler.register_base(cdw_base)
+
+    # Create CDW crew members (2 crew = 1 pair for small GA ops)
+    for i in range(2):
+        crew = create_crew_member(
+            name=f"CDW_Crew_{i:02d}",
+            position="CAPTAIN" if i % 2 == 0 else "FIRST_OFFICER",
+            base=cdw_base,
+            crew_id=f"cdw_crew_{i:02d}",
+        )
+        crew.status = CrewStatus.ON_DUTY
+        crew.fdp_remaining_minutes = 600
+        crew.flight_time_remaining_minutes = 480
+        crew_scheduler.register_crew(crew)
+
+    console.print(f"[green]+ Crew:[/green] {len(crew_scheduler.get_all_crew())} members (JFK/EWR/LGA/TEB/HPN/FRG/CDW)")
 
     # Create controllers and register with MAS
     controllers = create_controllers()
@@ -1906,12 +3045,12 @@ async def run_tui_demo(
     # Create validation collector
     validation = ValidationCollector()
 
-    # Create turnaround manager
+    # Create turnaround manager (all airports)
     turnaround_manager = create_demo_turnaround_manager(
         start_time=start_time,
-        num_turnarounds=4,
+        include_all_airports=True,
     )
-    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active")
+    console.print(f"[green]+ Turnarounds:[/green] {turnaround_manager.get_metrics()['active']} active (JFK/EWR/LGA/TEB)")
 
     # Create arrival scheduler for staggered arrivals
     from atcsim.demo.arrival_scheduler import ArrivalScheduler, ArrivalSchedulerConfig

@@ -9,14 +9,14 @@ from typing import Dict
 
 
 # =============================================================================
-# COORDINATE BOUNDS (NY TRACON area - JFK, LGA, EWR)
+# COORDINATE BOUNDS (NY TRACON area - Extended for 7 airports)
 # =============================================================================
 
-# Centered on the four airports (JFK/LGA/EWR/TEB)
+# Extended to include all 7 airports (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
 LAT_MIN: float = 40.55
-LAT_MAX: float = 40.90  # Extended to include TEB
-LON_MIN: float = -74.24
-LON_MAX: float = -73.64
+LAT_MAX: float = 41.10  # Extended north for KHPN
+LON_MIN: float = -74.35  # Extended west for KCDW
+LON_MAX: float = -73.35  # Extended east for KFRG
 
 # Airport reference points
 JFK_LAT: float = 40.6413
@@ -31,12 +31,24 @@ EWR_LON: float = -74.1745
 TEB_LAT: float = 40.8501
 TEB_LON: float = -74.0608
 
+HPN_LAT: float = 41.0670
+HPN_LON: float = -73.7076
+
+FRG_LAT: float = 40.7288
+FRG_LON: float = -73.4134
+
+CDW_LAT: float = 40.8752
+CDW_LON: float = -74.2814
+
 # All airports for rendering
 AIRPORTS: dict[str, tuple[float, float, str]] = {
     "JFK": (JFK_LAT, JFK_LON, "[JFK]"),
     "LGA": (LGA_LAT, LGA_LON, "[LGA]"),
     "EWR": (EWR_LAT, EWR_LON, "[EWR]"),
     "TEB": (TEB_LAT, TEB_LON, "[TEB]"),
+    "HPN": (HPN_LAT, HPN_LON, "[HPN]"),
+    "FRG": (FRG_LAT, FRG_LON, "[FRG]"),
+    "CDW": (CDW_LAT, CDW_LON, "[CDW]"),
 }
 
 

@@ -324,7 +324,11 @@ class RadarScope:
             )
             targets.append(target)
 
-        # Draw targets (symbols first, then data blocks to avoid overlap)
+        # Draw data blocks first, then symbols on top so aircraft are always visible
+        for target in targets:
+            self._draw_data_block(target)
+
+        # Draw symbols last so they appear on top of any overlapping data blocks
         for target in targets:
             # Use conflict color if in conflict
             color = COLOR_CONFLICT if target.is_conflict else target.color
@@ -332,10 +336,6 @@ class RadarScope:
                 color = COLOR_EMERGENCY
 
             self._plot(target.x, target.y, target.symbol, color)
-
-        # Draw data blocks (on second pass to layer on top)
-        for target in targets:
-            self._draw_data_block(target)
 
         # Convert canvas to Rich Text
         return self._canvas_to_panel()
@@ -358,7 +358,7 @@ class RadarScope:
 
         return Panel(
             text,
-            title="NY TRACON (JFK/LGA/EWR)",
+            title="NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)",
             border_style="green",
             padding=(0, 0),
             expand=True,

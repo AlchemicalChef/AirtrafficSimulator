@@ -39,6 +39,15 @@ from atcsim.navigation.procedure import (
     create_teb_sids,
     create_teb_stars,
     create_teb_approaches,
+    create_hpn_sids,
+    create_hpn_stars,
+    create_hpn_approaches,
+    create_frg_sids,
+    create_frg_stars,
+    create_frg_approaches,
+    create_cdw_sids,
+    create_cdw_stars,
+    create_cdw_approaches,
 )
 
 
@@ -170,6 +179,36 @@ class NavigationDatabase:
             self.add_star(star)
 
         for approach in create_teb_approaches().values():
+            self.add_approach(approach)
+
+        # Load HPN procedures (Westchester County - Corporate Aviation)
+        for sid in create_hpn_sids().values():
+            self.add_sid(sid)
+
+        for star in create_hpn_stars().values():
+            self.add_star(star)
+
+        for approach in create_hpn_approaches().values():
+            self.add_approach(approach)
+
+        # Load FRG procedures (Republic Airport - GA/Flight Training)
+        for sid in create_frg_sids().values():
+            self.add_sid(sid)
+
+        for star in create_frg_stars().values():
+            self.add_star(star)
+
+        for approach in create_frg_approaches().values():
+            self.add_approach(approach)
+
+        # Load CDW procedures (Essex County/Caldwell - GA)
+        for sid in create_cdw_sids().values():
+            self.add_sid(sid)
+
+        for star in create_cdw_stars().values():
+            self.add_star(star)
+
+        for approach in create_cdw_approaches().values():
             self.add_approach(approach)
 
         # Create some sample airways

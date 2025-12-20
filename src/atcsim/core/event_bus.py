@@ -87,6 +87,20 @@ class EventType(Enum):
     MAINTENANCE_REQUIRED = auto()
     IROPS_DECLARED = auto()
 
+    # Flow Management events (workload-triggered)
+    WORKLOAD_HIGH = auto()  # Controller entered HIGH workload
+    WORKLOAD_OVERLOAD = auto()  # Controller entered OVERLOAD
+    WORKLOAD_NORMAL = auto()  # Workload returned to OPTIMAL/UNDERLOAD
+    MIT_ISSUED = auto()  # Miles-in-trail restriction issued
+    MIT_CANCELLED = auto()  # Miles-in-trail restriction cancelled
+    HOLDING_ISSUED = auto()  # Holding instructions issued
+    AAR_REDUCED = auto()  # Airport acceptance rate reduced
+    AAR_RESTORED = auto()  # Airport acceptance rate restored
+
+    # Go-around events (safety-triggered)
+    GO_AROUND_INITIATED = auto()  # Aircraft executing go-around
+    GO_AROUND_COMPLETE = auto()  # Aircraft re-sequenced after go-around
+
     # Agent events
     AGENT_DECISION_REQUESTED = auto()
     AGENT_DECISION_RECEIVED = auto()

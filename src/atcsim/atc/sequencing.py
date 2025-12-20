@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 from enum import Enum, auto
 from typing import Optional, Callable
 from collections import deque
@@ -388,15 +388,48 @@ class ArrivalSequencer:
         callsign: str,
         holding_fix: str,
         expect_approach_time: Optional[datetime] = None,
+        reason: str = "",
+        efc_minutes: Optional[float] = None,
     ) -> Optional[SequenceEntry]:
-        """Put aircraft in holding pattern."""
+        """
+        Put aircraft in holding pattern.
+
+        Per FAA Order 7110.65:
+            - Advise pilots of delay reason when known
+            - Provide expect approach/further clearance time when possible
+
+        Args:
+            callsign: Aircraft callsign
+            holding_fix: Fix/waypoint for holding
+            expect_approach_time: Expected approach time (datetime)
+            reason: Reason for hold (traffic, flow control, weather, etc.)
+            efc_minutes: Expect further clearance in N minutes (alternative to EAT)
+
+        Returns:
+            SequenceEntry if aircraft found, None otherwise
+        """
         entry = self._entries.get(callsign)
         if entry:
             entry.status = SequenceStatus.HOLDING
             entry.holding_fix = holding_fix
+            entry.holding_pattern_entries = 0
+
+            # Set expect time from EAT or EFC
             if expect_approach_time:
                 entry.estimated_time = expect_approach_time
-            logger.info(f"{callsign} holding at {holding_fix}")
+            elif efc_minutes is not None:
+                entry.estimated_time = datetime.now(timezone.utc) + timedelta(
+                    minutes=efc_minutes
+                )
+
+            # Log with FAA-compliant detail
+            efc_str = ""
+            if entry.estimated_time:
+                efc_str = f", EFC {entry.estimated_time.strftime('%H%M')}Z"
+
+            reason_str = f" ({reason})" if reason else ""
+            logger.info(f"{callsign} holding at {holding_fix}{reason_str}{efc_str}")
+
         return entry
 
     def remove_from_sequence(self, callsign: str) -> Optional[SequenceEntry]:
