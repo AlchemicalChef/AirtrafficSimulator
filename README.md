@@ -1,7 +1,8 @@
 # ATC Simulator
 
-A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude or some other local model for the individual actor. 
-This is based off of the NASA/FAA FACET Program from the 90s. The development of that program was constrained by the technology of the time, this is me trying to see if it's possible to implement the original ideas with modern infrastructure. 
+A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude or other LLMs for individual actors.
+
+Based on the NASA/FAA FACET Program from the 90s. The development of that program was constrained by the technology of the time—this is an attempt to implement the original ideas with modern infrastructure.
 
 ## Features
 
@@ -10,11 +11,14 @@ This is based off of the NASA/FAA FACET Program from the 90s. The development of
 - **Real FAA Data**: Airports, procedures, weather, and NOTAMs from official sources (NASR, CIFP)
 - **High-Fidelity Physics**: Realistic atmospheric modeling and aircraft performance via OpenAP
 - **Configurable Time Scale**: Run real-time or accelerated (up to 100x)
+- **237 Aircraft Fleet**: Diverse fleet across 7 NY Metro airports with 30 aircraft types
 
 ### Air Traffic Control
 - **Separation Management**: FAA 7110.65 compliant radar and wake turbulence separation
 - **Sequencing & Flow Control**: Arrival/departure sequencing with traffic flow management
-- **TCAS Modeling**: Collision avoidance system simulation
+- **Workload-Based Flow Management**: Per FAA 7210.3, controller workload triggers MIT restrictions, AAR reduction, and holding—not go-arounds
+- **Go-Around Management**: Safety-based missed approaches only (unstable approach, runway incursion, wind shear, visibility)
+- **TCAS Modeling**: Collision avoidance system simulation with RA/TA advisories
 - **Safety Alerts**: MSAW, conflict detection, and equipment reliability modeling
 - **ATIS Generation**: Automatic terminal information service
 
@@ -72,9 +76,9 @@ python -m atcsim.main
 ```
 
 This runs a demo simulation with:
-- JFK Airport fully modeled
-- 3 demo aircraft (departing, arriving, and in cruise)
-- Live display of aircraft positions and status
+- All 7 NY Metro airports fully modeled (KJFK, KEWR, KLGA, KTEB, KHPN, KFRG, KCDW)
+- 237 aircraft across all flight phases
+- Live display of aircraft positions and controller workload
 - 20x time acceleration
 
 ## Project Structure
@@ -84,7 +88,7 @@ src/atcsim/
 ├── core/           # Simulation engine, time management, event bus
 ├── entities/       # Aircraft, airports, flight plans, clearances
 ├── physics/        # Atmospheric model, aircraft performance (OpenAP)
-├── atc/            # Separation, sequencing, flow control, TCAS, safety alerts
+├── atc/            # Separation, sequencing, flow control, TCAS, go-around, workload
 ├── navigation/     # Navigation database, waypoints, procedures, FMS
 ├── agents/         # BDI agents, crew scheduling, aircraft scheduling
 ├── comms/          # Radio communications, heterodyne detection
@@ -106,14 +110,41 @@ data/
 
 ## MVP Scope
 
-The initial MVP focuses on the NYC metro corridor:
+The initial MVP covers the complete NY Metro corridor (N90 TRACON):
 
-| Airport | ICAO | Description |
-|---------|------|-------------|
-| John F. Kennedy International | KJFK | Major international hub |
-| LaGuardia | KLGA | Domestic hub |
-| Newark Liberty International | KEWR | Major international hub |
-| Teterboro | KTEB | GA/Business aviation |
+| Airport | ICAO | Aircraft | Description |
+|---------|------|----------|-------------|
+| John F. Kennedy International | KJFK | 50 | Major international hub - widebodies + domestic |
+| Newark Liberty International | KEWR | 45 | United hub - international + domestic |
+| LaGuardia | KLGA | 35 | Delta hub - domestic narrowbodies (perimeter rule) |
+| Teterboro | KTEB | 25 | Busiest GA airport - corporate jets |
+| Westchester County | KHPN | 20 | Corporate + regional commercial |
+| Republic (Farmingdale) | KFRG | 15 | GA + flight training |
+| Essex County (Caldwell) | KCDW | 10 | Small GA |
+
+### Fleet Composition
+
+**30 Aircraft Types** across 5 categories:
+- **Domestic**: B738, A320, B739, A321, E175, CRJ9, E190
+- **International**: B77W, A359, B789, B788, B744, A388, B763
+- **Cargo**: B77L, MD11, B763
+- **Corporate**: GLF5, GLF6, GLF7, C750, CL35, CL30, E55P, E545, C56X, PC12
+- **GA**: C172, C182, BE36, PA28, PA34, SR22
+
+**26 Airlines**: AAL, UAL, DAL, SWA, JBU, ASA, NKS, FFT, BAW, DLH, AFR, KLM, UAE, SIA, CPA, ANA, JAL, QFA, VIR, IBE, SKW, RPA, ENY, PDT, AWI, FDX, UPS, EJA, LXJ
+
+## FAA Regulatory Compliance
+
+The simulation implements key FAA regulations:
+
+| Regulation | Implementation |
+|------------|----------------|
+| **FAA 7110.65** | Separation standards, phraseology, missed approach procedures |
+| **FAA 7210.3** | Facility operations, TMU workload management, AAR/GDP |
+| **AC 120-71A** | Stabilized approach criteria for go-around assessment |
+| **Part 117** | Flight/duty time limitations for crew scheduling |
+
+**Key Design Decision**: Go-arounds are triggered ONLY by safety conditions (unstable approach, runway incursion, wind shear, visibility). Controller workload is managed through proactive flow control (MIT, holding, AAR reduction, GDP)—never by forcing aircraft to go around.
 
 ## Technology Stack
 
@@ -139,7 +170,7 @@ uv run pytest --cov=src/atcsim
 uv run pytest tests/unit/test_engine.py
 ```
 
-**Test Coverage:** 2,129 tests | 56% code coverage
+**Test Coverage:** 2,216 tests | 50% code coverage
 
 ### Code Quality
 
