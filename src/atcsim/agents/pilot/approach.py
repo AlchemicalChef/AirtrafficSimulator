@@ -10,12 +10,19 @@ Implements TLA+ StabilizedApproach properties:
 - CrosswindLimitsRespected: wind limits enforced
 
 Correspondence: specs/tla/StabilizedApproach.tla
+
+AC 120-71A Compliance:
+- Stabilized approach gates enforced at 1000ft IMC / 500ft VMC
+- Mandatory go-around for unstable approaches below gate
+- All stabilization criteria tracked and logged
 """
 
 from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
+from datetime import datetime
+from enum import Enum, auto
 from typing import Callable, Optional, TYPE_CHECKING
 
 from atcsim.core.probabilistic import ProbabilisticSampler
@@ -32,6 +39,342 @@ if TYPE_CHECKING:
 
 
 logger = logging.getLogger(__name__)
+
+
+# =============================================================================
+# AC 120-71A STABILIZED APPROACH GATE ENFORCEMENT
+# =============================================================================
+
+
+class GateComplianceStatus(Enum):
+    """Compliance status for stabilized approach gate per AC 120-71A."""
+
+    COMPLIANT = auto()  # Met all criteria at gate
+    NON_COMPLIANT_CONTINUED = auto()  # Failed but continued (violation)
+    GO_AROUND_INITIATED = auto()  # Unstable, executed go-around (proper response)
+    ABOVE_GATE = auto()  # Aircraft still above gate altitude
+    EXEMPTED = auto()  # Valid exemption (e.g., visual approach)
+
+
+@dataclass
+class StabilizationCriterion:
+    """Individual stabilization criterion per AC 120-71A."""
+
+    name: str
+    met: bool
+    actual_value: float
+    limit_value: float
+    unit: str
+    notes: str = ""
+
+    def __str__(self) -> str:
+        status = "OK" if self.met else "FAIL"
+        return f"{self.name}: {self.actual_value:.1f}{self.unit} ({status})"
+
+
+@dataclass
+class GateCrossingEvent:
+    """
+    Records when aircraft crosses a stabilization gate per AC 120-71A.
+
+    AC 120-71A requires:
+    - 1000ft AGL gate for IMC approaches
+    - 500ft AGL gate for VMC approaches
+    - All stabilization criteria met at gate crossing
+    """
+
+    callsign: str
+    gate_altitude_ft: float  # 1000 or 500 typically
+    actual_altitude_ft: float  # AGL at assessment
+    timestamp: datetime
+    is_imc: bool
+    runway: str
+
+    # Gate assessment results
+    criteria_met: list[StabilizationCriterion] = field(default_factory=list)
+    all_criteria_passed: bool = False
+    compliance_status: GateComplianceStatus = GateComplianceStatus.ABOVE_GATE
+
+    # Critical values at gate crossing
+    airspeed_deviation_kts: float = 0.0
+    vertical_speed_fpm: float = 0.0
+    glideslope_deviation_dots: float = 0.0
+    localizer_deviation_dots: float = 0.0
+
+    # Configuration state
+    gear_down: bool = False
+    flaps_landing: bool = False
+    speedbrake_stowed: bool = True
+    thrust_stabilized: bool = True
+
+    def get_failed_criteria(self) -> list[str]:
+        """Get list of criteria that were not met at gate."""
+        return [c.name for c in self.criteria_met if not c.met]
+
+    def get_summary(self) -> str:
+        """Get summary string for gate crossing event."""
+        status = "STABLE" if self.all_criteria_passed else "UNSTABLE"
+        failed = self.get_failed_criteria()
+        if failed:
+            return f"{self.callsign} {status} at {self.gate_altitude_ft:.0f}ft: {', '.join(failed)}"
+        return f"{self.callsign} {status} at {self.gate_altitude_ft:.0f}ft gate"
+
+
+@dataclass
+class StabilizedApproachEnforcer:
+    """
+    Enforces stabilized approach gates per AC 120-71A.
+
+    AC 120-71A Advisory Circular specifies:
+    - Flight crew procedures for approach and landing
+    - Stabilized approach criteria
+    - Gate altitudes (1000ft IMC / 500ft VMC)
+    - Required go-around for non-compliance
+
+    This class tracks gate crossings and enforces compliance.
+    """
+
+    # Gate configurations per AC 120-71A
+    IMC_GATE_FT: float = 1000.0
+    VMC_GATE_FT: float = 500.0
+
+    # Speed limits (Vref relative)
+    MAX_SPEED_FAST_KTS: float = 10.0  # Vref + 10 max
+    MAX_SPEED_SLOW_KTS: float = 5.0  # Vref - 5 max
+
+    # Vertical speed limits
+    MAX_SINK_RATE_FPM: float = 1000.0  # 1000 fpm max for stable
+
+    # Navigation limits
+    MAX_GLIDESLOPE_DOTS: float = 1.0  # 1 dot max deviation
+    MAX_LOCALIZER_DOTS: float = 1.0  # 1 dot max deviation
+
+    # Statistics tracking
+    gate_crossings: list[GateCrossingEvent] = field(default_factory=list)
+    compliant_crossings: int = 0
+    non_compliant_continued: int = 0
+    go_arounds_initiated: int = 0
+
+    def assess_at_gate(
+        self,
+        callsign: str,
+        runway: str,
+        altitude_agl_ft: float,
+        is_imc: bool,
+        airspeed_deviation_kts: float,
+        vertical_speed_fpm: float,
+        glideslope_deviation_dots: float,
+        localizer_deviation_dots: float,
+        gear_down: bool,
+        flaps_landing: bool,
+        speedbrake_stowed: bool = True,
+        thrust_stabilized: bool = True,
+        vref: float = 135.0,
+    ) -> GateCrossingEvent:
+        """
+        Assess stabilization criteria at gate crossing per AC 120-71A.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            altitude_agl_ft: Current altitude AGL in feet
+            is_imc: Whether conditions are IMC
+            airspeed_deviation_kts: Speed deviation from target (+ = fast)
+            vertical_speed_fpm: Vertical speed (negative = descending)
+            glideslope_deviation_dots: GS deviation (+ = above)
+            localizer_deviation_dots: LOC deviation (+ = right)
+            gear_down: Landing gear extended
+            flaps_landing: Flaps in landing configuration
+            speedbrake_stowed: Speed brakes retracted
+            thrust_stabilized: Thrust stable for approach
+
+        Returns:
+            GateCrossingEvent with complete assessment
+        """
+        gate_altitude = self.IMC_GATE_FT if is_imc else self.VMC_GATE_FT
+
+        # Build criteria list
+        criteria = []
+
+        # Speed criterion - per AC 120-71A, Vref +10/-5 typically
+        speed_met = -self.MAX_SPEED_SLOW_KTS <= airspeed_deviation_kts <= self.MAX_SPEED_FAST_KTS
+        criteria.append(StabilizationCriterion(
+            name="Speed",
+            met=speed_met,
+            actual_value=airspeed_deviation_kts,
+            limit_value=self.MAX_SPEED_FAST_KTS,
+            unit=" kts deviation",
+            notes=f"Vref +{self.MAX_SPEED_FAST_KTS:.0f}/-{self.MAX_SPEED_SLOW_KTS:.0f}" if not speed_met else "",
+        ))
+
+        # Sink rate criterion
+        sink_rate = abs(vertical_speed_fpm)
+        sink_met = sink_rate <= self.MAX_SINK_RATE_FPM
+        criteria.append(StabilizationCriterion(
+            name="Sink Rate",
+            met=sink_met,
+            actual_value=sink_rate,
+            limit_value=self.MAX_SINK_RATE_FPM,
+            unit=" fpm",
+            notes=f"Max {self.MAX_SINK_RATE_FPM:.0f} fpm" if not sink_met else "",
+        ))
+
+        # Glideslope criterion
+        gs_deviation = abs(glideslope_deviation_dots)
+        gs_met = gs_deviation <= self.MAX_GLIDESLOPE_DOTS
+        criteria.append(StabilizationCriterion(
+            name="Glideslope",
+            met=gs_met,
+            actual_value=gs_deviation,
+            limit_value=self.MAX_GLIDESLOPE_DOTS,
+            unit=" dots",
+        ))
+
+        # Localizer criterion
+        loc_deviation = abs(localizer_deviation_dots)
+        loc_met = loc_deviation <= self.MAX_LOCALIZER_DOTS
+        criteria.append(StabilizationCriterion(
+            name="Localizer",
+            met=loc_met,
+            actual_value=loc_deviation,
+            limit_value=self.MAX_LOCALIZER_DOTS,
+            unit=" dots",
+        ))
+
+        # Gear criterion
+        criteria.append(StabilizationCriterion(
+            name="Landing Gear",
+            met=gear_down,
+            actual_value=1.0 if gear_down else 0.0,
+            limit_value=1.0,
+            unit="",
+            notes="DOWN required" if not gear_down else "",
+        ))
+
+        # Flaps criterion
+        criteria.append(StabilizationCriterion(
+            name="Flaps",
+            met=flaps_landing,
+            actual_value=1.0 if flaps_landing else 0.0,
+            limit_value=1.0,
+            unit="",
+            notes="LANDING required" if not flaps_landing else "",
+        ))
+
+        # Speedbrake criterion
+        criteria.append(StabilizationCriterion(
+            name="Speedbrake",
+            met=speedbrake_stowed,
+            actual_value=1.0 if speedbrake_stowed else 0.0,
+            limit_value=1.0,
+            unit="",
+            notes="STOWED required" if not speedbrake_stowed else "",
+        ))
+
+        # Thrust criterion
+        criteria.append(StabilizationCriterion(
+            name="Thrust",
+            met=thrust_stabilized,
+            actual_value=1.0 if thrust_stabilized else 0.0,
+            limit_value=1.0,
+            unit="",
+            notes="STABILIZED required" if not thrust_stabilized else "",
+        ))
+
+        # Check all criteria
+        all_passed = all(c.met for c in criteria)
+
+        # Determine compliance status
+        if altitude_agl_ft > gate_altitude:
+            status = GateComplianceStatus.ABOVE_GATE
+        elif all_passed:
+            status = GateComplianceStatus.COMPLIANT
+            self.compliant_crossings += 1
+        else:
+            # Initially mark as non-compliant - caller decides if go-around occurs
+            status = GateComplianceStatus.NON_COMPLIANT_CONTINUED
+
+        event = GateCrossingEvent(
+            callsign=callsign,
+            gate_altitude_ft=gate_altitude,
+            actual_altitude_ft=altitude_agl_ft,
+            timestamp=datetime.now(),
+            is_imc=is_imc,
+            runway=runway,
+            criteria_met=criteria,
+            all_criteria_passed=all_passed,
+            compliance_status=status,
+            airspeed_deviation_kts=airspeed_deviation_kts,
+            vertical_speed_fpm=vertical_speed_fpm,
+            glideslope_deviation_dots=glideslope_deviation_dots,
+            localizer_deviation_dots=localizer_deviation_dots,
+            gear_down=gear_down,
+            flaps_landing=flaps_landing,
+            speedbrake_stowed=speedbrake_stowed,
+            thrust_stabilized=thrust_stabilized,
+        )
+
+        self.gate_crossings.append(event)
+
+        # Log the gate crossing
+        if all_passed:
+            logger.info(f"AC 120-71A: {callsign} STABILIZED at {gate_altitude:.0f}ft gate on {runway}")
+        else:
+            failed = event.get_failed_criteria()
+            logger.warning(
+                f"AC 120-71A: {callsign} UNSTABLE at {gate_altitude:.0f}ft gate on {runway}: "
+                f"{', '.join(failed)}"
+            )
+
+        return event
+
+    def record_go_around(self, callsign: str) -> None:
+        """Record that aircraft initiated go-around (proper response to unstable)."""
+        # Find most recent gate crossing for this callsign
+        for event in reversed(self.gate_crossings):
+            if event.callsign == callsign:
+                if event.compliance_status == GateComplianceStatus.NON_COMPLIANT_CONTINUED:
+                    event.compliance_status = GateComplianceStatus.GO_AROUND_INITIATED
+                    self.go_arounds_initiated += 1
+                    # Only decrement if counter is positive
+                    if self.non_compliant_continued > 0:
+                        self.non_compliant_continued -= 1
+                    logger.info(
+                        f"AC 120-71A: {callsign} initiated go-around (proper response)"
+                    )
+                break
+
+    def record_continued_unstable(self, callsign: str) -> None:
+        """Record that aircraft continued unstable approach (violation)."""
+        for event in reversed(self.gate_crossings):
+            if event.callsign == callsign:
+                if event.compliance_status == GateComplianceStatus.NON_COMPLIANT_CONTINUED:
+                    self.non_compliant_continued += 1
+                    logger.error(
+                        f"AC 120-71A VIOLATION: {callsign} continued unstable below gate"
+                    )
+                break
+
+    def get_statistics(self) -> dict:
+        """Get enforcement statistics."""
+        total = self.compliant_crossings + self.non_compliant_continued + self.go_arounds_initiated
+        compliance_rate = (self.compliant_crossings / total * 100) if total > 0 else 100.0
+
+        return {
+            "total_gate_crossings": total,
+            "compliant": self.compliant_crossings,
+            "non_compliant_continued": self.non_compliant_continued,
+            "go_arounds_initiated": self.go_arounds_initiated,
+            "compliance_rate_percent": compliance_rate,
+            "recent_events": [e.get_summary() for e in self.gate_crossings[-5:]],
+        }
+
+    def get_violations(self) -> list[GateCrossingEvent]:
+        """Get all gate crossing events that were violations."""
+        return [
+            e for e in self.gate_crossings
+            if e.compliance_status == GateComplianceStatus.NON_COMPLIANT_CONTINUED
+        ]
 
 
 # Stabilization criteria constants (from TLA+ spec)
@@ -433,3 +776,471 @@ class ApproachHandler:
         weight_correction = max(0, (weight_kg - base_weight) / 2000)
 
         return vref_base + weight_correction
+
+
+# =============================================================================
+# PILOT PROCEDURE ENFORCEMENT (V-Speeds, Gear, Flaps)
+# =============================================================================
+
+
+class VSpeedType(Enum):
+    """Aircraft V-speeds for procedure enforcement."""
+
+    V1 = auto()  # Takeoff decision speed
+    VR = auto()  # Rotation speed
+    V2 = auto()  # Takeoff safety speed
+    VREF = auto()  # Landing reference speed
+    VAPP = auto()  # Approach speed (Vref + wind correction)
+    VFE = auto()  # Maximum flap extended speed
+    VLO = auto()  # Maximum gear operating speed
+    VLE = auto()  # Maximum gear extended speed
+    VS0 = auto()  # Stall speed in landing config
+    VS1 = auto()  # Stall speed in clean config
+    VMO = auto()  # Maximum operating speed
+    VMCA = auto()  # Minimum control speed in air
+
+
+class FlapSetting(Enum):
+    """Standard flap settings."""
+
+    RETRACTED = 0
+    FLAPS_1 = 1
+    FLAPS_5 = 5
+    FLAPS_10 = 10
+    FLAPS_15 = 15
+    FLAPS_20 = 20
+    FLAPS_25 = 25
+    FLAPS_30 = 30
+    FLAPS_40 = 40
+
+
+class GearPosition(Enum):
+    """Landing gear positions."""
+
+    UP = auto()
+    IN_TRANSIT = auto()
+    DOWN = auto()
+
+
+class ProcedureViolationType(Enum):
+    """Types of pilot procedure violations."""
+
+    OVERSPEED = auto()  # Exceeded VMO/MMO
+    FLAP_OVERSPEED = auto()  # Exceeded VFE for flap setting
+    GEAR_OVERSPEED = auto()  # Exceeded VLO/VLE
+    UNSTABILIZED = auto()  # Failed to meet stabilization criteria
+    GEAR_NOT_DOWN = auto()  # Gear not down at required altitude
+    FLAPS_NOT_SET = auto()  # Flaps not in landing config
+    BELOW_VREF = auto()  # Speed below Vref
+    V1_EXCEEDED = auto()  # Continued takeoff after V1 call
+
+
+@dataclass
+class VSpeedProfile:
+    """V-speed profile for an aircraft type."""
+
+    aircraft_type: str
+    weight_kg: float
+
+    # Takeoff speeds (calculated based on weight)
+    v1: float = 130.0
+    vr: float = 135.0
+    v2: float = 140.0
+
+    # Approach speeds
+    vref: float = 130.0
+    vapp: float = 135.0  # Vref + wind correction
+
+    # Structural limits
+    vfe: dict[int, float] = field(default_factory=dict)  # Flap -> speed
+    vlo: float = 250.0  # Gear operating speed
+    vle: float = 280.0  # Gear extended speed
+
+    # Clean/dirty stall speeds
+    vs0: float = 105.0  # Landing config
+    vs1: float = 120.0  # Clean config
+
+    # Operating limits
+    vmo: float = 340.0  # Max operating speed (IAS)
+    mmo: float = 0.82  # Max Mach number
+
+    def calculate_vapp(
+        self,
+        headwind: float = 0.0,
+        gust: float = 0.0,
+    ) -> float:
+        """
+        Calculate approach speed per standard additive corrections.
+
+        Standard: Vref + 1/2 headwind + full gust (max +20)
+
+        Args:
+            headwind: Headwind component in knots
+            gust: Gust factor in knots
+
+        Returns:
+            Calculated Vapp
+        """
+        additive = (headwind / 2) + gust
+        additive = min(20, additive)  # Cap at 20 knots
+        return self.vref + additive
+
+
+@dataclass
+class ProcedureViolation:
+    """Record of a pilot procedure violation."""
+
+    callsign: str
+    violation_type: ProcedureViolationType
+    timestamp: datetime
+
+    # Details
+    current_value: float = 0.0
+    limit_value: float = 0.0
+    altitude_ft: float = 0.0
+    phase: str = ""  # TAKEOFF, CLIMB, CRUISE, DESCENT, APPROACH, LANDING
+
+    # Severity
+    safety_critical: bool = False
+    notes: str = ""
+
+
+@dataclass
+class PilotProcedureEnforcer:
+    """
+    Enforces pilot procedures for V-speeds, gear, and flaps.
+
+    Validates that pilots follow proper procedures for:
+    - Takeoff V-speeds (V1, VR, V2)
+    - Approach speeds (Vref, Vapp)
+    - Flap extension limits (VFE)
+    - Gear extension limits (VLO, VLE)
+    - Configuration requirements at altitude gates
+
+    This is part of the flight crew standard operating procedures (SOPs)
+    required for safe operations.
+    """
+
+    callsign: str = ""
+    aircraft_type: str = ""
+
+    # V-speed profile
+    v_speeds: Optional[VSpeedProfile] = None
+
+    # Current state
+    current_flaps: FlapSetting = FlapSetting.RETRACTED
+    current_gear: GearPosition = GearPosition.UP
+    current_speed_kts: float = 250.0
+    current_mach: float = 0.0
+    current_altitude_ft: float = 10000.0
+
+    # Violation tracking
+    violations: list[ProcedureViolation] = field(default_factory=list)
+    warnings_issued: int = 0
+    violations_count: int = 0
+
+    # Configuration gates
+    GEAR_EXTENSION_GATE_FT: float = 2500.0  # Gear must be down by this altitude
+    FLAPS_LANDING_GATE_FT: float = 1500.0  # Landing flaps by this altitude
+
+    def initialize_v_speeds(
+        self,
+        aircraft_type: str,
+        weight_kg: float,
+    ) -> VSpeedProfile:
+        """
+        Initialize V-speed profile for aircraft type and weight.
+
+        Args:
+            aircraft_type: Aircraft type code
+            weight_kg: Current weight in kg
+
+        Returns:
+            VSpeedProfile for the aircraft
+        """
+        # Calculate Vref using ApproachHandler's static method
+        vref = ApproachHandler.calculate_vref(aircraft_type, weight_kg)
+
+        # VFE limits by flap setting (simplified)
+        vfe_limits = {
+            1: 230, 5: 220, 10: 210, 15: 200,
+            20: 185, 25: 180, 30: 170, 40: 160,
+        }
+
+        profile = VSpeedProfile(
+            aircraft_type=aircraft_type,
+            weight_kg=weight_kg,
+            vref=vref,
+            vapp=vref + 5,  # Default +5 for approach
+            vfe=vfe_limits,
+        )
+
+        self.v_speeds = profile
+        self.aircraft_type = aircraft_type
+        return profile
+
+    def check_speed_limits(
+        self,
+        current_speed_kts: float,
+        current_mach: float,
+        current_flaps: FlapSetting,
+        phase: str = "",
+    ) -> list[ProcedureViolation]:
+        """
+        Check current speed against limits.
+
+        Args:
+            current_speed_kts: Current indicated airspeed in knots
+            current_mach: Current Mach number
+            current_flaps: Current flap setting
+            phase: Current flight phase
+
+        Returns:
+            List of violations (empty if none)
+        """
+        violations = []
+        now = datetime.now()
+
+        if not self.v_speeds:
+            return violations
+
+        # Check VMO/MMO
+        if current_speed_kts > self.v_speeds.vmo:
+            violation = ProcedureViolation(
+                callsign=self.callsign,
+                violation_type=ProcedureViolationType.OVERSPEED,
+                timestamp=now,
+                current_value=current_speed_kts,
+                limit_value=self.v_speeds.vmo,
+                altitude_ft=self.current_altitude_ft,
+                phase=phase,
+                safety_critical=current_speed_kts > self.v_speeds.vmo + 10,
+                notes=f"Exceeded VMO by {current_speed_kts - self.v_speeds.vmo:.0f}kts",
+            )
+            violations.append(violation)
+            self.violations.append(violation)
+            logger.warning(f"OVERSPEED: {self.callsign} at {current_speed_kts}kts (VMO: {self.v_speeds.vmo})")
+
+        # Check MMO
+        if current_mach > self.v_speeds.mmo:
+            violation = ProcedureViolation(
+                callsign=self.callsign,
+                violation_type=ProcedureViolationType.OVERSPEED,
+                timestamp=now,
+                current_value=current_mach,
+                limit_value=self.v_speeds.mmo,
+                altitude_ft=self.current_altitude_ft,
+                phase=phase,
+                safety_critical=True,
+                notes=f"Exceeded MMO: M{current_mach:.2f} vs M{self.v_speeds.mmo:.2f}",
+            )
+            violations.append(violation)
+            self.violations.append(violation)
+
+        # Check VFE for current flap setting
+        flap_value = current_flaps.value
+        if flap_value > 0 and flap_value in self.v_speeds.vfe:
+            vfe_limit = self.v_speeds.vfe[flap_value]
+            if current_speed_kts > vfe_limit:
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.FLAP_OVERSPEED,
+                    timestamp=now,
+                    current_value=current_speed_kts,
+                    limit_value=vfe_limit,
+                    altitude_ft=self.current_altitude_ft,
+                    phase=phase,
+                    safety_critical=True,
+                    notes=f"Exceeded VFE for Flaps {flap_value}: {current_speed_kts}kts > {vfe_limit}kts",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+                logger.error(f"FLAP OVERSPEED: {self.callsign} Flaps {flap_value} at {current_speed_kts}kts")
+
+        self.violations_count += len(violations)
+        return violations
+
+    def check_gear_limits(
+        self,
+        current_speed_kts: float,
+        gear_position: GearPosition,
+    ) -> list[ProcedureViolation]:
+        """
+        Check gear extension speed limits.
+
+        Args:
+            current_speed_kts: Current indicated airspeed
+            gear_position: Current gear position
+
+        Returns:
+            List of violations
+        """
+        violations = []
+        now = datetime.now()
+
+        if not self.v_speeds:
+            return violations
+
+        # Gear operating limit (extending/retracting)
+        if gear_position == GearPosition.IN_TRANSIT:
+            if current_speed_kts > self.v_speeds.vlo:
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.GEAR_OVERSPEED,
+                    timestamp=now,
+                    current_value=current_speed_kts,
+                    limit_value=self.v_speeds.vlo,
+                    altitude_ft=self.current_altitude_ft,
+                    safety_critical=True,
+                    notes=f"Gear operation above VLO: {current_speed_kts}kts > {self.v_speeds.vlo}kts",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+                logger.error(f"GEAR OVERSPEED: {self.callsign} operating gear at {current_speed_kts}kts")
+
+        # Gear extended limit
+        if gear_position == GearPosition.DOWN:
+            if current_speed_kts > self.v_speeds.vle:
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.GEAR_OVERSPEED,
+                    timestamp=now,
+                    current_value=current_speed_kts,
+                    limit_value=self.v_speeds.vle,
+                    altitude_ft=self.current_altitude_ft,
+                    safety_critical=True,
+                    notes=f"Gear extended above VLE: {current_speed_kts}kts > {self.v_speeds.vle}kts",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+
+        self.violations_count += len(violations)
+        return violations
+
+    def check_configuration_gates(
+        self,
+        altitude_agl_ft: float,
+        gear_position: GearPosition,
+        flap_setting: FlapSetting,
+    ) -> list[ProcedureViolation]:
+        """
+        Check configuration at altitude gates per SOP.
+
+        Standard gates:
+        - Gear down by 2500ft AGL
+        - Landing flaps by 1500ft AGL
+
+        Args:
+            altitude_agl_ft: Altitude above ground level
+            gear_position: Current gear position
+            flap_setting: Current flap setting
+
+        Returns:
+            List of violations
+        """
+        violations = []
+        now = datetime.now()
+
+        # Gear gate
+        if altitude_agl_ft <= self.GEAR_EXTENSION_GATE_FT:
+            if gear_position != GearPosition.DOWN:
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.GEAR_NOT_DOWN,
+                    timestamp=now,
+                    current_value=altitude_agl_ft,
+                    limit_value=self.GEAR_EXTENSION_GATE_FT,
+                    altitude_ft=altitude_agl_ft,
+                    phase="APPROACH",
+                    safety_critical=altitude_agl_ft < 1000,
+                    notes=f"Gear not down at {altitude_agl_ft:.0f}ft AGL",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+                logger.warning(f"GEAR WARNING: {self.callsign} gear not down at {altitude_agl_ft:.0f}ft AGL")
+
+        # Flaps gate
+        if altitude_agl_ft <= self.FLAPS_LANDING_GATE_FT:
+            # Check for landing flaps (30 or higher typically)
+            if flap_setting.value < 25:  # Not in landing config
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.FLAPS_NOT_SET,
+                    timestamp=now,
+                    current_value=float(flap_setting.value),
+                    limit_value=25.0,  # Minimum landing flaps
+                    altitude_ft=altitude_agl_ft,
+                    phase="APPROACH",
+                    safety_critical=altitude_agl_ft < 500,
+                    notes=f"Flaps {flap_setting.value} (not landing config) at {altitude_agl_ft:.0f}ft AGL",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+                logger.warning(f"FLAPS WARNING: {self.callsign} not in landing config at {altitude_agl_ft:.0f}ft AGL")
+
+        self.violations_count += len(violations)
+        return violations
+
+    def check_approach_speed(
+        self,
+        current_speed_kts: float,
+        altitude_agl_ft: float,
+    ) -> list[ProcedureViolation]:
+        """
+        Check approach speed relative to Vref.
+
+        Args:
+            current_speed_kts: Current indicated airspeed
+            altitude_agl_ft: Altitude above ground level
+
+        Returns:
+            List of violations
+        """
+        violations = []
+
+        if not self.v_speeds:
+            return violations
+
+        # Check if significantly below Vref in the pattern/approach
+        if altitude_agl_ft < 2000:
+            if current_speed_kts < self.v_speeds.vref - 5:
+                now = datetime.now()
+                violation = ProcedureViolation(
+                    callsign=self.callsign,
+                    violation_type=ProcedureViolationType.BELOW_VREF,
+                    timestamp=now,
+                    current_value=current_speed_kts,
+                    limit_value=self.v_speeds.vref,
+                    altitude_ft=altitude_agl_ft,
+                    phase="APPROACH",
+                    safety_critical=current_speed_kts < self.v_speeds.vref - 10,
+                    notes=f"Below Vref by {self.v_speeds.vref - current_speed_kts:.0f}kts at {altitude_agl_ft:.0f}ft AGL",
+                )
+                violations.append(violation)
+                self.violations.append(violation)
+                logger.warning(f"LOW SPEED: {self.callsign} at {current_speed_kts}kts (Vref: {self.v_speeds.vref})")
+
+        self.violations_count += len(violations)
+        return violations
+
+    def get_statistics(self) -> dict:
+        """Get procedure enforcement statistics."""
+        violation_counts = {}
+        for v in self.violations:
+            vtype = v.violation_type.name
+            violation_counts[vtype] = violation_counts.get(vtype, 0) + 1
+
+        critical_count = sum(1 for v in self.violations if v.safety_critical)
+
+        return {
+            "callsign": self.callsign,
+            "aircraft_type": self.aircraft_type,
+            "total_violations": self.violations_count,
+            "critical_violations": critical_count,
+            "violation_counts": violation_counts,
+            "warnings_issued": self.warnings_issued,
+            "v_speeds": {
+                "vref": self.v_speeds.vref if self.v_speeds else None,
+                "vmo": self.v_speeds.vmo if self.v_speeds else None,
+            } if self.v_speeds else None,
+        }

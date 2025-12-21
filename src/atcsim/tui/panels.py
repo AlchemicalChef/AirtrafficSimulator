@@ -577,11 +577,13 @@ def create_side_panels(
     turnaround_manager: Optional["DemoTurnaroundManager"] = None,
     validation: Optional[Any] = None,
     runway_ops: Optional[RunwayOpsData] = None,
+    compliance_ops: Optional["ComplianceOpsData"] = None,
 ) -> Layout:
     """
     Create the combined side panels layout.
 
-    Stacks controller, crew, ground ops, FAA compliance, and runway ops panels.
+    Stacks controller, crew, ground ops, FAA compliance, runway ops,
+    and compliance operations panels.
 
     Args:
         controllers: List of controller agents
@@ -589,6 +591,7 @@ def create_side_panels(
         turnaround_manager: Optional turnaround manager
         validation: Optional validation collector for FAA compliance
         runway_ops: Optional runway operations data
+        compliance_ops: Optional extended compliance operations data
 
     Returns:
         Rich Layout containing all side panels
@@ -597,11 +600,12 @@ def create_side_panels(
 
     # Use fixed sizes to prevent jumping
     layout.split_column(
-        Layout(create_controller_panel(controllers), name="controllers", size=7),
+        Layout(create_controller_panel(controllers), name="controllers", size=6),
         Layout(create_crew_panel(crew_scheduler), name="crew", size=4),
-        Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=10),
-        Layout(create_runway_ops_panel(runway_ops), name="runway_ops", size=12),
-        Layout(create_faa_compliance_panel(validation), name="faa", size=10),
+        Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=8),
+        Layout(create_runway_ops_panel(runway_ops), name="runway_ops", size=10),
+        Layout(create_compliance_ops_panel(compliance_ops), name="compliance_ops", size=10),
+        Layout(create_faa_compliance_panel(validation), name="faa", size=8),
     )
 
     return layout
@@ -947,5 +951,220 @@ def create_emergency_comms_panel(
         text,
         title="[bold red]⚠ EMERGENCY COMMUNICATIONS[/bold red]",
         border_style="red",
+        padding=(0, 1),
+    )
+
+
+# =============================================================================
+# COMPLIANCE OPERATIONS PANEL (Extended FAA 7110.65 Features)
+# =============================================================================
+
+
+@dataclass
+class ComplianceOpsData:
+    """
+    Extended compliance operations data for TUI display.
+
+    Displays the new FAA 7110.65 compliance features:
+    - EDCT/Ground Stop (5-7)
+    - Emergency Landing Priority (10-1-1)
+    - Handoff Acceptance (2-1-17)
+    - Stabilized Approach (AC 120-71A)
+    - Hold-Short Escalation (2-1-20)
+    - Weather/ATIS (3-2-1)
+    - Pilot Procedures
+    """
+
+    # EDCT/TFM (7110.65 5-7)
+    active_edcts: list[tuple[str, str, float]] = None  # (callsign, edct_time, delay_min)
+    active_ground_stops: list[str] = None  # Destination airports
+    edct_compliance_rate: float = 100.0
+    blocked_departures: int = 0
+
+    # Emergency Landing Priority (7110.65 10-1-1)
+    emergency_queue: list[tuple[str, str, int]] = None  # (callsign, priority_level, position)
+    aircraft_resequenced: int = 0
+    priorities_granted: int = 0
+
+    # Handoff Acceptance (7110.65 2-1-17)
+    pending_handoffs: list[tuple[str, str, float]] = None  # (callsign, facility, wait_sec)
+    handoff_acceptance_rate: float = 100.0
+    handoff_timeouts: int = 0
+
+    # Stabilized Approach (AC 120-71A)
+    unstabilized_approaches: int = 0
+    gate_violations: list[tuple[str, str, int]] = None  # (callsign, gate, altitude)
+    go_arounds_initiated: int = 0
+
+    # Hold-Short Escalation (7110.65 2-1-20)
+    current_escalation_level: int = 0
+    readback_error_count: int = 0
+    supervisor_notified: bool = False
+
+    # Weather/ATIS (7110.65 3-2-1)
+    active_weather_alerts: list[tuple[str, str]] = None  # (runway, alert_type)
+    braking_action: str = "GOOD"
+    pirep_count: int = 0
+
+    # Pilot Procedures (V-speeds, gear, flaps)
+    speed_violations: int = 0
+    configuration_violations: int = 0
+
+    # Climb Gradient (7110.65 3-3)
+    gradient_alternatives_issued: int = 0
+
+    def __post_init__(self):
+        if self.active_edcts is None:
+            self.active_edcts = []
+        if self.active_ground_stops is None:
+            self.active_ground_stops = []
+        if self.emergency_queue is None:
+            self.emergency_queue = []
+        if self.pending_handoffs is None:
+            self.pending_handoffs = []
+        if self.gate_violations is None:
+            self.gate_violations = []
+        if self.active_weather_alerts is None:
+            self.active_weather_alerts = []
+
+
+def create_compliance_ops_panel(
+    ops_data: Optional[ComplianceOpsData] = None,
+) -> Panel:
+    """
+    Create the extended compliance operations panel.
+
+    Shows real-time status of FAA 7110.65 compliance features:
+    - EDCT/Ground Stop enforcement (5-7)
+    - Emergency landing priority queue (10-1-1)
+    - Handoff acceptance tracking (2-1-17)
+    - Stabilized approach monitoring (AC 120-71A)
+    - Hold-short escalation status (2-1-20)
+    - Weather/ATIS alerts (3-2-1)
+    - Pilot procedure violations
+
+    Args:
+        ops_data: Optional ComplianceOpsData with current status
+
+    Returns:
+        Rich Panel with compliance operations status
+    """
+    text = Text()
+
+    if ops_data is None:
+        ops_data = ComplianceOpsData()
+
+    # Ground Stops (highest priority - RED)
+    if ops_data.active_ground_stops:
+        text.append("⚠ GROUND STOP\n", style="bold red blink")
+        for dest in ops_data.active_ground_stops[:3]:
+            text.append(f"  {dest}\n", style="red")
+        if ops_data.blocked_departures > 0:
+            text.append(f"  {ops_data.blocked_departures} blocked\n", style="red dim")
+        text.append("─" * 26 + "\n", style="dim")
+
+    # Emergency Priority Queue (YELLOW)
+    if ops_data.emergency_queue:
+        text.append("Emergency Queue ", style="bold yellow")
+        text.append(f"({len(ops_data.emergency_queue)})\n", style="dim")
+        for callsign, level, pos in ops_data.emergency_queue[:3]:
+            level_style = "red" if level == "DISTRESS" else "yellow"
+            text.append(f"  {pos}. ", style="dim")
+            text.append(f"{callsign} ", style="white")
+            text.append(f"[{level}]\n", style=level_style)
+        if ops_data.aircraft_resequenced > 0:
+            text.append(f"  {ops_data.aircraft_resequenced} re-sequenced\n", style="dim")
+
+    # EDCT Compliance (CYAN)
+    if ops_data.active_edcts:
+        text.append("EDCT Active ", style="bold cyan")
+        edct_color = "green" if ops_data.edct_compliance_rate >= 95 else "yellow" if ops_data.edct_compliance_rate >= 80 else "red"
+        text.append(f"({ops_data.edct_compliance_rate:.0f}%)\n", style=edct_color)
+        for callsign, edct_time, delay in ops_data.active_edcts[:2]:
+            delay_style = "green" if delay < 30 else "yellow" if delay < 60 else "red"
+            text.append(f"  {callsign}: ", style="white")
+            text.append(f"{edct_time} ", style="cyan")
+            text.append(f"+{delay:.0f}m\n", style=delay_style)
+
+    # Pending Handoffs (MAGENTA)
+    if ops_data.pending_handoffs:
+        text.append("Handoffs Pending ", style="bold magenta")
+        ho_color = "green" if ops_data.handoff_acceptance_rate >= 95 else "yellow"
+        text.append(f"({ops_data.handoff_acceptance_rate:.0f}%)\n", style=ho_color)
+        for callsign, facility, wait_sec in ops_data.pending_handoffs[:2]:
+            wait_style = "green" if wait_sec < 30 else "yellow" if wait_sec < 60 else "red"
+            text.append(f"  {callsign} → ", style="white")
+            text.append(f"{facility} ", style="magenta")
+            text.append(f"{wait_sec:.0f}s\n", style=wait_style)
+        if ops_data.handoff_timeouts > 0:
+            text.append(f"  ⚠ {ops_data.handoff_timeouts} timeouts\n", style="red")
+
+    # Approach Status (BLUE)
+    if ops_data.unstabilized_approaches > 0 or ops_data.gate_violations:
+        text.append("Approach Status\n", style="bold blue")
+        if ops_data.unstabilized_approaches > 0:
+            text.append(f"  Unstabilized: ", style="dim")
+            text.append(f"{ops_data.unstabilized_approaches}\n", style="yellow")
+        if ops_data.go_arounds_initiated > 0:
+            text.append(f"  Go-arounds: ", style="dim")
+            text.append(f"{ops_data.go_arounds_initiated}\n", style="yellow")
+        for callsign, gate, alt in ops_data.gate_violations[:2]:
+            text.append(f"  {callsign} ", style="white")
+            text.append(f"@{gate} ", style="yellow")
+            text.append(f"{alt}ft\n", style="dim")
+
+    # Hold-Short Escalation (WHITE)
+    if ops_data.current_escalation_level > 0:
+        esc_color = "yellow" if ops_data.current_escalation_level == 1 else "red"
+        text.append("Hold-Short Esc: ", style="bold")
+        text.append(f"L{ops_data.current_escalation_level} ", style=esc_color)
+        if ops_data.readback_error_count > 0:
+            text.append(f"({ops_data.readback_error_count} errors)\n", style="dim")
+        else:
+            text.append("\n")
+        if ops_data.supervisor_notified:
+            text.append("  SUP notified\n", style="red")
+
+    # Weather/ATIS (GREEN with alerts)
+    if ops_data.active_weather_alerts:
+        text.append("Weather Alerts\n", style="bold green")
+        for runway, alert_type in ops_data.active_weather_alerts[:2]:
+            text.append(f"  {runway}: ", style="cyan")
+            text.append(f"{alert_type}\n", style="yellow")
+    if ops_data.braking_action != "GOOD":
+        text.append("Braking: ", style="bold")
+        ba_color = "yellow" if ops_data.braking_action in ("MEDIUM", "FAIR") else "red"
+        text.append(f"{ops_data.braking_action}\n", style=ba_color)
+
+    # Pilot Violations (RED)
+    total_violations = ops_data.speed_violations + ops_data.configuration_violations
+    if total_violations > 0:
+        text.append("Pilot Violations: ", style="bold")
+        text.append(f"{total_violations}\n", style="red")
+        if ops_data.speed_violations > 0:
+            text.append(f"  Speed: {ops_data.speed_violations}\n", style="dim")
+        if ops_data.configuration_violations > 0:
+            text.append(f"  Config: {ops_data.configuration_violations}\n", style="dim")
+
+    # If nothing is happening, show nominal status
+    if not any([
+        ops_data.active_ground_stops,
+        ops_data.emergency_queue,
+        ops_data.active_edcts,
+        ops_data.pending_handoffs,
+        ops_data.unstabilized_approaches,
+        ops_data.gate_violations,
+        ops_data.current_escalation_level,
+        ops_data.active_weather_alerts,
+        ops_data.braking_action != "GOOD",
+        total_violations,
+    ]):
+        text.append("All systems nominal\n", style="dim green")
+        text.append("Monitoring active\n", style="dim")
+
+    return Panel(
+        text,
+        title="Compliance Ops (7110.65)",
+        border_style="yellow",
         padding=(0, 1),
     )

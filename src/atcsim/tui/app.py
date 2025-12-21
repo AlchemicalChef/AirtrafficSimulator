@@ -37,9 +37,11 @@ from atcsim.tui.panels import (
     create_emergency_comms_panel,
     create_faa_compliance_panel,
     create_runway_ops_panel,
+    create_compliance_ops_panel,
     MetricsSnapshot,
     EmergencyComm,
     RunwayOpsData,
+    ComplianceOpsData,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
@@ -262,6 +264,117 @@ class ATCSimTUI:
 
         return data
 
+    def _collect_compliance_ops_data(self) -> ComplianceOpsData:
+        """
+        Collect extended compliance operations data for the new panel.
+
+        Aggregates data from various FAA 7110.65 enforcement modules:
+        - EDCT/Ground Stop (5-7)
+        - Emergency Landing Priority (10-1-1)
+        - Handoff Acceptance (2-1-17)
+        - Stabilized Approach (AC 120-71A)
+        - Hold-Short Escalation (2-1-20)
+        - Weather/ATIS (3-2-1)
+        - Pilot Procedures
+        """
+        data = ComplianceOpsData()
+
+        # EDCT/Ground Stop (if enforcer available)
+        if hasattr(self, 'edct_enforcer') and self.edct_enforcer is not None:
+            stats = self.edct_enforcer.get_statistics()
+            data.edct_compliance_rate = stats.get('compliance_rate_percent', 100.0)
+            data.blocked_departures = stats.get('blocked_departures', 0)
+
+        # TFM Manager for ground stops
+        if hasattr(self, 'tfm_manager') and self.tfm_manager is not None:
+            data.active_ground_stops = [
+                airport for airport, prog in self.tfm_manager.active_programs.items()
+                if prog.is_ground_stopped
+            ]
+            # Collect active EDCTs
+            for prog in self.tfm_manager.active_programs.values():
+                for slot in prog.slots.values():
+                    if slot.edct and not slot.departed:
+                        data.active_edcts.append((
+                            slot.callsign,
+                            slot.edct.strftime('%H%MZ') if slot.edct else "",
+                            slot.delay_minutes,
+                        ))
+
+        # Emergency Landing Priority
+        if hasattr(self, 'emergency_priority_manager') and self.emergency_priority_manager is not None:
+            stats = self.emergency_priority_manager.get_statistics()
+            data.aircraft_resequenced = stats.get('aircraft_re_sequenced', 0)
+            data.priorities_granted = stats.get('priorities_granted', 0)
+
+            # Build emergency queue from active requests
+            for i, req in enumerate(self.emergency_priority_manager.get_emergency_aircraft()):
+                data.emergency_queue.append((
+                    req.callsign,
+                    req.priority_level.name,
+                    i + 1,
+                ))
+
+        # Handoff Acceptance
+        if hasattr(self, 'handoff_verifier') and self.handoff_verifier is not None:
+            stats = self.handoff_verifier.get_statistics()
+            data.handoff_acceptance_rate = stats.get('acceptance_rate', 100.0)
+            data.handoff_timeouts = stats.get('timeouts', 0)
+
+            # Get pending handoffs
+            for callsign, record in self.handoff_verifier.pending_handoffs.items():
+                wait_sec = (datetime.now(timezone.utc) - record.initiation_time).total_seconds()
+                data.pending_handoffs.append((
+                    callsign,
+                    record.receiving_facility,
+                    wait_sec,
+                ))
+
+        # Stabilized Approach
+        if hasattr(self, 'approach_enforcer') and self.approach_enforcer is not None:
+            stats = self.approach_enforcer.get_statistics()
+            data.unstabilized_approaches = stats.get('unstabilized_count', 0)
+            data.go_arounds_initiated = stats.get('go_arounds', 0)
+
+            # Get active gate violations
+            for violation in self.approach_enforcer.gate_violations[-3:]:
+                data.gate_violations.append((
+                    violation.callsign,
+                    violation.gate,
+                    violation.altitude,
+                ))
+
+        # Hold-Short Escalation
+        if hasattr(self, 'hold_short_manager') and self.hold_short_manager is not None:
+            stats = self.hold_short_manager.get_statistics()
+            data.current_escalation_level = stats.get('current_level', 0)
+            data.readback_error_count = stats.get('total_errors', 0)
+            data.supervisor_notified = stats.get('supervisor_notified', False)
+
+        # Weather/ATIS Enhancer
+        if hasattr(self, 'atis_enhancer') and self.atis_enhancer is not None:
+            # Get active weather alerts
+            for alert in self.atis_enhancer.active_alerts[:3]:
+                data.active_weather_alerts.append((
+                    alert.runway or "ALL",
+                    alert.alert_type,
+                ))
+            data.braking_action = getattr(self.atis_enhancer, 'braking_action', 'GOOD')
+            data.pirep_count = len(getattr(self.atis_enhancer, 'pireps', []))
+
+        # Pilot Procedure Violations
+        if hasattr(self, 'pilot_procedure_enforcer') and self.pilot_procedure_enforcer is not None:
+            stats = self.pilot_procedure_enforcer.get_statistics()
+            data.speed_violations = stats.get('speed_violations', 0)
+            data.configuration_violations = stats.get('config_violations', 0)
+
+        # Climb Gradient Enforcer
+        if hasattr(self, 'climb_gradient_enforcer') and self.climb_gradient_enforcer is not None:
+            stats = self.climb_gradient_enforcer.get_statistics()
+            data.gradient_alternatives_issued = stats.get('alternatives_issued', 0)
+
+        return data
+
     def _update_runway_ops_trackers(self, elapsed_seconds: float) -> None:
         """
         Update runway operations trackers based on current aircraft state.
@@ -454,6 +567,7 @@ class ATCSimTUI:
             turnaround_manager=self.turnaround_manager,
             validation=self.validation,
             runway_ops=self._collect_runway_ops_data(),
+            compliance_ops=self._collect_compliance_ops_data(),
         )
 
     def _format_sim_time(self, elapsed_seconds: float) -> str:

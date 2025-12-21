@@ -944,3 +944,361 @@ def get_available_approaches(
             available.append(approach_type)
 
     return available
+
+
+# =============================================================================
+# WEATHER/ATIS ENHANCEMENTS (FAA 7110.65 3-2-1)
+# =============================================================================
+
+
+class WeatherAlertLevel(Enum):
+    """Weather alert levels per FAA 7110.65 3-2-1."""
+
+    NORMAL = auto()  # Standard weather conditions
+    ADVISORY = auto()  # Weather advisory - increased awareness
+    WARNING = auto()  # Weather warning - significant impact
+    CRITICAL = auto()  # Critical weather - major operational impact
+
+
+class WeatherPhenomenon(Enum):
+    """Weather phenomena requiring specific ATIS/controller action per 7110.65."""
+
+    WIND_SHEAR = auto()  # 3-1-8b - Wind shear advisories
+    MICROBURST = auto()  # 3-1-8b - Microburst alerts
+    THUNDERSTORM = auto()  # 3-2-1 - Convective weather
+    BRAKING_ACTION = auto()  # 3-3-5 - Runway braking reports
+    LOW_LEVEL_WINDSHEAR_ALERT = auto()  # LLWAS alert
+    VOLCANIC_ASH = auto()  # Volcanic ash advisory
+    TURBULENCE = auto()  # PIREPs of turbulence
+    ICING = auto()  # PIREPs of icing
+    LOW_VISIBILITY = auto()  # Low visibility procedures
+    RVR_ROLLOUT = auto()  # RVR touchdown/mid/rollout
+
+
+@dataclass
+class WeatherAlert:
+    """Weather alert per FAA 7110.65 3-2-1."""
+
+    phenomenon: WeatherPhenomenon
+    level: WeatherAlertLevel
+    description: str
+    issued_at: datetime
+    expires_at: Optional[datetime] = None
+
+    # Location specifics
+    runway: Optional[str] = None
+    altitude_ft: Optional[int] = None
+    direction: Optional[str] = None
+
+    # Source
+    source: str = ""  # LLWAS, PIREP, METAR, etc.
+
+    # For braking action
+    braking_action: Optional[str] = None  # GOOD, MEDIUM, POOR, NIL
+
+    def is_active(self, current_time: Optional[datetime] = None) -> bool:
+        """Check if alert is still active."""
+        now = current_time or datetime.now(timezone.utc)
+        if self.expires_at and now > self.expires_at:
+            return False
+        return True
+
+
+@dataclass
+class ATISWeatherEnhancer:
+    """
+    Enhances ATIS with weather information per FAA 7110.65 3-2-1.
+
+    Per 7110.65:
+    - 3-2-1: Controllers must include current weather in ATIS
+    - 3-1-8b: Wind shear and microburst alerts must be broadcast
+    - 3-3-5: Braking action reports must be included when available
+
+    This class adds enhanced weather tracking and alert management.
+    """
+
+    airport_icao: str = ""
+
+    # Active alerts
+    active_alerts: list[WeatherAlert] = field(default_factory=list)
+
+    # Weather history for trend analysis
+    weather_history: list[dict] = field(default_factory=list)
+
+    # Braking action reports by runway
+    braking_reports: dict[str, str] = field(default_factory=dict)
+
+    # PIREPs in area
+    pireps: list[dict] = field(default_factory=list)
+
+    # Callbacks
+    on_weather_alert: Optional[Any] = None
+    on_atis_update_required: Optional[Any] = None
+
+    def add_weather_alert(
+        self,
+        phenomenon: WeatherPhenomenon,
+        description: str,
+        level: WeatherAlertLevel = WeatherAlertLevel.WARNING,
+        runway: Optional[str] = None,
+        source: str = "ATCT",
+        expires_in_minutes: Optional[int] = None,
+    ) -> WeatherAlert:
+        """
+        Add a weather alert per FAA 7110.65.
+
+        Args:
+            phenomenon: Type of weather phenomenon
+            description: Description of the alert
+            level: Alert level
+            runway: Affected runway (if applicable)
+            source: Source of the alert
+            expires_in_minutes: Minutes until alert expires
+
+        Returns:
+            Created WeatherAlert
+        """
+        now = datetime.now(timezone.utc)
+        expires = None
+        if expires_in_minutes:
+            from datetime import timedelta
+            expires = now + timedelta(minutes=expires_in_minutes)
+
+        alert = WeatherAlert(
+            phenomenon=phenomenon,
+            level=level,
+            description=description,
+            issued_at=now,
+            expires_at=expires,
+            runway=runway,
+            source=source,
+        )
+
+        self.active_alerts.append(alert)
+
+        logger.info(
+            f"7110.65 3-2-1: Weather alert issued for {self.airport_icao}: "
+            f"{phenomenon.name} - {description}"
+        )
+
+        if self.on_weather_alert:
+            self.on_weather_alert(alert)
+
+        # Trigger ATIS update requirement
+        if self.on_atis_update_required:
+            self.on_atis_update_required()
+
+        return alert
+
+    def add_wind_shear_alert(
+        self,
+        runway: str,
+        gain_or_loss: str,
+        knots: int,
+        phase: str = "DEPARTURE",
+    ) -> WeatherAlert:
+        """
+        Add wind shear alert per FAA 7110.65 3-1-8b.
+
+        Per 3-1-8b, wind shear alerts must be issued to pilots
+        and included in ATIS.
+
+        Args:
+            runway: Affected runway
+            gain_or_loss: "GAIN" or "LOSS"
+            knots: Magnitude in knots
+            phase: "DEPARTURE" or "APPROACH"
+
+        Returns:
+            Created WeatherAlert
+        """
+        description = f"{gain_or_loss} {knots}KT {phase} RWY{runway}"
+
+        return self.add_weather_alert(
+            phenomenon=WeatherPhenomenon.WIND_SHEAR,
+            description=description,
+            level=WeatherAlertLevel.WARNING,
+            runway=runway,
+            source="LLWAS",
+            expires_in_minutes=15,
+        )
+
+    def add_microburst_alert(
+        self,
+        runway: str,
+        wind_change_kts: int,
+    ) -> WeatherAlert:
+        """
+        Add microburst alert per FAA 7110.65 3-1-8b.
+
+        Microbursts are CRITICAL and require immediate broadcast.
+
+        Args:
+            runway: Affected runway
+            wind_change_kts: Magnitude of wind change in knots
+
+        Returns:
+            Created WeatherAlert
+        """
+        description = f"MICROBURST ALERT RWY{runway}, {wind_change_kts}KT LOSS"
+
+        return self.add_weather_alert(
+            phenomenon=WeatherPhenomenon.MICROBURST,
+            description=description,
+            level=WeatherAlertLevel.CRITICAL,
+            runway=runway,
+            source="TDWR",
+            expires_in_minutes=5,
+        )
+
+    def update_braking_action(
+        self,
+        runway: str,
+        braking_action: str,
+        source: str = "PIREP",
+    ) -> WeatherAlert:
+        """
+        Update braking action report per FAA 7110.65 3-3-5.
+
+        Per 3-3-5, braking action reports from pilots
+        must be passed to other pilots and included in ATIS.
+
+        Args:
+            runway: Runway identifier
+            braking_action: GOOD, MEDIUM, POOR, or NIL
+            source: Source of the report
+
+        Returns:
+            Created WeatherAlert
+        """
+        self.braking_reports[runway] = braking_action
+
+        description = f"BRAKING ACTION {braking_action} RWY{runway}"
+
+        level = WeatherAlertLevel.NORMAL
+        if braking_action in ("POOR", "NIL"):
+            level = WeatherAlertLevel.WARNING
+        elif braking_action == "MEDIUM":
+            level = WeatherAlertLevel.ADVISORY
+
+        alert = self.add_weather_alert(
+            phenomenon=WeatherPhenomenon.BRAKING_ACTION,
+            description=description,
+            level=level,
+            runway=runway,
+            source=source,
+            expires_in_minutes=60,
+        )
+
+        alert.braking_action = braking_action
+        return alert
+
+    def get_active_alerts(
+        self,
+        runway: Optional[str] = None,
+        min_level: WeatherAlertLevel = WeatherAlertLevel.NORMAL,
+    ) -> list[WeatherAlert]:
+        """
+        Get active weather alerts.
+
+        Args:
+            runway: Filter by runway (None for all)
+            min_level: Minimum alert level to include
+
+        Returns:
+            List of active alerts
+        """
+        now = datetime.now(timezone.utc)
+
+        alerts = [
+            a for a in self.active_alerts
+            if a.is_active(now)
+            and a.level.value >= min_level.value
+        ]
+
+        if runway:
+            alerts = [a for a in alerts if a.runway == runway or a.runway is None]
+
+        return alerts
+
+    def get_atis_weather_text(self) -> str:
+        """
+        Generate weather alert text for ATIS per 7110.65 3-2-1.
+
+        Returns:
+            Text to include in ATIS broadcast
+        """
+        alerts = self.get_active_alerts(min_level=WeatherAlertLevel.ADVISORY)
+
+        if not alerts:
+            return ""
+
+        parts = []
+
+        # Critical alerts first
+        critical = [a for a in alerts if a.level == WeatherAlertLevel.CRITICAL]
+        for alert in critical:
+            parts.append(f"ATTENTION ALL AIRCRAFT: {alert.description}")
+
+        # Wind shear alerts
+        wind_shear = [a for a in alerts if a.phenomenon == WeatherPhenomenon.WIND_SHEAR]
+        for alert in wind_shear:
+            parts.append(f"WIND SHEAR ALERT: {alert.description}")
+
+        # Braking action
+        braking = [a for a in alerts if a.phenomenon == WeatherPhenomenon.BRAKING_ACTION]
+        for alert in braking:
+            parts.append(f"BRAKING ACTION: {alert.description}")
+
+        # Other advisories
+        others = [
+            a for a in alerts
+            if a.phenomenon not in (
+                WeatherPhenomenon.WIND_SHEAR,
+                WeatherPhenomenon.BRAKING_ACTION,
+                WeatherPhenomenon.MICROBURST,
+            )
+            and a.level != WeatherAlertLevel.CRITICAL
+        ]
+        for alert in others:
+            parts.append(alert.description)
+
+        return ", ".join(parts)
+
+    def cleanup_expired_alerts(self) -> int:
+        """
+        Remove expired alerts.
+
+        Returns:
+            Number of alerts removed
+        """
+        now = datetime.now(timezone.utc)
+        original_count = len(self.active_alerts)
+
+        self.active_alerts = [
+            a for a in self.active_alerts
+            if a.is_active(now)
+        ]
+
+        removed = original_count - len(self.active_alerts)
+        if removed > 0:
+            logger.debug(f"Cleaned up {removed} expired weather alerts")
+
+        return removed
+
+    def get_statistics(self) -> dict:
+        """Get weather alert statistics."""
+        self.cleanup_expired_alerts()
+
+        alert_counts = {}
+        for alert in self.active_alerts:
+            phen = alert.phenomenon.name
+            alert_counts[phen] = alert_counts.get(phen, 0) + 1
+
+        return {
+            "airport": self.airport_icao,
+            "active_alerts": len(self.active_alerts),
+            "alert_counts_by_phenomenon": alert_counts,
+            "braking_reports": dict(self.braking_reports),
+            "pireps_count": len(self.pireps),
+        }

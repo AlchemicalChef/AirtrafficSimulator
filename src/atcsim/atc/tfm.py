@@ -1031,3 +1031,434 @@ def calculate_delay_from_rate_reduction(
 
     additional_minutes_per_flight = reduced_interval - normal_interval
     return queue_position * additional_minutes_per_flight
+
+
+# =============================================================================
+# FAA 7110.65 5-7 EDCT & GROUND STOP ENFORCEMENT
+# =============================================================================
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class EDCTViolationType(Enum):
+    """Types of EDCT compliance violations per FAA 7110.65 5-7."""
+
+    EARLY_DEPARTURE = auto()  # Departed before EDCT window
+    LATE_DEPARTURE = auto()  # Departed after EDCT window
+    MISSED_SLOT = auto()  # Did not depart, slot reverted
+    GROUND_STOP_VIOLATION = auto()  # Departed during ground stop
+    NO_EDCT_ASSIGNED = auto()  # Departed without EDCT under GDP
+
+
+@dataclass
+class EDCTViolation:
+    """Record of an EDCT compliance violation per FAA 7110.65 5-7."""
+
+    callsign: str
+    violation_type: EDCTViolationType
+    timestamp: datetime
+    edct: Optional[datetime] = None
+    actual_departure: Optional[datetime] = None
+    deviation_minutes: float = 0.0
+    destination: str = ""
+    program_id: str = ""
+    notes: str = ""
+
+    def get_severity(self) -> str:
+        """Get violation severity level."""
+        if self.violation_type == EDCTViolationType.GROUND_STOP_VIOLATION:
+            return "CRITICAL"
+        elif self.violation_type in (EDCTViolationType.EARLY_DEPARTURE, EDCTViolationType.NO_EDCT_ASSIGNED):
+            return "HIGH"
+        elif self.violation_type == EDCTViolationType.LATE_DEPARTURE:
+            return "MEDIUM" if abs(self.deviation_minutes) > 15 else "LOW"
+        else:
+            return "LOW"
+
+
+@dataclass
+class EDCTEnforcer:
+    """
+    Enforces EDCT and Ground Stop compliance per FAA 7110.65 5-7.
+
+    Per 7110.65 5-7 (Traffic Flow Management):
+    - Aircraft must depart within assigned EDCT window (+/- 5 min)
+    - Early departures are NOT permitted (takes someone else's slot)
+    - Ground stops must be strictly enforced
+    - EDCT times are mandatory, not advisory
+
+    This enforcer validates departure requests and records violations.
+    """
+
+    tfm_manager: TFMManager = field(default_factory=TFMManager)
+
+    # Compliance windows per 7110.65 5-7
+    EARLY_WINDOW_MINUTES: float = 5.0  # Cannot depart more than 5 min early
+    LATE_WINDOW_MINUTES: float = 5.0  # Cannot depart more than 5 min late
+
+    # Violation tracking
+    violations: list[EDCTViolation] = field(default_factory=list)
+    blocked_departures: int = 0
+    compliant_departures: int = 0
+
+    def validate_departure(
+        self,
+        callsign: str,
+        destination: str,
+        proposed_departure_time: datetime,
+    ) -> tuple[bool, Optional[str], Optional[EDCTViolation]]:
+        """
+        Validate if an aircraft can depart per FAA 7110.65 5-7.
+
+        Per 7110.65 5-7:
+        - If under Ground Stop: Departure is BLOCKED
+        - If under GDP with EDCT: Must depart within window
+        - If under GDP without EDCT: Request EDCT first
+
+        Args:
+            callsign: Aircraft callsign
+            destination: Destination airport
+            proposed_departure_time: When aircraft wants to depart
+
+        Returns:
+            (can_depart, reason_if_blocked, violation_if_any)
+        """
+        # Check for ground stop first
+        if self.tfm_manager.is_ground_stopped(destination):
+            violation = EDCTViolation(
+                callsign=callsign,
+                violation_type=EDCTViolationType.GROUND_STOP_VIOLATION,
+                timestamp=proposed_departure_time,
+                destination=destination,
+                notes=f"Ground stop in effect for {destination}",
+            )
+            logger.error(
+                f"7110.65 5-7: {callsign} departure to {destination} BLOCKED - Ground Stop in effect"
+            )
+            self.violations.append(violation)
+            self.blocked_departures += 1
+            return False, f"Ground stop in effect for {destination}", violation
+
+        # Check for active GDP
+        programs = self.tfm_manager.get_programs_for_destination(destination)
+        if not programs:
+            # No TFM program - free to depart
+            self.compliant_departures += 1
+            return True, None, None
+
+        # Find EDCT for this flight
+        slot = self.tfm_manager.get_edct(callsign)
+
+        if not slot:
+            # Under GDP but no EDCT assigned
+            violation = EDCTViolation(
+                callsign=callsign,
+                violation_type=EDCTViolationType.NO_EDCT_ASSIGNED,
+                timestamp=proposed_departure_time,
+                destination=destination,
+                notes="GDP in effect but no EDCT assigned",
+            )
+            logger.warning(
+                f"7110.65 5-7: {callsign} has no EDCT under active GDP to {destination}"
+            )
+            self.violations.append(violation)
+            self.blocked_departures += 1
+            return False, "GDP in effect - EDCT required", violation
+
+        # Check EDCT compliance
+        if not slot.edct:
+            return True, None, None
+
+        deviation_minutes = (proposed_departure_time - slot.edct).total_seconds() / 60.0
+
+        # Check early departure
+        if deviation_minutes < -self.EARLY_WINDOW_MINUTES:
+            violation = EDCTViolation(
+                callsign=callsign,
+                violation_type=EDCTViolationType.EARLY_DEPARTURE,
+                timestamp=proposed_departure_time,
+                edct=slot.edct,
+                actual_departure=proposed_departure_time,
+                deviation_minutes=deviation_minutes,
+                destination=destination,
+                notes=f"Departed {abs(deviation_minutes):.0f} min early (limit: {self.EARLY_WINDOW_MINUTES} min)",
+            )
+            logger.error(
+                f"7110.65 5-7 VIOLATION: {callsign} early departure "
+                f"({abs(deviation_minutes):.0f} min before EDCT)"
+            )
+            self.violations.append(violation)
+            self.blocked_departures += 1
+            return False, f"Too early - wait until {slot.edct.strftime('%H%MZ')} (EDCT -5 min)", violation
+
+        # Check late departure
+        if deviation_minutes > self.LATE_WINDOW_MINUTES:
+            # Late but may still be allowed - check if slot reverted
+            if slot.check_reversion(proposed_departure_time):
+                violation = EDCTViolation(
+                    callsign=callsign,
+                    violation_type=EDCTViolationType.MISSED_SLOT,
+                    timestamp=proposed_departure_time,
+                    edct=slot.edct,
+                    deviation_minutes=deviation_minutes,
+                    destination=destination,
+                    notes="Slot reverted - new EDCT required",
+                )
+                logger.error(
+                    f"7110.65 5-7: {callsign} missed EDCT slot (reverted)"
+                )
+                self.violations.append(violation)
+                self.blocked_departures += 1
+                return False, "EDCT slot missed - request new slot", violation
+
+            # Late but within reversion window - log warning but allow
+            violation = EDCTViolation(
+                callsign=callsign,
+                violation_type=EDCTViolationType.LATE_DEPARTURE,
+                timestamp=proposed_departure_time,
+                edct=slot.edct,
+                actual_departure=proposed_departure_time,
+                deviation_minutes=deviation_minutes,
+                destination=destination,
+                notes=f"Departed {deviation_minutes:.0f} min late",
+            )
+            logger.warning(
+                f"7110.65 5-7: {callsign} late departure "
+                f"({deviation_minutes:.0f} min after EDCT)"
+            )
+            self.violations.append(violation)
+            # Allow but log violation
+            self.compliant_departures += 1  # Counts as departed
+            return True, f"Warning: {deviation_minutes:.0f} min late", violation
+
+        # Within compliance window
+        logger.info(
+            f"7110.65 5-7: {callsign} EDCT compliant "
+            f"(deviation: {deviation_minutes:+.0f} min)"
+        )
+        self.compliant_departures += 1
+        return True, None, None
+
+    def record_departure(
+        self,
+        callsign: str,
+        actual_departure_time: datetime,
+    ) -> Optional[str]:
+        """
+        Record actual departure for EDCT compliance per 7110.65 5-7.
+
+        Args:
+            callsign: Aircraft callsign
+            actual_departure_time: Actual departure time
+
+        Returns:
+            Compliance status string
+        """
+        slot = self.tfm_manager.get_edct(callsign)
+        if not slot:
+            return "No EDCT assigned"
+
+        slot.mark_departed(actual_departure_time)
+        return slot.compliance_status
+
+    def check_slot_reversions(
+        self,
+        current_time: Optional[datetime] = None,
+    ) -> list[EDCTSlot]:
+        """
+        Check for and process slot reversions per 7110.65 5-7.
+
+        Slots that are not used within the reversion window
+        are forfeited and may be reassigned.
+
+        Args:
+            current_time: Current time for checking
+
+        Returns:
+            List of reverted slots
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        reverted_slots = []
+
+        for program in self.tfm_manager.active_programs.values():
+            for slot in program.slots.values():
+                if slot.check_reversion(current_time):
+                    reverted_slots.append(slot)
+                    logger.info(
+                        f"7110.65 5-7: {slot.callsign} EDCT slot reverted "
+                        f"(unused by {slot.reversion_time.strftime('%H%MZ')})"
+                    )
+
+        return reverted_slots
+
+    def enforce_ground_stop(
+        self,
+        destination: str,
+        pending_departures: list[str],
+    ) -> list[str]:
+        """
+        Enforce ground stop for pending departures per 7110.65 5-7.
+
+        Args:
+            destination: Ground-stopped destination
+            pending_departures: List of callsigns trying to depart
+
+        Returns:
+            List of blocked callsigns
+        """
+        if not self.tfm_manager.is_ground_stopped(destination):
+            return []
+
+        blocked = []
+        for callsign in pending_departures:
+            logger.warning(
+                f"7110.65 5-7: {callsign} ground-stopped (destination: {destination})"
+            )
+            blocked.append(callsign)
+            self.blocked_departures += 1
+
+        return blocked
+
+    def get_statistics(self) -> dict:
+        """Get EDCT enforcement statistics."""
+        total = self.compliant_departures + self.blocked_departures
+        compliance_rate = (self.compliant_departures / total * 100) if total > 0 else 100.0
+
+        violation_counts = {}
+        for v in self.violations:
+            vtype = v.violation_type.name
+            violation_counts[vtype] = violation_counts.get(vtype, 0) + 1
+
+        return {
+            "total_departures_checked": total,
+            "compliant_departures": self.compliant_departures,
+            "blocked_departures": self.blocked_departures,
+            "compliance_rate_percent": compliance_rate,
+            "violation_counts": violation_counts,
+            "recent_violations": [
+                {
+                    "callsign": v.callsign,
+                    "type": v.violation_type.name,
+                    "severity": v.get_severity(),
+                    "notes": v.notes,
+                }
+                for v in self.violations[-5:]
+            ],
+        }
+
+    def get_violations_by_severity(self, severity: str) -> list[EDCTViolation]:
+        """Get violations filtered by severity level."""
+        return [v for v in self.violations if v.get_severity() == severity]
+
+
+@dataclass
+class GroundStopEnforcer:
+    """
+    Enforces Ground Stop compliance per FAA 7110.65 5-7.
+
+    When a ground stop is in effect:
+    - NO departures to the affected destination are permitted
+    - Aircraft must hold at gate or designated area
+    - Ground stop may be partial (specific origins) or national
+    """
+
+    tfm_manager: TFMManager = field(default_factory=TFMManager)
+
+    # Tracking
+    ground_stop_events: list[dict] = field(default_factory=list)
+    departures_blocked: int = 0
+    ground_stop_lifts: int = 0
+
+    def is_departure_blocked(
+        self,
+        origin: str,
+        destination: str,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Check if a departure is blocked by ground stop per 7110.65 5-7.
+
+        Args:
+            origin: Origin airport
+            destination: Destination airport
+
+        Returns:
+            (is_blocked, reason_if_blocked)
+        """
+        program = self.tfm_manager.active_programs.get(destination)
+
+        if not program or not program.is_ground_stopped:
+            return False, None
+
+        # Check if origin is in scope
+        if program.scope_airports and origin not in program.scope_airports:
+            # Ground stop doesn't apply to this origin
+            return False, None
+
+        reason = (
+            f"Ground Stop {destination} in effect "
+            f"({program.reason.name})"
+        )
+
+        if program.end_time:
+            reason += f" until {program.end_time.strftime('%H%MZ')}"
+        else:
+            reason += " until further notice"
+
+        self.departures_blocked += 1
+
+        logger.warning(
+            f"7110.65 5-7: Ground Stop blocking {origin} -> {destination}"
+        )
+
+        self.ground_stop_events.append({
+            "timestamp": datetime.now(timezone.utc),
+            "origin": origin,
+            "destination": destination,
+            "reason": program.reason.name,
+            "action": "BLOCKED",
+        })
+
+        return True, reason
+
+    def notify_ground_stop_lift(
+        self,
+        destination: str,
+    ) -> None:
+        """
+        Notify that a ground stop has been lifted.
+
+        Args:
+            destination: Destination airport
+        """
+        self.ground_stop_lifts += 1
+
+        logger.info(
+            f"7110.65 5-7: Ground Stop {destination} LIFTED"
+        )
+
+        self.ground_stop_events.append({
+            "timestamp": datetime.now(timezone.utc),
+            "destination": destination,
+            "action": "LIFTED",
+        })
+
+    def get_active_ground_stops(self) -> list[str]:
+        """Get list of destinations currently under ground stop."""
+        return [
+            airport
+            for airport, program in self.tfm_manager.active_programs.items()
+            if program.is_ground_stopped
+        ]
+
+    def get_statistics(self) -> dict:
+        """Get ground stop enforcement statistics."""
+        return {
+            "active_ground_stops": self.get_active_ground_stops(),
+            "departures_blocked": self.departures_blocked,
+            "ground_stops_lifted": self.ground_stop_lifts,
+            "recent_events": self.ground_stop_events[-10:],
+        }

@@ -52,6 +52,23 @@ class SeparationType(Enum):
     NON_RADAR = auto()  # Non-radar procedural separation
 
 
+class SeparationLogicMode(Enum):
+    """
+    Determines whether separation requirements use OR or AND logic.
+
+    Per FAA 7110.65:
+    - EITHER: Standard radar separation - lateral OR vertical is sufficient
+    - BOTH: Specific situations where both components are required
+    - LATERAL_ONLY: Situations requiring only lateral separation
+    - VERTICAL_ONLY: Situations requiring only vertical separation
+    """
+
+    EITHER = auto()  # Lateral OR vertical (standard radar separation)
+    BOTH = auto()  # Lateral AND vertical (wake in same stratum, special cases)
+    LATERAL_ONLY = auto()  # Only lateral matters (same-altitude procedures)
+    VERTICAL_ONLY = auto()  # Only vertical matters (stacked holding)
+
+
 class ConflictSeverity(Enum):
     """Severity level of a conflict."""
 
@@ -84,6 +101,43 @@ class SeparationRequirement:
     separation_type: SeparationType
     standard: SeparationStandard
     notes: list[str] = field(default_factory=list)
+    logic_mode: SeparationLogicMode = SeparationLogicMode.EITHER  # Per 7110.65 5-5-4
+
+    def is_separated(
+        self,
+        actual_lateral_nm: float,
+        actual_vertical_ft: float,
+    ) -> bool:
+        """
+        Check if actual separation meets requirements per FAA 7110.65.
+
+        The logic mode determines how lateral and vertical are combined:
+        - EITHER: Lateral OR vertical is sufficient (standard 5-5-4)
+        - BOTH: Lateral AND vertical are both required (special cases)
+        - LATERAL_ONLY: Only lateral separation matters
+        - VERTICAL_ONLY: Only vertical separation matters
+
+        Args:
+            actual_lateral_nm: Actual lateral separation in nm
+            actual_vertical_ft: Actual vertical separation in feet
+
+        Returns:
+            True if separation requirements are met
+        """
+        lateral_ok = actual_lateral_nm >= self.lateral_nm
+        vertical_ok = actual_vertical_ft >= self.vertical_ft
+
+        if self.logic_mode == SeparationLogicMode.EITHER:
+            return lateral_ok or vertical_ok
+        elif self.logic_mode == SeparationLogicMode.BOTH:
+            return lateral_ok and vertical_ok
+        elif self.logic_mode == SeparationLogicMode.LATERAL_ONLY:
+            return lateral_ok
+        elif self.logic_mode == SeparationLogicMode.VERTICAL_ONLY:
+            return vertical_ok
+        else:
+            # Default to standard OR logic
+            return lateral_ok or vertical_ok
 
 
 @dataclass
@@ -105,6 +159,7 @@ class SeparationState:
     separation_type: SeparationType
     is_separated: bool
     severity: ConflictSeverity
+    logic_mode: SeparationLogicMode = SeparationLogicMode.EITHER
 
     # Trends
     closing_rate_kts: float = 0.0  # Horizontal closing rate
@@ -113,9 +168,10 @@ class SeparationState:
 
     def __repr__(self) -> str:
         status = "OK" if self.is_separated else "CONFLICT"
+        logic = "AND" if self.logic_mode == SeparationLogicMode.BOTH else "OR"
         return (
             f"Separation({self.aircraft1}/{self.aircraft2}: "
-            f"{self.lateral_nm:.1f}nm/{self.vertical_ft:.0f}ft [{status}])"
+            f"{self.lateral_nm:.1f}nm/{self.vertical_ft:.0f}ft [{status}] [{logic}])"
         )
 
 
@@ -600,6 +656,9 @@ class SeparationManager:
         Get the required separation between two aircraft.
 
         Considers wake turbulence, radar coverage, and flight phase.
+
+        Per FAA 7110.65 5-5-4, determines when EITHER (OR) or BOTH (AND)
+        separation logic applies.
         """
         # Determine applicable standard
         lateral_nm = TERMINAL_LATERAL_NM if self.is_terminal else ENROUTE_LATERAL_NM
@@ -607,6 +666,7 @@ class SeparationManager:
         sep_type = SeparationType.RADAR_LATERAL
         standard = SeparationStandards.TERMINAL_RADAR if self.is_terminal else SeparationStandards.ENROUTE_RADAR
         notes = []
+        logic_mode = SeparationLogicMode.EITHER  # Default: lateral OR vertical
 
         # Check for RVSM - validate equipment status per 7110.65 5-5-4c
         alt1 = aircraft1.state.position.altitude_msl
@@ -642,6 +702,11 @@ class SeparationManager:
             sep_type = SeparationType.WAKE_TURBULENCE
             notes.append(f"Wake turbulence: {aircraft1.category.name} leading {aircraft2.category.name}")
 
+            # Determine if BOTH logic applies per 7110.65 5-5-4g and 7-4-4
+            logic_mode = self._determine_wake_logic_mode(aircraft1, aircraft2, wake_sep)
+            if logic_mode == SeparationLogicMode.BOTH:
+                notes.append("BOTH lateral AND vertical required for wake (7-4-4)")
+
         # Check if diverging (reduced separation allowed)
         if self._are_diverging(aircraft1, aircraft2):
             # Diverging courses allow reduced separation
@@ -656,7 +721,64 @@ class SeparationManager:
             separation_type=sep_type,
             standard=standard,
             notes=notes,
+            logic_mode=logic_mode,
         )
+
+    def _determine_wake_logic_mode(
+        self,
+        leading: Aircraft,
+        trailing: Aircraft,
+        wake_sep_nm: float,
+    ) -> SeparationLogicMode:
+        """
+        Determine separation logic mode for wake turbulence per FAA 7110.65.
+
+        Per 7-4-4, when following a heavy/super on approach in the same
+        altitude stratum (within 1000ft), BOTH lateral AND vertical
+        separation may be required to ensure safe passage.
+
+        Additionally, per 5-5-4g, wake turbulence separation requirements
+        consider aircraft in the same altitude band as potentially affected
+        by wake vortices.
+
+        Args:
+            leading: Leading (generating) aircraft
+            trailing: Trailing (encountering) aircraft
+            wake_sep_nm: Required wake separation
+
+        Returns:
+            SeparationLogicMode.BOTH if enhanced logic required, else EITHER
+        """
+        # If no wake separation needed, use standard OR logic
+        if wake_sep_nm <= 0:
+            return SeparationLogicMode.EITHER
+
+        # Check altitude differential
+        alt_diff = abs(
+            leading.state.position.altitude_msl -
+            trailing.state.position.altitude_msl
+        )
+
+        # Per 7-4-4 and wake turbulence physics:
+        # - Wake vortices descend at ~300-500 fpm and persist for ~2 minutes
+        # - Aircraft within 1000ft vertically and behind a heavier aircraft
+        #   are in the wake encounter zone
+        WAKE_ALTITUDE_BAND_FT = 1000
+
+        # If trailing is behind and in same altitude stratum as a Super/Heavy
+        if leading.category in (AircraftCategory.SUPER, AircraftCategory.HEAVY):
+            if alt_diff < WAKE_ALTITUDE_BAND_FT:
+                # In the wake zone - require BOTH for enhanced safety
+                # This prevents vertical-only separation from being used
+                # when the trailing aircraft could still encounter wake
+                logger.debug(
+                    f"BOTH separation required: {trailing.callsign} behind "
+                    f"{leading.category.name} {leading.callsign}, alt diff {alt_diff:.0f}ft"
+                )
+                return SeparationLogicMode.BOTH
+
+        # Standard OR logic for other cases
+        return SeparationLogicMode.EITHER
 
     def _get_wake_separation(
         self,
@@ -694,7 +816,11 @@ class SeparationManager:
         Check current separation between two aircraft.
 
         Returns detailed separation state including whether
-        separation requirements are met.
+        separation requirements are met per FAA 7110.65.
+
+        Per 5-5-4, separation logic uses EITHER (lateral OR vertical)
+        for standard cases, but BOTH (lateral AND vertical) for specific
+        situations like wake turbulence in the same altitude stratum.
         """
         # Get current positions
         pos1 = aircraft1.state.position
@@ -704,13 +830,11 @@ class SeparationManager:
         lateral_nm = pos1.distance_to(pos2)
         vertical_ft = abs(pos1.altitude_msl - pos2.altitude_msl)
 
-        # Get required separation
+        # Get required separation (includes logic_mode determination)
         req = self.get_required_separation(aircraft1, aircraft2)
 
-        # Determine if separated
-        is_laterally_separated = lateral_nm >= req.lateral_nm
-        is_vertically_separated = vertical_ft >= req.vertical_ft
-        is_separated = is_laterally_separated or is_vertically_separated
+        # Use the requirement's is_separated method which applies correct logic
+        is_separated = req.is_separated(lateral_nm, vertical_ft)
 
         # Calculate closing rates
         closing_rate = self._calculate_closing_rate(aircraft1, aircraft2)
@@ -723,11 +847,12 @@ class SeparationManager:
             if time_to_conflict and time_to_conflict < 0:
                 time_to_conflict = 0
 
-        # Determine severity
+        # Determine severity (also considers logic mode)
         severity = self._assess_severity(
             lateral_nm, vertical_ft,
             req.lateral_nm, req.vertical_ft,
             time_to_conflict,
+            logic_mode=req.logic_mode,
         )
 
         return SeparationState(
@@ -740,6 +865,7 @@ class SeparationManager:
             separation_type=req.separation_type,
             is_separated=is_separated,
             severity=severity,
+            logic_mode=req.logic_mode,
             closing_rate_kts=closing_rate,
             vertical_rate_fpm=vertical_rate,
             time_to_conflict_sec=time_to_conflict,
@@ -795,13 +921,39 @@ class SeparationManager:
         req_lateral: float,
         req_vertical: float,
         time_to_conflict: Optional[float],
+        logic_mode: SeparationLogicMode = SeparationLogicMode.EITHER,
     ) -> ConflictSeverity:
-        """Assess conflict severity."""
+        """
+        Assess conflict severity per FAA 7110.65.
+
+        Args:
+            lateral_nm: Actual lateral separation in nm
+            vertical_ft: Actual vertical separation in feet
+            req_lateral: Required lateral separation in nm
+            req_vertical: Required vertical separation in feet
+            time_to_conflict: Time until separation loss (seconds)
+            logic_mode: Whether EITHER or BOTH separation is required
+
+        Returns:
+            ConflictSeverity level
+        """
         # Check if already in conflict
         is_laterally_ok = lateral_nm >= req_lateral
         is_vertically_ok = vertical_ft >= req_vertical
 
-        if not is_laterally_ok and not is_vertically_ok:
+        # Apply appropriate logic mode per 7110.65 5-5-4
+        if logic_mode == SeparationLogicMode.BOTH:
+            # BOTH required - violation if either is insufficient
+            is_separated = is_laterally_ok and is_vertically_ok
+        elif logic_mode == SeparationLogicMode.LATERAL_ONLY:
+            is_separated = is_laterally_ok
+        elif logic_mode == SeparationLogicMode.VERTICAL_ONLY:
+            is_separated = is_vertically_ok
+        else:
+            # EITHER (standard) - separated if either is sufficient
+            is_separated = is_laterally_ok or is_vertically_ok
+
+        if not is_separated:
             return ConflictSeverity.VIOLATION
 
         # Check time to conflict
@@ -819,13 +971,22 @@ class SeparationManager:
         lateral_margin = lateral_nm / req_lateral if req_lateral > 0 else float('inf')
         vertical_margin = vertical_ft / req_vertical if req_vertical > 0 else float('inf')
 
-        min_margin = min(lateral_margin, vertical_margin)
+        # For BOTH mode, use minimum margin (more conservative)
+        # For EITHER mode, use maximum margin (either is sufficient)
+        if logic_mode == SeparationLogicMode.BOTH:
+            effective_margin = min(lateral_margin, vertical_margin)
+        elif logic_mode == SeparationLogicMode.LATERAL_ONLY:
+            effective_margin = lateral_margin
+        elif logic_mode == SeparationLogicMode.VERTICAL_ONLY:
+            effective_margin = vertical_margin
+        else:
+            effective_margin = max(lateral_margin, vertical_margin)
 
-        if min_margin < 1.0:
+        if effective_margin < 1.0:
             return ConflictSeverity.WARNING
-        elif min_margin < 1.5:
+        elif effective_margin < 1.5:
             return ConflictSeverity.CAUTION
-        elif min_margin < 2.0:
+        elif effective_margin < 2.0:
             return ConflictSeverity.ADVISORY
 
         return ConflictSeverity.NONE

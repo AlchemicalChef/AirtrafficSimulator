@@ -789,6 +789,420 @@ class ClearanceValidator:
         return True, None
 
 
+# =============================================================================
+# CLEARANCE MANAGER - FAA 7110.65 COMPLIANCE ENHANCEMENTS
+# =============================================================================
+
+
+class ClearanceSequenceViolation(Exception):
+    """Raised when clearance sequencing is violated per FAA 7110.65."""
+
+    def __init__(self, message: str, required_sequence: list[ClearanceType]):
+        super().__init__(message)
+        self.required_sequence = required_sequence
+
+
+class HoldShortViolation(Exception):
+    """
+    Critical safety violation per FAA 7110.65 3-7-2.
+
+    Hold-short violations are runway incursion risks and require
+    immediate escalation to safety management.
+    """
+
+    def __init__(
+        self,
+        callsign: str,
+        runway: str,
+        violation_type: str,
+        message: str,
+    ):
+        super().__init__(message)
+        self.callsign = callsign
+        self.runway = runway
+        self.violation_type = violation_type
+
+
+@dataclass
+class ClearanceManager:
+    """
+    Enhanced clearance management with FAA 7110.65 compliance.
+
+    Handles:
+    - Clearance supersession (3-1-2): Cancels old clearances before issuing new
+    - Void time auto-cancellation (3-1-5): Automatically cancels expired clearances
+    - IFR release sequencing (3-5): Enforces PUSHBACK→TAXI→TAKEOFF order
+    - EFC time enforcement (4-6): Issues missed approach at EFC expiry
+    - Hold-short escalation (2-1-20): Escalates readback errors
+    """
+
+    facility: str = ""
+
+    # Active clearances by (callsign, clearance_type)
+    active_clearances: dict[tuple[str, ClearanceType], Clearance] = field(
+        default_factory=dict
+    )
+
+    # Clearance history for audit
+    clearance_history: list[Clearance] = field(default_factory=list)
+
+    # Void time tracking
+    void_time_clearances: dict[str, Clearance] = field(default_factory=dict)
+
+    # Hold clearances with EFC
+    hold_clearances: dict[str, Clearance] = field(default_factory=dict)
+
+    # Hold-short violations (for safety reporting)
+    hold_short_violations: list[HoldShortViolation] = field(default_factory=list)
+
+    # Callbacks for safety events
+    on_void_time_expired: Optional[Any] = None
+    on_efc_expired: Optional[Any] = None
+    on_hold_short_violation: Optional[Any] = None
+
+    # Required sequence per FAA 7110.65
+    IFR_DEPARTURE_SEQUENCE: list[ClearanceType] = field(
+        default_factory=lambda: [
+            ClearanceType.IFR_CLEARANCE,
+            ClearanceType.PUSHBACK,
+            ClearanceType.TAXI,
+            ClearanceType.TAKEOFF,
+        ]
+    )
+
+    def issue_clearance(
+        self,
+        clearance: Clearance,
+        supersede_existing: bool = True,
+        enforce_sequence: bool = True,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Issue a clearance with FAA 7110.65 compliance.
+
+        Per FAA 7110.65 3-1-2, when issuing a new clearance that supersedes
+        an existing clearance, the old clearance must be explicitly cancelled.
+
+        Args:
+            clearance: The clearance to issue
+            supersede_existing: Whether to supersede existing clearances of same type
+            enforce_sequence: Whether to enforce IFR departure sequencing
+
+        Returns:
+            Tuple of (success, error_message)
+        """
+        callsign = clearance.aircraft_callsign
+        clearance_type = clearance.clearance_type
+        key = (callsign, clearance_type)
+
+        # Check IFR departure sequence if applicable
+        if enforce_sequence:
+            valid, error = self._check_departure_sequence(callsign, clearance_type)
+            if not valid:
+                return False, error
+
+        # Supersede existing clearance of same type per 7110.65 3-1-2
+        if supersede_existing:
+            existing = self.active_clearances.get(key)
+            if existing and existing.status not in (
+                ClearanceStatus.COMPLETED,
+                ClearanceStatus.CANCELLED,
+            ):
+                # Explicitly cancel the old clearance
+                existing.cancel()
+                clearance.amends_clearance_id = existing.id
+                logger.info(
+                    f"Superseded {clearance_type.name} for {callsign} "
+                    f"(old: {existing.id})"
+                )
+
+        # Store the new clearance
+        self.active_clearances[key] = clearance
+        self.clearance_history.append(clearance)
+
+        # Track void time clearances
+        if clearance.void_time:
+            self.void_time_clearances[callsign] = clearance
+
+        # Track hold clearances with EFC
+        if clearance_type == ClearanceType.HOLD and clearance.expect_further_clearance:
+            self.hold_clearances[callsign] = clearance
+
+        logger.info(f"Issued {clearance_type.name} to {callsign}")
+        return True, None
+
+    def _check_departure_sequence(
+        self,
+        callsign: str,
+        clearance_type: ClearanceType,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Enforce IFR departure clearance sequencing per FAA 7110.65.
+
+        Sequence: IFR_CLEARANCE → PUSHBACK → TAXI → TAKEOFF
+
+        Args:
+            callsign: Aircraft callsign
+            clearance_type: Proposed clearance type
+
+        Returns:
+            Tuple of (is_valid, error_message)
+        """
+        if clearance_type not in self.IFR_DEPARTURE_SEQUENCE:
+            return True, None
+
+        # Get index in sequence
+        target_idx = self.IFR_DEPARTURE_SEQUENCE.index(clearance_type)
+
+        # Check all preceding clearances are present and not cancelled
+        for i in range(target_idx):
+            required_type = self.IFR_DEPARTURE_SEQUENCE[i]
+            key = (callsign, required_type)
+            existing = self.active_clearances.get(key)
+
+            if not existing or existing.status == ClearanceStatus.CANCELLED:
+                return False, (
+                    f"Cannot issue {clearance_type.name}: "
+                    f"requires {required_type.name} first "
+                    f"(FAA 7110.65 clearance sequencing)"
+                )
+
+        return True, None
+
+    def check_void_times(self, current_time: Optional[datetime] = None) -> list[str]:
+        """
+        Check and auto-cancel expired void time clearances per FAA 7110.65 3-1-5.
+
+        Args:
+            current_time: Current time (defaults to now)
+
+        Returns:
+            List of callsigns with cancelled clearances
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        cancelled = []
+
+        for callsign, clearance in list(self.void_time_clearances.items()):
+            if clearance.void_time and current_time > clearance.void_time:
+                # Auto-cancel the clearance
+                clearance.cancel()
+                clearance.status = ClearanceStatus.CANCELLED
+                cancelled.append(callsign)
+
+                logger.warning(
+                    f"Void time expired for {callsign}: clearance cancelled "
+                    f"per FAA 7110.65 3-1-5"
+                )
+
+                # Callback for notification
+                if self.on_void_time_expired:
+                    self.on_void_time_expired(callsign, clearance)
+
+                # Remove from tracking
+                del self.void_time_clearances[callsign]
+
+        return cancelled
+
+    def check_efc_times(self, current_time: Optional[datetime] = None) -> list[str]:
+        """
+        Check EFC times and trigger missed approach per FAA 7110.65 4-6.
+
+        When EFC time expires without further clearance, controller must
+        immediately issue further clearance or missed approach.
+
+        Args:
+            current_time: Current time (defaults to now)
+
+        Returns:
+            List of callsigns with expired EFC
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        expired = []
+
+        for callsign, clearance in list(self.hold_clearances.items()):
+            if (
+                clearance.expect_further_clearance
+                and current_time > clearance.expect_further_clearance
+            ):
+                expired.append(callsign)
+
+                logger.warning(
+                    f"EFC time expired for {callsign} at {clearance.hold_fix}: "
+                    f"controller must issue further clearance (FAA 7110.65 4-6)"
+                )
+
+                # Callback for missed approach/further clearance
+                if self.on_efc_expired:
+                    self.on_efc_expired(callsign, clearance)
+
+        return expired
+
+    def report_hold_short_violation(
+        self,
+        callsign: str,
+        runway: str,
+        violation_type: str,
+        details: str = "",
+    ) -> HoldShortViolation:
+        """
+        Report a hold-short violation per FAA 7110.65 2-1-20.
+
+        Hold-short violations are critical safety events (runway incursion risk)
+        and must be escalated to safety management.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway involved
+            violation_type: "READBACK_ERROR", "INCURSION", "NON_COMPLIANCE"
+            details: Additional details
+
+        Returns:
+            HoldShortViolation record
+        """
+        message = (
+            f"HOLD SHORT VIOLATION: {callsign} runway {runway} - "
+            f"{violation_type}: {details}"
+        )
+
+        violation = HoldShortViolation(
+            callsign=callsign,
+            runway=runway,
+            violation_type=violation_type,
+            message=message,
+        )
+
+        self.hold_short_violations.append(violation)
+
+        logger.error(message)
+
+        # Critical safety callback
+        if self.on_hold_short_violation:
+            self.on_hold_short_violation(violation)
+
+        return violation
+
+    def validate_hold_short_readback(
+        self,
+        callsign: str,
+        runway: str,
+        pilot_readback: str,
+        expected_runway: str,
+    ) -> tuple[bool, Optional[HoldShortViolation]]:
+        """
+        Validate hold-short readback per FAA 7110.65 2-1-20.
+
+        Critical readback element - pilot must read back the correct runway.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Expected runway in hold-short clearance
+            pilot_readback: What the pilot said
+            expected_runway: The runway they should hold short of
+
+        Returns:
+            Tuple of (is_correct, violation if incorrect)
+        """
+        # Normalize runway identifiers
+        readback_runway = pilot_readback.upper().replace("RUNWAY", "").strip()
+        expected_normalized = expected_runway.upper().strip()
+
+        if readback_runway != expected_normalized:
+            violation = self.report_hold_short_violation(
+                callsign=callsign,
+                runway=expected_runway,
+                violation_type="READBACK_ERROR",
+                details=f"Pilot read back '{pilot_readback}' instead of '{expected_runway}'",
+            )
+            return False, violation
+
+        return True, None
+
+    def cancel_all_clearances(
+        self,
+        callsign: str,
+        reason: str = "",
+    ) -> list[Clearance]:
+        """
+        Cancel all active clearances for an aircraft.
+
+        Used when aircraft experiences emergency, goes around, or
+        clearance must be completely re-issued.
+
+        Args:
+            callsign: Aircraft callsign
+            reason: Reason for cancellation
+
+        Returns:
+            List of cancelled clearances
+        """
+        cancelled = []
+
+        for key, clearance in list(self.active_clearances.items()):
+            if key[0] == callsign and clearance.status not in (
+                ClearanceStatus.COMPLETED,
+                ClearanceStatus.CANCELLED,
+            ):
+                clearance.cancel()
+                cancelled.append(clearance)
+
+        if reason:
+            logger.info(f"Cancelled all clearances for {callsign}: {reason}")
+        else:
+            logger.info(f"Cancelled all clearances for {callsign}")
+
+        # Clean up tracking
+        self.void_time_clearances.pop(callsign, None)
+        self.hold_clearances.pop(callsign, None)
+
+        return cancelled
+
+    def get_active_clearance(
+        self,
+        callsign: str,
+        clearance_type: ClearanceType,
+    ) -> Optional[Clearance]:
+        """Get active clearance of specific type for an aircraft."""
+        key = (callsign, clearance_type)
+        clearance = self.active_clearances.get(key)
+        if clearance and clearance.status not in (
+            ClearanceStatus.COMPLETED,
+            ClearanceStatus.CANCELLED,
+        ):
+            return clearance
+        return None
+
+    def get_all_active_clearances(self, callsign: str) -> list[Clearance]:
+        """Get all active clearances for an aircraft."""
+        result = []
+        for key, clearance in self.active_clearances.items():
+            if key[0] == callsign and clearance.status not in (
+                ClearanceStatus.COMPLETED,
+                ClearanceStatus.CANCELLED,
+            ):
+                result.append(clearance)
+        return result
+
+    def get_statistics(self) -> dict:
+        """Get clearance manager statistics."""
+        active_count = sum(
+            1
+            for c in self.active_clearances.values()
+            if c.status not in (ClearanceStatus.COMPLETED, ClearanceStatus.CANCELLED)
+        )
+
+        return {
+            "facility": self.facility,
+            "total_issued": len(self.clearance_history),
+            "active_clearances": active_count,
+            "void_time_pending": len(self.void_time_clearances),
+            "holds_with_efc": len(self.hold_clearances),
+            "hold_short_violations": len(self.hold_short_violations),
+        }
+
+
 @dataclass
 class ClearanceDelivery:
     """
@@ -963,3 +1377,303 @@ class ClearanceDelivery:
             if clearance:
                 clearance.mark_completed()
             return clearance
+
+
+# =============================================================================
+# HOLD-SHORT ESCALATION ENFORCEMENT (FAA 7110.65 2-1-20)
+# =============================================================================
+
+
+class HoldShortEscalationLevel(Enum):
+    """Escalation levels for hold-short readback errors per FAA 7110.65 2-1-20."""
+
+    NONE = auto()  # No errors
+    FIRST_ERROR = auto()  # First readback error - re-issue
+    SECOND_ERROR = auto()  # Second error - re-issue with emphasis
+    ESCALATED = auto()  # Escalated to supervisor
+    CRITICAL = auto()  # Critical - ground stop pending
+
+
+@dataclass
+class HoldShortEscalationRecord:
+    """Record of hold-short escalation per FAA 7110.65 2-1-20."""
+
+    callsign: str
+    runway: str
+    timestamp: datetime
+    level: HoldShortEscalationLevel
+
+    # Error details
+    first_error_readback: Optional[str] = None
+    second_error_readback: Optional[str] = None
+    correct_runway: str = ""
+
+    # Escalation actions
+    clearance_re_issued: bool = False
+    supervisor_notified: bool = False
+    ground_stop_issued: bool = False
+
+    # Resolution
+    resolved: bool = False
+    resolved_at: Optional[datetime] = None
+    resolution_method: str = ""
+
+
+@dataclass
+class HoldShortEscalationManager:
+    """
+    Manages hold-short escalation per FAA 7110.65 2-1-20.
+
+    Per 7110.65 2-1-20:
+    - Pilots must read back hold-short clearances
+    - Controller must verify correct runway is read back
+    - If incorrect, re-issue and verify again
+    - Escalate to supervisor if continued errors
+
+    This is a CRITICAL safety function - runway incursions
+    are among the most dangerous aviation incidents.
+    """
+
+    # Active escalations (callsign -> record)
+    active_escalations: dict[str, HoldShortEscalationRecord] = field(
+        default_factory=dict
+    )
+
+    # History
+    escalation_history: list[HoldShortEscalationRecord] = field(default_factory=list)
+
+    # Statistics
+    total_errors: int = 0
+    first_attempt_success: int = 0
+    required_re_issue: int = 0
+    escalated_to_supervisor: int = 0
+    ground_stops_issued: int = 0
+
+    # Callbacks
+    on_escalation: Optional[Any] = None
+    on_supervisor_notify: Optional[Any] = None
+    on_ground_stop: Optional[Any] = None
+
+    def record_readback_error(
+        self,
+        callsign: str,
+        runway: str,
+        pilot_readback: str,
+        correct_runway: str,
+    ) -> HoldShortEscalationRecord:
+        """
+        Record a hold-short readback error per FAA 7110.65 2-1-20.
+
+        Per 2-1-20, when pilot reads back incorrect runway:
+        1. First error: Re-issue clearance with emphasis
+        2. Second error: Escalate to supervisor
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway aircraft should hold short of
+            pilot_readback: What pilot actually said
+            correct_runway: Correct runway identifier
+
+        Returns:
+            HoldShortEscalationRecord with current level
+        """
+        self.total_errors += 1
+        now = datetime.now(timezone.utc)
+
+        # Check for existing escalation
+        existing = self.active_escalations.get(callsign)
+
+        if existing and existing.runway == runway:
+            # This is a repeated error - escalate
+            existing.second_error_readback = pilot_readback
+            existing.level = HoldShortEscalationLevel.SECOND_ERROR
+            self.required_re_issue += 1
+
+            logger.error(
+                f"7110.65 2-1-20 CRITICAL: {callsign} second hold-short error "
+                f"for {runway} (said '{pilot_readback}') - ESCALATING"
+            )
+
+            # Automatic escalation to supervisor on second error
+            self._escalate_to_supervisor(existing)
+
+            return existing
+
+        # First error for this clearance
+        record = HoldShortEscalationRecord(
+            callsign=callsign,
+            runway=runway,
+            timestamp=now,
+            level=HoldShortEscalationLevel.FIRST_ERROR,
+            first_error_readback=pilot_readback,
+            correct_runway=correct_runway,
+        )
+
+        self.active_escalations[callsign] = record
+
+        logger.warning(
+            f"7110.65 2-1-20: {callsign} hold-short readback error "
+            f"for {runway} (said '{pilot_readback}') - RE-ISSUE REQUIRED"
+        )
+
+        if self.on_escalation:
+            self.on_escalation(record)
+
+        return record
+
+    def record_correct_readback(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> Optional[HoldShortEscalationRecord]:
+        """
+        Record a correct hold-short readback, resolving any escalation.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway correctly read back
+
+        Returns:
+            Resolved escalation record, if any was active
+        """
+        existing = self.active_escalations.pop(callsign, None)
+
+        if existing:
+            existing.resolved = True
+            existing.resolved_at = datetime.now(timezone.utc)
+            existing.resolution_method = "CORRECT_READBACK"
+            self.escalation_history.append(existing)
+
+            logger.info(
+                f"7110.65 2-1-20: {callsign} hold-short escalation RESOLVED "
+                f"(correct readback for {runway})"
+            )
+
+        self.first_attempt_success += 1
+        return existing
+
+    def _escalate_to_supervisor(
+        self,
+        record: HoldShortEscalationRecord,
+    ) -> None:
+        """
+        Escalate to supervisor per FAA 7110.65 2-1-20.
+
+        Per 2-1-20, repeated readback errors require supervisor notification.
+        """
+        record.level = HoldShortEscalationLevel.ESCALATED
+        record.supervisor_notified = True
+        self.escalated_to_supervisor += 1
+
+        logger.error(
+            f"7110.65 2-1-20 SUPERVISOR ALERT: {record.callsign} "
+            f"repeated hold-short readback errors for {record.runway}"
+        )
+
+        if self.on_supervisor_notify:
+            self.on_supervisor_notify(record)
+
+    def issue_ground_stop(
+        self,
+        callsign: str,
+        runway: str,
+        reason: str = "HOLD-SHORT CONFUSION",
+    ) -> Optional[HoldShortEscalationRecord]:
+        """
+        Issue ground stop due to hold-short confusion.
+
+        In extreme cases, controller may need to stop all
+        ground movement to prevent runway incursion.
+
+        Args:
+            callsign: Aircraft involved
+            runway: Affected runway
+            reason: Reason for ground stop
+
+        Returns:
+            Updated escalation record
+        """
+        record = self.active_escalations.get(callsign)
+
+        if record:
+            record.level = HoldShortEscalationLevel.CRITICAL
+            record.ground_stop_issued = True
+            self.ground_stops_issued += 1
+
+            logger.critical(
+                f"7110.65 2-1-20 GROUND STOP: {runway} - "
+                f"{callsign} hold-short confusion"
+            )
+
+            if self.on_ground_stop:
+                self.on_ground_stop(record)
+
+            return record
+
+        return None
+
+    def generate_reissue_phraseology(
+        self,
+        callsign: str,
+        runway: str,
+        first_attempt: bool = True,
+    ) -> str:
+        """
+        Generate hold-short clearance re-issue phraseology per 7110.65 2-1-20.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to hold short of
+            first_attempt: Whether this is first re-issue
+
+        Returns:
+            Phraseology for re-issuing hold-short clearance
+        """
+        if first_attempt:
+            return (
+                f"{callsign} NEGATIVE, "
+                f"HOLD SHORT OF RUNWAY {runway}, "
+                f"READ BACK HOLD SHORT INSTRUCTIONS"
+            )
+        else:
+            # Second attempt - more emphatic
+            return (
+                f"{callsign} ATTENTION, "
+                f"YOU ARE TO HOLD SHORT OF RUNWAY {runway}, "
+                f"ACKNOWLEDGE HOLD SHORT RUNWAY {runway}"
+            )
+
+    def get_active_escalations(self) -> list[HoldShortEscalationRecord]:
+        """Get all active escalations."""
+        return list(self.active_escalations.values())
+
+    def get_critical_escalations(self) -> list[HoldShortEscalationRecord]:
+        """Get escalations at ESCALATED or CRITICAL level."""
+        return [
+            r for r in self.active_escalations.values()
+            if r.level in (
+                HoldShortEscalationLevel.ESCALATED,
+                HoldShortEscalationLevel.CRITICAL,
+            )
+        ]
+
+    def get_statistics(self) -> dict:
+        """Get hold-short escalation statistics."""
+        total_attempts = self.first_attempt_success + self.total_errors
+        success_rate = (
+            self.first_attempt_success / total_attempts * 100
+            if total_attempts > 0
+            else 100.0
+        )
+
+        return {
+            "total_attempts": total_attempts,
+            "first_attempt_success": self.first_attempt_success,
+            "total_errors": self.total_errors,
+            "required_re_issue": self.required_re_issue,
+            "escalated_to_supervisor": self.escalated_to_supervisor,
+            "ground_stops_issued": self.ground_stops_issued,
+            "success_rate_percent": success_rate,
+            "active_escalations": len(self.active_escalations),
+            "escalation_history_count": len(self.escalation_history),
+        }

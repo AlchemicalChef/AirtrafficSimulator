@@ -1112,3 +1112,337 @@ class WorkloadMetrics:
 
         self.workload_score = min(100, base * complexity)
         return self.workload_score
+
+
+# =============================================================================
+# HANDOFF ACCEPTANCE VERIFICATION (FAA 7110.65 2-1-17)
+# =============================================================================
+
+
+class HandoffAcceptanceStatus(Enum):
+    """Status of handoff acceptance per FAA 7110.65 2-1-17."""
+
+    PENDING = auto()  # Handoff initiated, awaiting acceptance
+    ACCEPTED = auto()  # Receiving controller accepted
+    REJECTED = auto()  # Receiving controller rejected
+    TIMEOUT = auto()  # Acceptance timeout exceeded
+    COMPLETED = auto()  # Aircraft on new frequency
+
+
+class HandoffRejectionReason(Enum):
+    """Reasons for rejecting a handoff per FAA 7110.65 2-1-17."""
+
+    WORKLOAD = auto()  # Unable due to workload
+    CONFLICT = auto()  # Potential conflict in receiving sector
+    ALTITUDE = auto()  # Aircraft not at expected altitude
+    POSITION = auto()  # Aircraft not at expected position
+    COMMUNICATION = auto()  # Communication issues
+    RADAR = auto()  # Radar identification issues
+    OTHER = auto()  # Other reason
+
+
+@dataclass
+class HandoffAcceptanceRecord:
+    """Record of handoff acceptance per FAA 7110.65 2-1-17."""
+
+    callsign: str
+    from_position: str
+    to_position: str
+    initiated_at: datetime
+
+    status: HandoffAcceptanceStatus = HandoffAcceptanceStatus.PENDING
+    accepted_at: Optional[datetime] = None
+    rejected_at: Optional[datetime] = None
+    completed_at: Optional[datetime] = None
+
+    rejection_reason: Optional[HandoffRejectionReason] = None
+    rejection_notes: str = ""
+
+    # Verification per 2-1-17
+    radar_identified: bool = False
+    altitude_verified: bool = False
+    position_verified: bool = False
+
+    # Timing
+    acceptance_time_sec: Optional[float] = None
+
+    def get_status_duration_sec(self) -> float:
+        """Get duration since initiation in seconds."""
+        now = datetime.now(timezone.utc)
+        return (now - self.initiated_at).total_seconds()
+
+
+@dataclass
+class HandoffAcceptanceVerifier:
+    """
+    Verifies handoff acceptance per FAA 7110.65 2-1-17.
+
+    Per 7110.65 2-1-17 (Accepting/Initiating Handoffs):
+    - Receiving controller must accept handoff before transfer
+    - Receiving controller must verify radar identification
+    - Transfer of control occurs when receiving controller accepts
+
+    This verifier tracks handoff acceptance and enforces compliance.
+    """
+
+    # Timeout thresholds
+    ACCEPTANCE_TIMEOUT_SEC: float = 60.0  # Time to accept handoff
+    WARNING_THRESHOLD_SEC: float = 30.0  # Warning before timeout
+
+    # Active handoffs
+    active_handoffs: dict[str, HandoffAcceptanceRecord] = field(default_factory=dict)
+
+    # History
+    handoff_history: list[HandoffAcceptanceRecord] = field(default_factory=list)
+
+    # Statistics
+    total_handoffs: int = 0
+    accepted_count: int = 0
+    rejected_count: int = 0
+    timeout_count: int = 0
+    avg_acceptance_time_sec: float = 0.0
+
+    def initiate_handoff(
+        self,
+        callsign: str,
+        from_position: str,
+        to_position: str,
+    ) -> HandoffAcceptanceRecord:
+        """
+        Record handoff initiation per FAA 7110.65 2-1-17.
+
+        Per 2-1-17, the receiving controller must be notified
+        and must accept the handoff before control is transferred.
+
+        Args:
+            callsign: Aircraft callsign
+            from_position: Initiating controller position
+            to_position: Receiving controller position
+
+        Returns:
+            HandoffAcceptanceRecord
+        """
+        record = HandoffAcceptanceRecord(
+            callsign=callsign,
+            from_position=from_position,
+            to_position=to_position,
+            initiated_at=datetime.now(timezone.utc),
+        )
+
+        self.active_handoffs[callsign] = record
+        self.total_handoffs += 1
+
+        logger.info(
+            f"7110.65 2-1-17: Handoff initiated {callsign} "
+            f"{from_position} -> {to_position}"
+        )
+
+        return record
+
+    def accept_handoff(
+        self,
+        callsign: str,
+        radar_identified: bool = True,
+        altitude_verified: bool = True,
+        position_verified: bool = True,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Accept handoff per FAA 7110.65 2-1-17.
+
+        Per 2-1-17:
+        - Receiving controller accepts the handoff
+        - Radar identification must be verified
+        - Transfer of control occurs upon acceptance
+
+        Args:
+            callsign: Aircraft callsign
+            radar_identified: Whether radar contact verified
+            altitude_verified: Whether altitude is as expected
+            position_verified: Whether position is as expected
+
+        Returns:
+            (success, reason_if_failed)
+        """
+        record = self.active_handoffs.get(callsign)
+        if not record:
+            return False, "No pending handoff for this aircraft"
+
+        # Verify identification per 2-1-17
+        if not radar_identified:
+            logger.warning(
+                f"7110.65 2-1-17: {callsign} handoff acceptance "
+                f"without radar identification"
+            )
+            # Can still accept but flag the issue
+
+        record.status = HandoffAcceptanceStatus.ACCEPTED
+        record.accepted_at = datetime.now(timezone.utc)
+        record.radar_identified = radar_identified
+        record.altitude_verified = altitude_verified
+        record.position_verified = position_verified
+
+        # Calculate acceptance time
+        record.acceptance_time_sec = (
+            record.accepted_at - record.initiated_at
+        ).total_seconds()
+
+        self.accepted_count += 1
+
+        # Update average
+        total_time = self.avg_acceptance_time_sec * (self.accepted_count - 1)
+        self.avg_acceptance_time_sec = (
+            total_time + record.acceptance_time_sec
+        ) / self.accepted_count
+
+        logger.info(
+            f"7110.65 2-1-17: {callsign} handoff ACCEPTED "
+            f"({record.acceptance_time_sec:.1f}s)"
+        )
+
+        return True, None
+
+    def reject_handoff(
+        self,
+        callsign: str,
+        reason: HandoffRejectionReason,
+        notes: str = "",
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Reject handoff per FAA 7110.65 2-1-17.
+
+        Per 2-1-17, receiving controller may reject if unable
+        to accept the aircraft due to workload, conflict, etc.
+
+        Args:
+            callsign: Aircraft callsign
+            reason: Reason for rejection
+            notes: Additional notes
+
+        Returns:
+            (success, reason_if_failed)
+        """
+        record = self.active_handoffs.get(callsign)
+        if not record:
+            return False, "No pending handoff for this aircraft"
+
+        record.status = HandoffAcceptanceStatus.REJECTED
+        record.rejected_at = datetime.now(timezone.utc)
+        record.rejection_reason = reason
+        record.rejection_notes = notes
+
+        self.rejected_count += 1
+
+        # Move to history
+        del self.active_handoffs[callsign]
+        self.handoff_history.append(record)
+
+        logger.warning(
+            f"7110.65 2-1-17: {callsign} handoff REJECTED "
+            f"({reason.name}: {notes})"
+        )
+
+        return True, None
+
+    def complete_handoff(
+        self,
+        callsign: str,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Complete handoff (aircraft on new frequency).
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            (success, reason_if_failed)
+        """
+        record = self.active_handoffs.get(callsign)
+        if not record:
+            return False, "No pending handoff for this aircraft"
+
+        if record.status != HandoffAcceptanceStatus.ACCEPTED:
+            return False, "Handoff not yet accepted"
+
+        record.status = HandoffAcceptanceStatus.COMPLETED
+        record.completed_at = datetime.now(timezone.utc)
+
+        # Move to history
+        del self.active_handoffs[callsign]
+        self.handoff_history.append(record)
+
+        logger.info(f"7110.65 2-1-17: {callsign} handoff COMPLETE")
+
+        return True, None
+
+    def check_timeouts(self) -> list[str]:
+        """
+        Check for handoff acceptance timeouts per 7110.65 2-1-17.
+
+        Returns:
+            List of callsigns that timed out
+        """
+        now = datetime.now(timezone.utc)
+        timed_out = []
+
+        for callsign, record in list(self.active_handoffs.items()):
+            if record.status != HandoffAcceptanceStatus.PENDING:
+                continue
+
+            duration = (now - record.initiated_at).total_seconds()
+
+            if duration > self.ACCEPTANCE_TIMEOUT_SEC:
+                record.status = HandoffAcceptanceStatus.TIMEOUT
+                timed_out.append(callsign)
+                self.timeout_count += 1
+
+                # Move to history
+                del self.active_handoffs[callsign]
+                self.handoff_history.append(record)
+
+                logger.error(
+                    f"7110.65 2-1-17: {callsign} handoff TIMEOUT "
+                    f"(no acceptance after {duration:.0f}s)"
+                )
+
+            elif duration > self.WARNING_THRESHOLD_SEC:
+                logger.warning(
+                    f"7110.65 2-1-17: {callsign} handoff pending "
+                    f"{duration:.0f}s - approaching timeout"
+                )
+
+        return timed_out
+
+    def get_pending_handoffs(self) -> list[HandoffAcceptanceRecord]:
+        """Get all pending handoffs awaiting acceptance."""
+        return [
+            r for r in self.active_handoffs.values()
+            if r.status == HandoffAcceptanceStatus.PENDING
+        ]
+
+    def get_statistics(self) -> dict:
+        """Get handoff acceptance statistics."""
+        acceptance_rate = (
+            self.accepted_count / self.total_handoffs * 100
+            if self.total_handoffs > 0
+            else 100.0
+        )
+
+        return {
+            "total_handoffs": self.total_handoffs,
+            "accepted": self.accepted_count,
+            "rejected": self.rejected_count,
+            "timeouts": self.timeout_count,
+            "pending": len(self.get_pending_handoffs()),
+            "acceptance_rate_percent": acceptance_rate,
+            "avg_acceptance_time_sec": self.avg_acceptance_time_sec,
+            "rejection_reasons": self._count_rejection_reasons(),
+        }
+
+    def _count_rejection_reasons(self) -> dict[str, int]:
+        """Count handoff rejections by reason."""
+        counts: dict[str, int] = {}
+        for record in self.handoff_history:
+            if record.rejection_reason:
+                reason = record.rejection_reason.name
+                counts[reason] = counts.get(reason, 0) + 1
+        return counts

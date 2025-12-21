@@ -383,3 +383,396 @@ def create_visual_approach(
     )
 
     return approach
+
+
+# =============================================================================
+# SID CLIMB GRADIENT ENFORCEMENT (FAA 7110.65 3-3)
+# =============================================================================
+
+import logging
+from datetime import datetime
+
+logger = logging.getLogger(__name__)
+
+
+@dataclass
+class ClimbGradientRequirement:
+    """
+    SID climb gradient requirement per FAA 7110.65 3-3.
+
+    Standard IFR climb gradient is 200 ft/nm. SIDs may require
+    higher gradients for obstacle clearance. Aircraft that cannot
+    meet the published gradient must advise ATC for alternative routing.
+    """
+
+    sid_identifier: str
+    airport_icao: str
+    runway: str
+
+    # Gradient requirements
+    standard_gradient_ft_nm: float = 200.0  # Standard IFR climb (200 ft/nm)
+    required_gradient_ft_nm: float = 200.0  # SID-required gradient
+    required_climb_rate_fpm: Optional[int] = None  # Alternative fpm requirement
+
+    # Altitude constraints
+    minimum_altitude_ft: int = 0  # Altitude that must be reached
+    by_distance_nm: Optional[float] = None  # Distance from departure end
+    by_fix: Optional[str] = None  # Fix where altitude must be reached
+
+    # Obstacle information
+    obstacle_clearance_required: bool = False
+    obstacle_description: str = ""
+
+    # Notes
+    notes: str = ""
+
+    def calculate_required_climb_rate(
+        self,
+        ground_speed_kts: int,
+    ) -> int:
+        """
+        Calculate required climb rate in fpm for a given ground speed.
+
+        Climb Rate (fpm) = Gradient (ft/nm) × Ground Speed (nm/hr) / 60
+
+        Args:
+            ground_speed_kts: Ground speed in knots
+
+        Returns:
+            Required climb rate in feet per minute
+        """
+        return int(self.required_gradient_ft_nm * ground_speed_kts / 60)
+
+
+@dataclass
+class ClimbGradientCapability:
+    """Aircraft climb gradient capability for SID compliance."""
+
+    aircraft_type: str
+    callsign: str
+
+    # Performance
+    max_climb_rate_fpm: int = 2000  # Maximum sustainable climb rate
+    typical_initial_climb_fpm: int = 1500  # Typical initial climb rate
+    initial_climb_speed_kts: int = 200  # Typical departure speed
+
+    # Weight considerations
+    weight_limited: bool = False
+    weight_penalty_percent: float = 0.0
+
+    # Temperature considerations
+    hot_day_penalty_percent: float = 0.0
+
+    def get_achievable_gradient(
+        self,
+        ground_speed_kts: Optional[int] = None,
+    ) -> float:
+        """
+        Calculate achievable climb gradient at given ground speed.
+
+        Gradient (ft/nm) = Climb Rate (fpm) × 60 / Ground Speed (nm/hr)
+
+        Args:
+            ground_speed_kts: Ground speed (uses typical if None)
+
+        Returns:
+            Achievable gradient in ft/nm
+        """
+        speed = ground_speed_kts or self.initial_climb_speed_kts
+        if speed == 0:
+            return 0.0
+
+        # Apply penalties
+        effective_climb = self.typical_initial_climb_fpm
+        if self.weight_limited:
+            effective_climb *= (1 - self.weight_penalty_percent / 100)
+        if self.hot_day_penalty_percent > 0:
+            effective_climb *= (1 - self.hot_day_penalty_percent / 100)
+
+        return effective_climb * 60 / speed
+
+
+@dataclass
+class ClimbGradientViolation:
+    """Record of climb gradient violation per FAA 7110.65 3-3."""
+
+    callsign: str
+    sid_identifier: str
+    airport_icao: str
+    runway: str
+    timestamp: datetime
+
+    required_gradient_ft_nm: float
+    achievable_gradient_ft_nm: float
+    gradient_deficit_ft_nm: float
+
+    required_climb_rate_fpm: int
+    achievable_climb_rate_fpm: int
+
+    action_taken: str = ""  # e.g., "ALTERNATIVE ROUTING ISSUED"
+
+
+@dataclass
+class ClimbGradientEnforcer:
+    """
+    Enforces SID climb gradient requirements per FAA 7110.65 3-3.
+
+    Per 7110.65:
+    - Standard IFR climb gradient is 200 ft/nm
+    - SIDs may require higher gradients for obstacle clearance
+    - ATC must issue alternative routing if aircraft cannot meet gradient
+    - Pilots must advise if unable to meet published gradient
+    """
+
+    # Standard climb gradient per FAA
+    STANDARD_GRADIENT_FT_NM: float = 200.0
+
+    # Known SID requirements (sid_id -> requirement)
+    sid_requirements: dict[str, ClimbGradientRequirement] = field(default_factory=dict)
+
+    # Aircraft capabilities (callsign -> capability)
+    aircraft_capabilities: dict[str, ClimbGradientCapability] = field(default_factory=dict)
+
+    # Violations
+    violations: list[ClimbGradientViolation] = field(default_factory=list)
+    gradient_checks: int = 0
+    alternatives_issued: int = 0
+
+    def register_sid_gradient(
+        self,
+        sid_identifier: str,
+        airport_icao: str,
+        runway: str,
+        required_gradient: float,
+        minimum_altitude: int = 0,
+        by_fix: Optional[str] = None,
+        notes: str = "",
+    ) -> ClimbGradientRequirement:
+        """
+        Register a SID's climb gradient requirement.
+
+        Args:
+            sid_identifier: SID identifier (e.g., "RNGRR6")
+            airport_icao: Airport ICAO code
+            runway: Runway designator
+            required_gradient: Required gradient in ft/nm
+            minimum_altitude: Altitude that must be reached
+            by_fix: Fix where altitude must be reached
+            notes: Additional notes
+
+        Returns:
+            ClimbGradientRequirement
+        """
+        requirement = ClimbGradientRequirement(
+            sid_identifier=sid_identifier,
+            airport_icao=airport_icao,
+            runway=runway,
+            required_gradient_ft_nm=required_gradient,
+            minimum_altitude_ft=minimum_altitude,
+            by_fix=by_fix,
+            obstacle_clearance_required=required_gradient > self.STANDARD_GRADIENT_FT_NM,
+            notes=notes,
+        )
+
+        key = f"{airport_icao}_{sid_identifier}_{runway}"
+        self.sid_requirements[key] = requirement
+
+        if required_gradient > self.STANDARD_GRADIENT_FT_NM:
+            logger.info(
+                f"7110.65 3-3: Registered {sid_identifier} {runway} with "
+                f"{required_gradient:.0f} ft/nm gradient requirement"
+            )
+
+        return requirement
+
+    def register_aircraft_capability(
+        self,
+        callsign: str,
+        aircraft_type: str,
+        max_climb_rate: int,
+        typical_climb_rate: int = 1500,
+        climb_speed: int = 200,
+        weight_limited: bool = False,
+    ) -> ClimbGradientCapability:
+        """
+        Register an aircraft's climb capability.
+
+        Args:
+            callsign: Aircraft callsign
+            aircraft_type: Aircraft type code
+            max_climb_rate: Maximum climb rate in fpm
+            typical_climb_rate: Typical initial climb rate
+            climb_speed: Initial climb speed in knots
+            weight_limited: Whether weight-limited on this departure
+
+        Returns:
+            ClimbGradientCapability
+        """
+        capability = ClimbGradientCapability(
+            aircraft_type=aircraft_type,
+            callsign=callsign,
+            max_climb_rate_fpm=max_climb_rate,
+            typical_initial_climb_fpm=typical_climb_rate,
+            initial_climb_speed_kts=climb_speed,
+            weight_limited=weight_limited,
+        )
+
+        self.aircraft_capabilities[callsign] = capability
+        return capability
+
+    def validate_sid_clearance(
+        self,
+        callsign: str,
+        sid_identifier: str,
+        airport_icao: str,
+        runway: str,
+    ) -> tuple[bool, Optional[str], Optional[ClimbGradientViolation]]:
+        """
+        Validate if aircraft can fly SID per FAA 7110.65 3-3.
+
+        Per 3-3, if aircraft cannot meet the published gradient,
+        ATC must issue alternative routing.
+
+        Args:
+            callsign: Aircraft callsign
+            sid_identifier: SID identifier
+            airport_icao: Airport ICAO code
+            runway: Runway designator
+
+        Returns:
+            (can_fly, reason_if_not, violation_if_any)
+        """
+        self.gradient_checks += 1
+
+        # Get SID requirement
+        key = f"{airport_icao}_{sid_identifier}_{runway}"
+        requirement = self.sid_requirements.get(key)
+
+        # If no specific requirement, assume standard gradient
+        if not requirement:
+            # Use standard gradient
+            required_gradient = self.STANDARD_GRADIENT_FT_NM
+        else:
+            required_gradient = requirement.required_gradient_ft_nm
+
+        # Get aircraft capability
+        capability = self.aircraft_capabilities.get(callsign)
+        if not capability:
+            # No capability registered - assume can meet standard
+            if required_gradient <= self.STANDARD_GRADIENT_FT_NM:
+                return True, None, None
+            else:
+                # Unknown capability but non-standard gradient required
+                logger.warning(
+                    f"7110.65 3-3: {callsign} capability unknown for "
+                    f"{sid_identifier} requiring {required_gradient:.0f} ft/nm"
+                )
+                return True, "Aircraft capability unknown - verify with pilot", None
+
+        # Calculate achievable gradient
+        achievable_gradient = capability.get_achievable_gradient()
+
+        # Check if meets requirement
+        if achievable_gradient >= required_gradient:
+            logger.debug(
+                f"7110.65 3-3: {callsign} can fly {sid_identifier} "
+                f"({achievable_gradient:.0f} >= {required_gradient:.0f} ft/nm)"
+            )
+            return True, None, None
+
+        # Cannot meet gradient - create violation
+        deficit = required_gradient - achievable_gradient
+
+        violation = ClimbGradientViolation(
+            callsign=callsign,
+            sid_identifier=sid_identifier,
+            airport_icao=airport_icao,
+            runway=runway,
+            timestamp=datetime.now(),
+            required_gradient_ft_nm=required_gradient,
+            achievable_gradient_ft_nm=achievable_gradient,
+            gradient_deficit_ft_nm=deficit,
+            required_climb_rate_fpm=requirement.calculate_required_climb_rate(
+                capability.initial_climb_speed_kts
+            ) if requirement else int(required_gradient * capability.initial_climb_speed_kts / 60),
+            achievable_climb_rate_fpm=capability.typical_initial_climb_fpm,
+        )
+
+        self.violations.append(violation)
+
+        logger.warning(
+            f"7110.65 3-3 GRADIENT VIOLATION: {callsign} cannot fly {sid_identifier} "
+            f"({achievable_gradient:.0f} < {required_gradient:.0f} ft/nm, "
+            f"deficit {deficit:.0f} ft/nm) - ALTERNATIVE ROUTING REQUIRED"
+        )
+
+        reason = (
+            f"Cannot meet {sid_identifier} climb gradient "
+            f"({achievable_gradient:.0f} vs {required_gradient:.0f} ft/nm required)"
+        )
+
+        return False, reason, violation
+
+    def issue_alternative_routing(
+        self,
+        callsign: str,
+        original_sid: str,
+        alternative_clearance: str,
+    ) -> str:
+        """
+        Issue alternative routing per FAA 7110.65 3-3.
+
+        When aircraft cannot meet SID gradient, ATC issues alternative.
+
+        Args:
+            callsign: Aircraft callsign
+            original_sid: SID that couldn't be flown
+            alternative_clearance: Alternative clearance text
+
+        Returns:
+            Phraseology for alternative routing
+        """
+        self.alternatives_issued += 1
+
+        # Update violation record if exists
+        for violation in reversed(self.violations):
+            if violation.callsign == callsign and violation.sid_identifier == original_sid:
+                violation.action_taken = f"ALTERNATIVE: {alternative_clearance}"
+                break
+
+        logger.info(
+            f"7110.65 3-3: {callsign} issued alternative routing "
+            f"(unable {original_sid}): {alternative_clearance}"
+        )
+
+        return (
+            f"{callsign} UNABLE {original_sid} DUE CLIMB GRADIENT, "
+            f"{alternative_clearance}"
+        )
+
+    def get_statistics(self) -> dict:
+        """Get climb gradient enforcement statistics."""
+        violation_count = len(self.violations)
+        compliance_rate = (
+            (self.gradient_checks - violation_count) / self.gradient_checks * 100
+            if self.gradient_checks > 0
+            else 100.0
+        )
+
+        return {
+            "gradient_checks": self.gradient_checks,
+            "violations": violation_count,
+            "alternatives_issued": self.alternatives_issued,
+            "compliance_rate_percent": compliance_rate,
+            "sids_with_requirements": len(self.sid_requirements),
+            "aircraft_registered": len(self.aircraft_capabilities),
+            "recent_violations": [
+                {
+                    "callsign": v.callsign,
+                    "sid": v.sid_identifier,
+                    "required": f"{v.required_gradient_ft_nm:.0f} ft/nm",
+                    "achievable": f"{v.achievable_gradient_ft_nm:.0f} ft/nm",
+                }
+                for v in self.violations[-5:]
+            ],
+        }

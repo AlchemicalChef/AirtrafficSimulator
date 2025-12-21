@@ -899,3 +899,427 @@ def determine_weather_clearance_type(
         return "SPECIAL_VFR"
 
     return "EMERGENCY_ASSISTANCE"
+
+
+# =============================================================================
+# EMERGENCY LANDING PRIORITY (FAA 7110.65 10-1-1)
+# =============================================================================
+
+import logging
+
+logger = logging.getLogger(__name__)
+
+
+class EmergencyPriorityLevel(Enum):
+    """
+    Emergency priority levels per FAA 7110.65 10-1-1.
+
+    Per 10-1-1: Aircraft in distress have priority over all other aircraft.
+    Within emergencies, priority is based on severity and urgency.
+    """
+
+    DISTRESS = 1  # MAYDAY - highest priority, life-threatening
+    URGENCY = 2  # PAN PAN - serious, requires priority
+    MEDICAL = 3  # Medical emergency, time-critical
+    MINIMUM_FUEL = 4  # Minimum fuel declared
+    ABNORMAL = 5  # Abnormal situation, priority requested
+    NORMAL = 99  # Normal traffic
+
+
+@dataclass
+class EmergencyLandingRequest:
+    """
+    Emergency landing request per FAA 7110.65 10-1-1.
+
+    Per 10-1-1:
+    - Provide the pilot with any requested assistance
+    - Give the pilot priority over all other aircraft
+    - Clear the runway and approach path
+    """
+
+    callsign: str
+    priority_level: EmergencyPriorityLevel
+    emergency_type: EmergencyType
+    runway_requested: Optional[str] = None
+    approach_requested: Optional[str] = None
+
+    # Time constraints
+    fuel_remaining_minutes: Optional[float] = None
+    estimated_landing_time: Optional[datetime] = None
+    time_critical: bool = False  # Medical, minimum fuel, etc.
+
+    # Special requirements per 10-1-1c
+    full_length_runway_required: bool = False
+    longest_runway_requested: bool = False
+    arff_standby_required: bool = False
+    foam_runway_requested: bool = False
+    specific_taxiway_needed: Optional[str] = None
+
+    # Sequence position
+    sequence_position: int = 1  # First by default for emergencies
+
+    # Status tracking
+    request_time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    approved: bool = False
+    approved_runway: Optional[str] = None
+    approved_approach: Optional[str] = None
+
+    def get_priority_score(self) -> int:
+        """
+        Get numerical priority score (lower = higher priority).
+
+        Per 7110.65 10-1-1, distress has absolute priority.
+        """
+        base_score = self.priority_level.value * 100
+
+        # Adjust for time-critical
+        if self.time_critical:
+            base_score -= 50
+
+        # Adjust for fuel emergency
+        if self.fuel_remaining_minutes is not None:
+            if self.fuel_remaining_minutes < 15:
+                base_score -= 30
+            elif self.fuel_remaining_minutes < 30:
+                base_score -= 15
+
+        return base_score
+
+
+@dataclass
+class EmergencyLandingPriorityManager:
+    """
+    Manages emergency landing priority per FAA 7110.65 10-1-1.
+
+    Per 10-1-1 (General):
+    a. Provide the pilot with any requested assistance
+    b. Obtain from the pilot the following information if time permits:
+       - Nature of emergency
+       - Pilot's desires
+    c. Give the pilot's preference to the extent possible
+
+    Per 10-1-1 (Priority):
+    - Emergency aircraft have priority over ALL other traffic
+    - Clear traffic from emergency aircraft's path
+    - Assign the runway requested or most suitable runway
+    """
+
+    # Current landing sequence
+    landing_sequence: list[str] = field(default_factory=list)  # All aircraft in sequence
+
+    # Emergency landing requests (callsign -> request)
+    emergency_requests: dict[str, EmergencyLandingRequest] = field(default_factory=dict)
+
+    # Configuration
+    auto_grant_priority: bool = True  # Automatically grant priority to emergencies
+
+    # Statistics
+    priorities_granted: int = 0
+    aircraft_re_sequenced: int = 0
+    landing_events: list[dict] = field(default_factory=list)
+
+    def request_emergency_landing(
+        self,
+        callsign: str,
+        emergency_type: EmergencyType,
+        is_mayday: bool = False,
+        is_pan_pan: bool = False,
+        runway_requested: Optional[str] = None,
+        approach_requested: Optional[str] = None,
+        fuel_remaining_minutes: Optional[float] = None,
+        full_length_required: bool = False,
+        arff_required: bool = True,
+    ) -> EmergencyLandingRequest:
+        """
+        Process emergency landing request per FAA 7110.65 10-1-1.
+
+        Per 10-1-1: Provide pilot with any requested assistance.
+        Emergency aircraft have priority over ALL other aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            emergency_type: Type of emergency
+            is_mayday: Whether this is a MAYDAY (distress)
+            is_pan_pan: Whether this is a PAN PAN (urgency)
+            runway_requested: Runway requested by pilot
+            approach_requested: Approach requested by pilot
+            fuel_remaining_minutes: Fuel remaining in minutes
+            full_length_required: Whether full runway length needed
+            arff_required: Whether ARFF standby needed
+
+        Returns:
+            EmergencyLandingRequest with priority assignment
+        """
+        # Determine priority level per 10-1-1
+        if is_mayday:
+            priority_level = EmergencyPriorityLevel.DISTRESS
+            time_critical = True
+        elif is_pan_pan:
+            priority_level = EmergencyPriorityLevel.URGENCY
+            time_critical = False
+        elif emergency_type == EmergencyType.MEDICAL:
+            priority_level = EmergencyPriorityLevel.MEDICAL
+            time_critical = True
+        elif emergency_type == EmergencyType.MINIMUM_FUEL:
+            priority_level = EmergencyPriorityLevel.MINIMUM_FUEL
+            time_critical = fuel_remaining_minutes is not None and fuel_remaining_minutes < 30
+        else:
+            priority_level = EmergencyPriorityLevel.ABNORMAL
+            time_critical = False
+
+        request = EmergencyLandingRequest(
+            callsign=callsign,
+            priority_level=priority_level,
+            emergency_type=emergency_type,
+            runway_requested=runway_requested,
+            approach_requested=approach_requested,
+            fuel_remaining_minutes=fuel_remaining_minutes,
+            time_critical=time_critical,
+            full_length_runway_required=full_length_required,
+            arff_standby_required=arff_required,
+        )
+
+        self.emergency_requests[callsign] = request
+
+        # Auto-grant priority per 10-1-1
+        if self.auto_grant_priority:
+            self._grant_priority(request)
+
+        logger.info(
+            f"7110.65 10-1-1: {callsign} emergency landing request - "
+            f"priority {priority_level.name}"
+        )
+
+        return request
+
+    def _grant_priority(self, request: EmergencyLandingRequest) -> None:
+        """
+        Grant landing priority per FAA 7110.65 10-1-1.
+
+        Per 10-1-1: Emergency aircraft have priority over ALL other aircraft.
+        """
+        request.approved = True
+        request.sequence_position = 1
+
+        # Re-sequence all other aircraft
+        self._resequence_for_emergency(request.callsign)
+
+        # Use requested runway/approach if specified
+        if request.runway_requested:
+            request.approved_runway = request.runway_requested
+        if request.approach_requested:
+            request.approved_approach = request.approach_requested
+
+        self.priorities_granted += 1
+
+        logger.info(
+            f"7110.65 10-1-1: {request.callsign} granted FIRST priority - "
+            f"all other traffic re-sequenced"
+        )
+
+        self.landing_events.append({
+            "timestamp": datetime.now(timezone.utc),
+            "callsign": request.callsign,
+            "action": "PRIORITY_GRANTED",
+            "priority_level": request.priority_level.name,
+            "runway": request.approved_runway,
+        })
+
+    def _resequence_for_emergency(self, emergency_callsign: str) -> None:
+        """
+        Re-sequence traffic to give emergency aircraft first priority.
+
+        Per 10-1-1: Emergency aircraft have priority over ALL other traffic.
+        All non-emergency aircraft are moved down in sequence.
+        """
+        # Remove emergency from current sequence if present
+        if emergency_callsign in self.landing_sequence:
+            self.landing_sequence.remove(emergency_callsign)
+
+        # Insert emergency at position 1
+        self.landing_sequence.insert(0, emergency_callsign)
+
+        # Count re-sequenced aircraft
+        count = len(self.landing_sequence) - 1  # Exclude emergency
+        self.aircraft_re_sequenced += count
+
+        logger.info(
+            f"7110.65 10-1-1: {count} aircraft re-sequenced for {emergency_callsign}"
+        )
+
+    def add_to_sequence(
+        self,
+        callsign: str,
+        is_emergency: bool = False,
+    ) -> int:
+        """
+        Add aircraft to landing sequence.
+
+        Emergency aircraft are placed first per 7110.65 10-1-1.
+        Normal aircraft are added to the end.
+
+        Args:
+            callsign: Aircraft callsign
+            is_emergency: Whether this is an emergency aircraft
+
+        Returns:
+            Sequence position (1-indexed)
+        """
+        if callsign in self.landing_sequence:
+            return self.landing_sequence.index(callsign) + 1
+
+        if is_emergency:
+            # Emergency goes first per 10-1-1
+            self._resequence_for_emergency(callsign)
+            return 1
+        else:
+            # Normal traffic goes to end
+            self.landing_sequence.append(callsign)
+            return len(self.landing_sequence)
+
+    def get_sequence_position(self, callsign: str) -> Optional[int]:
+        """Get aircraft's position in landing sequence (1-indexed)."""
+        if callsign in self.landing_sequence:
+            return self.landing_sequence.index(callsign) + 1
+        return None
+
+    def remove_from_sequence(self, callsign: str) -> None:
+        """Remove aircraft from landing sequence (after landing)."""
+        if callsign in self.landing_sequence:
+            self.landing_sequence.remove(callsign)
+            logger.debug(f"Removed {callsign} from landing sequence")
+
+        # Also clean up emergency requests
+        if callsign in self.emergency_requests:
+            del self.emergency_requests[callsign]
+
+    def get_emergency_aircraft(self) -> list[EmergencyLandingRequest]:
+        """Get all active emergency landing requests sorted by priority."""
+        requests = list(self.emergency_requests.values())
+        return sorted(requests, key=lambda r: r.get_priority_score())
+
+    def assign_runway(
+        self,
+        callsign: str,
+        runway: str,
+        approach: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Assign runway to emergency aircraft per 7110.65 10-1-1c.
+
+        Per 10-1-1c: Assign the runway most suitable for the emergency.
+        Consider pilot's preference per 10-1-1 General.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to assign
+            approach: Approach to assign (optional)
+
+        Returns:
+            Clearance phraseology
+        """
+        request = self.emergency_requests.get(callsign)
+        if not request:
+            return None
+
+        request.approved_runway = runway
+        if approach:
+            request.approved_approach = approach
+
+        # Generate phraseology per 10-1-1
+        parts = [callsign]
+
+        if request.priority_level == EmergencyPriorityLevel.DISTRESS:
+            parts.append("ROGER MAYDAY")
+        elif request.priority_level == EmergencyPriorityLevel.URGENCY:
+            parts.append("ROGER")
+
+        parts.append(f"CLEARED {'STRAIGHT IN' if not approach else approach} RUNWAY {runway}")
+        parts.append("PRIORITY HANDLING APPROVED")
+        parts.append("ALL TRAFFIC SEQUENCED BEHIND YOU")
+
+        if request.arff_standby_required:
+            parts.append("CRASH FIRE RESCUE STANDING BY")
+
+        return " ".join(parts)
+
+    def clear_traffic_from_path(
+        self,
+        emergency_callsign: str,
+        affected_aircraft: list[str],
+    ) -> list[str]:
+        """
+        Clear traffic from emergency aircraft's path per 7110.65 10-1-1.
+
+        Per 10-1-1: Clear traffic from emergency aircraft's flight path.
+
+        Args:
+            emergency_callsign: Emergency aircraft callsign
+            affected_aircraft: List of aircraft to re-route
+
+        Returns:
+            List of clearance instructions for affected aircraft
+        """
+        clearances = []
+
+        for callsign in affected_aircraft:
+            # Remove from sequence ahead of emergency
+            if callsign in self.landing_sequence:
+                pos = self.landing_sequence.index(callsign)
+                emerg_pos = self.landing_sequence.index(emergency_callsign) if emergency_callsign in self.landing_sequence else 0
+
+                if pos < emerg_pos:
+                    # Move behind emergency
+                    self.landing_sequence.remove(callsign)
+                    self.landing_sequence.insert(emerg_pos, callsign)
+                    self.aircraft_re_sequenced += 1
+
+            clearance = f"{callsign} TURN LEFT/RIGHT HEADING XXX VECTORS FOR SEQUENCE BEHIND EMERGENCY TRAFFIC"
+            clearances.append(clearance)
+
+        logger.info(
+            f"7110.65 10-1-1: {len(affected_aircraft)} aircraft cleared from "
+            f"{emergency_callsign}'s path"
+        )
+
+        return clearances
+
+    def get_statistics(self) -> dict:
+        """Get emergency landing priority statistics."""
+        emergency_counts = {}
+        for req in self.emergency_requests.values():
+            level = req.priority_level.name
+            emergency_counts[level] = emergency_counts.get(level, 0) + 1
+
+        return {
+            "active_emergencies": len(self.emergency_requests),
+            "priorities_granted": self.priorities_granted,
+            "aircraft_re_sequenced": self.aircraft_re_sequenced,
+            "current_sequence_length": len(self.landing_sequence),
+            "emergency_by_level": emergency_counts,
+            "recent_events": [
+                {
+                    "callsign": e.get("callsign"),
+                    "action": e.get("action"),
+                    "priority": e.get("priority_level"),
+                }
+                for e in self.landing_events[-5:]
+            ],
+        }
+
+    def generate_emergency_sequence_summary(self) -> str:
+        """Generate summary of current landing sequence with emergencies highlighted."""
+        if not self.landing_sequence:
+            return "No aircraft in landing sequence"
+
+        lines = ["LANDING SEQUENCE:"]
+        for i, callsign in enumerate(self.landing_sequence, 1):
+            if callsign in self.emergency_requests:
+                req = self.emergency_requests[callsign]
+                lines.append(
+                    f"  {i}. {callsign} [EMERGENCY - {req.priority_level.name}]"
+                )
+            else:
+                lines.append(f"  {i}. {callsign}")
+
+        return "\n".join(lines)
