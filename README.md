@@ -1,210 +1,262 @@
 # ATC Simulator
 
-A high-fidelity air traffic simulation platform for the United States, featuring AI-driven pilots and controllers powered by Claude or other LLMs for individual actors.
-
-Based on the NASA/FAA FACET Program from the 90s. The development of that program was constrained by the technology of the time—this is an attempt to implement the original ideas with modern infrastructure.
+A high-fidelity air traffic control simulation platform implementing FAA regulations, realistic physics, and comprehensive ATC procedures for the US National Airspace System.
 
 ## Features
 
-### Core Simulation
-- **AI-Driven Actors**: Agents autonomously act as pilots, air traffic controllers, and operations staff
-- **Real FAA Data**: Airports, procedures, weather, and NOTAMs from official sources (NASR, CIFP)
-- **High-Fidelity Physics**: Realistic atmospheric modeling and aircraft performance via OpenAP
-- **Configurable Time Scale**: Run real-time or accelerated (up to 100x)
-- **237 Aircraft Fleet**: Diverse fleet across 7 NY Metro airports with 30 aircraft types
+### Air Traffic Control (FAA 7110.65 Compliant)
 
-### Air Traffic Control
-- **Separation Management**: FAA 7110.65 compliant radar and wake turbulence separation
-- **Sequencing & Flow Control**: Arrival/departure sequencing with traffic flow management
-- **Workload-Based Flow Management**: Per FAA 7210.3, controller workload triggers MIT restrictions, AAR reduction, and holding—not go-arounds
-- **Go-Around Management**: Safety-based missed approaches only (unstable approach, runway incursion, wind shear, visibility)
-- **TCAS Modeling**: Collision avoidance system simulation with RA/TA advisories
-- **Safety Alerts**: MSAW, conflict detection, and equipment reliability modeling
-- **ATIS Generation**: Automatic terminal information service
+- **Separation Management**: Radar separation (3nm terminal, 5nm enroute), wake turbulence matrices (Super/Heavy/Large/Small), RVSM (FL290-FL410)
+- **Sequencing**: Arrival/departure sequencing with TBFM, LUAW tracking with 90-second limit enforcement
+- **Traffic Flow Management**: EDCT slots, MIT restrictions, ground stops, AAR/ADR management
+- **Emergency Handling**: 7700/7600/7500 squawk processing, fuel emergencies, ARFF coordination
+- **Safety Systems**: TCAS modeling, conflict detection, MSAW alerts, runway incursion monitoring (RIMCAS)
+- **CRAFT Clearances**: Full IFR clearance validation (Clearance-Route-Altitude-Frequency-Transponder)
+- **Runway Crossing**: Explicit crossing clearances per 7110.65 3-7-2, hold short enforcement
+- **Pilot Readback**: Critical element validation per AIM 4-4-7
 
-### Ground Operations
-- **Turnaround Management**: Activity-based scheduling with dependencies
-- **Passenger Scaling**: Boarding/deplaning times scaled by aircraft type and load
-- **Service Coordination**: Fueling, catering, baggage handling coordinators
-- **Gate Management**: Automated gate assignment and conflict resolution
+### Ground Operations (AC 120-60B, IATA AHM)
 
-### Maintenance & Compliance
-- **Maintenance Scheduling**: A, B, C, D check planning and tracking
-- **MEL Compliance**: Minimum Equipment List tracking and dispatch decisions
+- **Deicing**: Type I-IV fluids, holdover time tables, temperature-based expiration
+- **Pushback**: Tug allocation, powerback capability, gate coordination
+- **Taxiway Network**: A* pathfinding, hotspot management, congestion avoidance
+- **Turnaround**: Activity-based scheduling with dependencies
+- **Gate Management**: Automated assignment and conflict resolution
+
+### Surveillance Systems
+
+- **Primary Radar**: Range/azimuth modeling with atmospheric effects
+- **Secondary Radar (Mode S)**: Transponder interrogation, altitude reporting
+- **ADS-B**: 1090ES and UAT position reports
+- **MLAT**: Multilateration from TOA measurements
+- **Sensor Fusion**: Multi-sensor track correlation and filtering
+- **ASDE-X**: Surface movement radar and RIMCAS
+
+### Voice Communications
+
+- **Frequency Management**: VHF/UHF with sector-based assignments
+- **Radio Propagation**: Line-of-sight, atmospheric attenuation
+- **Standard Phraseology**: FAA-compliant formatting
+- **Readback Validation**: Critical element verification
+- **Communication Failures**: Stuck mic, NORDO handling
+
+### Physics & Performance
+
+- **Atmospheric Model**: ISA with temperature/pressure deviations
+- **Aircraft Performance**: OpenAP-based climb/descent profiles
+- **Weight & Balance**: Fuel burn, payload effects, CG calculations
+- **Fuel Management**: Multi-tank systems, tactical monitoring (Bingo/Joker)
+
+### Maintenance (14 CFR Part 121)
+
+- **MEL Tracking**: Category A-D deferrals with repair intervals
+- **Scheduled Checks**: A/B/C/D check planning
 - **Airworthiness Directives**: AD compliance monitoring
-- **Aircraft-Specific Models**: Boeing and Airbus system simulations
+- **Life-Limited Parts**: Cycle/hour tracking
 
-### Network Dynamics
-- **Delay Propagation**: Cascade effects and network-wide impact modeling
-- **Connection Management**: Minimum connection time (MCT) enforcement
-- **Passenger Rebooking**: Automated misconnect handling
+### Compliance Testing
 
-### Communications
-- **Radio Simulation**: Multi-frequency with priority queuing
-- **Heterodyne Detection**: Realistic simultaneous transmission interference
-- **Standard Phraseology**: FAA-compliant communication formatting
+Built-in regulatory compliance test suite validating:
+- FAA 7110.65 (ATC Procedures)
+- 14 CFR Part 91/121 (Operating Rules)
+- AC 120-60B (Ground Deicing)
+- AIM (Aeronautical Information Manual)
 
-## Quick Start
+## Installation
 
 ### Prerequisites
 
-- Python 3.11 or higher
-- [uv](https://github.com/astral-sh/uv) (recommended) or pip
+- Python 3.11+
+- Virtual environment (recommended)
 
-### Installation
+### Setup
 
 ```bash
 # Clone the repository
-git clone https://github.com/night/AirtrafficSimulator.git
+git clone https://github.com/yourusername/AirtrafficSimulator.git
 cd AirtrafficSimulator
 
-# Install with uv (recommended)
-uv sync
+# Create virtual environment
+python3 -m venv venv
+source venv/bin/activate  # On Windows: venv\Scripts\activate
 
-# Or install with pip
+# Install dependencies
 pip install -e .
 ```
 
-### Running the Demo
+### Running the TUI
 
 ```bash
-# Using uv
-uv run atcsim
-
-# Or using Python directly
-python -m atcsim.main
+PYTHONPATH=src ./venv/bin/python3 -m atcsim
 ```
 
-This runs a demo simulation with:
-- All 7 NY Metro airports fully modeled (KJFK, KEWR, KLGA, KTEB, KHPN, KFRG, KCDW)
-- 237 aircraft across all flight phases
-- Live display of aircraft positions and controller workload
-- 20x time acceleration
+### Running the Violation Demo
+
+```bash
+PYTHONPATH=src ./venv/bin/python3 scripts/demo_violations.py
+```
+
+This demonstrates rule violation detection for:
+- Separation violations (7110.65 5-5-4)
+- Wake turbulence violations (7110.65 7-4-4)
+- LUAW timeout (7110.65 3-9-4)
+- Fuel emergencies (14 CFR 91.167)
+- Holdover expiration (AC 120-60B)
+- RVSM violations (7110.65 5-5-4c)
 
 ## Project Structure
 
 ```
 src/atcsim/
-├── core/           # Simulation engine, time management, event bus
-├── entities/       # Aircraft, airports, flight plans, clearances
-├── physics/        # Atmospheric model, aircraft performance (OpenAP)
-├── atc/            # Separation, sequencing, flow control, TCAS, go-around, workload
-├── navigation/     # Navigation database, waypoints, procedures, FMS
-├── agents/         # BDI agents, crew scheduling, aircraft scheduling
-├── comms/          # Radio communications, heterodyne detection
-├── data/           # NASR/CIFP parsers, weather pipelines, NOTAMs
-├── scenario/       # Scenario loading, execution, replay, statistics
-├── ground/         # Turnaround, passenger scaling, ground services
-├── network/        # Delay propagation, connection management
-├── maintenance/    # Aircraft maintenance, MEL, AD compliance
-├── llm/            # Claude integration, local LLM support (Ollama)
-├── metrics/        # Emergence metrics, network analytics
-└── api/            # FastAPI server, WebSocket
+├── atc/              # ATC systems (34 modules)
+│   ├── separation.py       # Radar/wake separation
+│   ├── sequencing.py       # Arrival/departure sequencing
+│   ├── emergency.py        # Emergency handling
+│   ├── craft_clearance.py  # CRAFT format validation
+│   ├── runway_crossing.py  # Runway crossing procedures
+│   ├── pilot_readback.py   # Readback validation
+│   ├── fuel_emergency.py   # Fuel emergency handling
+│   └── ...
+├── ground/           # Ground operations (16 modules)
+│   ├── deicing.py          # Deicing operations
+│   ├── pushback.py         # Pushback management
+│   ├── taxiway_network.py  # Taxi routing
+│   └── ...
+├── surveillance/     # Surveillance systems (6 modules)
+│   ├── radar.py            # Primary/secondary radar
+│   ├── ads_b.py            # ADS-B processing
+│   ├── mlat.py             # Multilateration
+│   └── fusion.py           # Sensor fusion
+├── voice/            # Voice communications (8 modules)
+│   ├── frequency.py        # Frequency management
+│   ├── phraseology.py      # Standard phraseology
+│   └── readback.py         # Readback processing
+├── entities/         # Core entities
+│   ├── aircraft.py         # Aircraft state
+│   ├── clearance.py        # Clearance types
+│   └── emergency.py        # Emergency states
+├── physics/          # Physics engine
+│   ├── atmosphere.py       # Atmospheric model
+│   ├── performance.py      # Aircraft performance
+│   └── weight_balance.py   # W&B calculations
+├── core/             # Simulation core
+│   ├── simulation_manager.py
+│   ├── fuel.py
+│   └── fuel_thresholds.py
+├── maintenance/      # Maintenance systems
+│   ├── mel.py              # MEL tracking
+│   ├── scheduler.py        # Check scheduling
+│   └── airworthiness.py    # AD compliance
+├── navigation/       # Navigation data
+├── agents/           # AI agents
+├── tui/              # Terminal UI
+└── scenario/         # Scenario management
 
-data/
-├── airports/       # Airport configurations
-├── airspace/       # Sector boundaries
-├── navigation/     # Fixes, navaids, airways, SIDs/STARs
-└── scenarios/      # Scenario definitions
+tests/
+├── compliance/       # FAA regulatory compliance tests
+│   ├── test_7110_65_separation.py
+│   ├── test_7110_65_clearances.py
+│   ├── test_7110_65_runway_ops.py
+│   ├── test_14cfr_fuel.py
+│   ├── test_14cfr_maintenance.py
+│   └── test_emergency_procedures.py
+├── unit/             # Unit tests
+└── integration/      # Integration tests
 ```
 
-## MVP Scope
+## Key Regulations Implemented
 
-The initial MVP covers the complete NY Metro corridor (N90 TRACON):
+| Reference | Description | Status |
+|-----------|-------------|--------|
+| **7110.65 5-5-4** | Radar separation standards | Implemented |
+| **7110.65 7-4-4** | Wake turbulence separation | Implemented |
+| **7110.65 3-9-4** | LUAW 90-second limit | Implemented |
+| **7110.65 3-7-2** | Runway crossing clearances | Implemented |
+| **7110.65 10-1-1** | Emergency priority handling | Implemented |
+| **14 CFR 91.167** | IFR fuel requirements (45 min) | Implemented |
+| **14 CFR 91.151** | VFR fuel requirements | Implemented |
+| **14 CFR 121.628** | MEL requirements | Implemented |
+| **AC 120-60B** | Ground deicing holdover times | Implemented |
+| **AIM 4-4-7** | Pilot readback requirements | Implemented |
+| **AIM 5-1-9** | CRAFT clearance format | Implemented |
 
-| Airport | ICAO | Aircraft | Description |
-|---------|------|----------|-------------|
-| John F. Kennedy International | KJFK | 50 | Major international hub - widebodies + domestic |
-| Newark Liberty International | KEWR | 45 | United hub - international + domestic |
-| LaGuardia | KLGA | 35 | Delta hub - domestic narrowbodies (perimeter rule) |
-| Teterboro | KTEB | 25 | Busiest GA airport - corporate jets |
-| Westchester County | KHPN | 20 | Corporate + regional commercial |
-| Republic (Farmingdale) | KFRG | 15 | GA + flight training |
-| Essex County (Caldwell) | KCDW | 10 | Small GA |
-
-### Fleet Composition
-
-**30 Aircraft Types** across 5 categories:
-- **Domestic**: B738, A320, B739, A321, E175, CRJ9, E190
-- **International**: B77W, A359, B789, B788, B744, A388, B763
-- **Cargo**: B77L, MD11, B763
-- **Corporate**: GLF5, GLF6, GLF7, C750, CL35, CL30, E55P, E545, C56X, PC12
-- **GA**: C172, C182, BE36, PA28, PA34, SR22
-
-**26 Airlines**: AAL, UAL, DAL, SWA, JBU, ASA, NKS, FFT, BAW, DLH, AFR, KLM, UAE, SIA, CPA, ANA, JAL, QFA, VIR, IBE, SKW, RPA, ENY, PDT, AWI, FDX, UPS, EJA, LXJ
-
-## FAA Regulatory Compliance
-
-The simulation implements key FAA regulations:
-
-| Regulation | Implementation |
-|------------|----------------|
-| **FAA 7110.65** | Separation standards, phraseology, missed approach procedures |
-| **FAA 7210.3** | Facility operations, TMU workload management, AAR/GDP |
-| **AC 120-71A** | Stabilized approach criteria for go-around assessment |
-| **Part 117** | Flight/duty time limitations for crew scheduling |
-
-**Key Design Decision**: Go-arounds are triggered ONLY by safety conditions (unstable approach, runway incursion, wind shear, visibility). Controller workload is managed through proactive flow control (MIT, holding, AAR reduction, GDP)—never by forcing aircraft to go around.
-
-## Technology Stack
-
-- **Simulation Core**: Python 3.11+ with SimPy
-- **Aircraft Performance**: OpenAP
-- **API Layer**: FastAPI
-- **AI Agents**: Claude (Anthropic API) + Ollama (local LLM)
-- **Database**: PostgreSQL + PostGIS + TimescaleDB
-- **Formal Methods**: TLA+ specifications for safety properties
-
-## Development
-
-### Running Tests
+## Testing
 
 ```bash
 # Run all tests
-uv run pytest
+PYTHONPATH=src ./venv/bin/pytest tests/ -v
+
+# Run compliance tests only
+PYTHONPATH=src ./venv/bin/pytest tests/compliance/ -v
 
 # Run with coverage
-uv run pytest --cov=src/atcsim
-
-# Run specific test file
-uv run pytest tests/unit/test_engine.py
+PYTHONPATH=src ./venv/bin/pytest tests/ --cov=src/atcsim
 ```
 
-**Test Coverage:** 2,216 tests | 50% code coverage
+**Test Statistics:**
+- 2,563 tests
+- 212 source modules
+- 74 test files
+- FAA compliance test suite with regulatory citations
 
-### Code Quality
+## TUI Interface
 
-```bash
-# Format code
-uv run black src tests
+The terminal UI provides real-time monitoring:
 
-# Lint code
-uv run ruff check src tests
+- **Traffic Panel**: Aircraft positions, phases, altitudes
+- **Separation Panel**: Active conflicts, wake turbulence warnings
+- **Sequencing Panel**: Arrival/departure sequences, LUAW status
+- **Weather Panel**: METAR, winds, visibility
+- **ATIS Panel**: Current information, runway configuration
+- **Deicing Panel**: Active operations, holdover status
+- **Pushback Panel**: Tug allocation, queue status
+- **Compliance Panel**: Regulation adherence status
 
-# Type checking
-uv run mypy src
+## Architecture Highlights
+
+### Separation Manager
+```python
+from atcsim.atc import SeparationManager, AircraftCategory
+
+manager = SeparationManager(is_terminal=True)  # 3nm standard
+state = manager.check_separation(aircraft1, aircraft2)
+# Returns: lateral_nm, vertical_ft, is_separated, severity
 ```
 
-## Agent Architecture
+### CRAFT Clearance Validation
+```python
+from atcsim.atc import create_craft_validator
 
-The simulation uses a BDI (Beliefs-Desires-Intentions) multi-agent architecture with specialized personas:
+validator = create_craft_validator()
+clearance = validator.create_clearance(
+    destination="KLAX",
+    departure_procedure="RNAV6",
+    route="as filed",
+    initial_altitude=5000,
+    expect_altitude=35000,
+    departure_freq=124.3,
+    squawk="4521"
+)
+is_valid, errors = clearance.validate()
+```
 
-### ATC Agents
-- **Tower Controller** - Runway and ground operations
-- **TRACON Controller** - Terminal area sequencing
-- **Center Controller** - Enroute traffic management
+### Runway Crossing
+```python
+from atcsim.atc import create_runway_crossing_manager
 
-### Airline Operations
-- **Airline Captain** - Flight deck decision making
-- **Airline Ops Specialist** - Dispatch, IROPS handling
-- **Crew Scheduler** - Part 117 compliance, crew legality
-- **Aircraft Scheduler** - Fleet assignment, tail swaps
+manager = create_runway_crossing_manager("KJFK")
+clearance = manager.issue_crossing_clearance("AAL123", "13L")
+# Phraseology: "AAL123, CROSS RUNWAY 13L"
+```
 
-### Support Roles
-- **Aviation Weather Planner** - Briefings, route optimization
-- **Flight Attendant** - Cabin operations
-- **Ground Operations** - Turnaround coordination
-- **Baggage Handler** - Ramp operations
+### Pilot Readback
+```python
+from atcsim.atc import create_readback_validator
+
+validator = create_readback_validator()
+validator.register_instruction("UAL456", "climb and maintain flight level 350")
+result = validator.validate_readback("UAL456", "climbing to flight level 350")
+```
 
 ## License
 
@@ -212,4 +264,4 @@ MIT License - see [LICENSE](LICENSE) for details.
 
 ## Contributing
 
-Contributions are welcome! Please read the implementation plans in `.claude/plans/` for the current development roadmap.
+Contributions welcome. Please open an issue or pull request.
