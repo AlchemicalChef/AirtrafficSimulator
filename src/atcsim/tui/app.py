@@ -40,6 +40,7 @@ from atcsim.tui.panels import (
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
+from atcsim.demo.emergency_coordinator import EmergencyCoordinator, ATCInstruction
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
@@ -142,6 +143,11 @@ class ATCSimTUI:
         self.emergency_manager.on_emergency_declared = self._on_emergency_declared
         self.emergency_manager.on_emergency_update = self._on_emergency_update
         self.emergency_manager.on_emergency_resolved = self._on_emergency_resolved
+
+        # Emergency coordinator for ATC response (traffic diversion, ground stops)
+        self.emergency_coordinator = EmergencyCoordinator()
+        self.emergency_coordinator.connect_emergency_manager(self.emergency_manager)
+        self.emergency_coordinator.on_instruction = self._on_atc_instruction
 
     def _get_phase_name(self) -> str:
         """Get the current simulation phase name."""
@@ -287,7 +293,8 @@ class ATCSimTUI:
         ))
 
         # Pilot response with souls and fuel
-        fuel_minutes = int(state.fuel_remaining_lbs / 60)
+        # Estimate fuel time: assume ~100 lbs/min burn rate, minimum 5 minutes
+        fuel_minutes = max(5, int(state.fuel_remaining_lbs / 100))
         self._emergency_comms.append(EmergencyComm(
             timestamp=timestamp,
             sender="PILOT",
@@ -360,6 +367,29 @@ class ATCSimTUI:
             f"EMERGENCY RESOLVED: {callsign} landed safely",
             "SYSTEM",
             "INFO",
+        )
+
+    def _on_atc_instruction(self, instruction: ATCInstruction) -> None:
+        """Callback when ATC issues an instruction (diversion, ground stop, etc.)."""
+        timestamp = instruction.timestamp or self._format_sim_time(
+            self.engine.sim_time.epoch_seconds - self._start_time
+        )
+
+        # Add to emergency comms log
+        self._emergency_comms.append(EmergencyComm(
+            timestamp=timestamp,
+            sender="ATC",
+            callsign=instruction.callsign,
+            message=instruction.instruction,
+            frequency=instruction.frequency,
+        ))
+
+        # Log to event log with appropriate severity
+        severity = "WARNING" if instruction.priority == "URGENT" else "INFO"
+        self.event_log.add_event(
+            f"ATC: {instruction.callsign} - {instruction.instruction[:50]}...",
+            "CLEARANCE",
+            severity,
         )
 
     def _update_emergency_comms(self, elapsed_seconds: float) -> None:
@@ -800,6 +830,9 @@ class ATCSimTUI:
                         "EMERGENCY",
                         "CRITICAL",
                     )
+
+                # Update emergency coordinator (traffic diversion, ground stops)
+                self.emergency_coordinator.update(elapsed, aircraft_list)
 
                 # Update crew scheduler every simulated minute
                 if elapsed_minutes > last_minute:

@@ -242,13 +242,16 @@ class EmergencyManager:
             return EmergencySeverity.PAN_PAN
 
     def _get_fuel_burn_rate(self, emergency_type: EmergencyType) -> float:
-        """Get fuel burn rate based on emergency type."""
+        """Get fuel burn rate based on emergency type (lbs per minute).
+
+        Realistic rates: A320 burns ~5000-6000 lbs/hour = ~80-100 lbs/min
+        """
         if emergency_type == EmergencyType.ENGINE_FAILURE:
-            return 30.0  # Lower with one engine
+            return 50.0  # Lower with one engine (~3000 lbs/hr)
         elif emergency_type == EmergencyType.FUEL_EMERGENCY:
-            return 80.0  # Higher due to leaks or miscalculation
+            return 120.0  # Higher due to leaks (~7200 lbs/hr)
         else:
-            return 50.0  # Normal
+            return 80.0  # Normal cruise (~4800 lbs/hr)
 
     def _get_emergency_description(self, emergency_type: EmergencyType) -> str:
         """Get description for emergency type."""
@@ -280,9 +283,19 @@ class EmergencyManager:
         if not aircraft:
             return
 
-        # Update fuel
+        # Update fuel realistically (burn rate is lbs/minute, update every ~60 sim seconds)
+        # Minimum 500 lbs - aircraft would declare emergency and land before hitting 0
         elapsed = sim_time - state.declared_time
-        state.fuel_remaining_lbs = max(0, state.fuel_remaining_lbs - (state.fuel_burn_rate * 0.1))
+        elapsed_minutes = elapsed / 60.0
+        expected_burn = state.fuel_burn_rate * elapsed_minutes
+
+        # Calculate remaining fuel but never go below minimum reserve
+        min_fuel = 500.0  # Absolute minimum - would have landed by now
+        initial_fuel = state.fuel_remaining_lbs + expected_burn  # Back-calculate initial
+        if not hasattr(state, '_initial_fuel'):
+            state._initial_fuel = state.fuel_remaining_lbs  # type: ignore
+        new_fuel = state._initial_fuel - expected_burn  # type: ignore
+        state.fuel_remaining_lbs = max(min_fuel, new_fuel)
 
         # Update based on emergency type
         if state.emergency_type == EmergencyType.ENGINE_FIRE:
@@ -405,11 +418,12 @@ class EmergencyManager:
                 ))
 
         elif state.emergency_type == EmergencyType.FUEL_EMERGENCY:
-            fuel_min = state.fuel_remaining_lbs / 60  # Rough minutes estimate
-            if fuel_min < 20:
+            # Rough estimate: assume ~100 lbs/min burn rate for time remaining
+            fuel_min = max(5, int(state.fuel_remaining_lbs / 100))  # At least 5 minutes
+            if state.fuel_remaining_lbs < 2000:
                 comms.append((
                     "PILOT",
-                    f"fuel critical, {int(fuel_min)} minutes remaining",
+                    f"fuel critical, approximately {fuel_min} minutes remaining, need immediate approach",
                     "121.5"
                 ))
 

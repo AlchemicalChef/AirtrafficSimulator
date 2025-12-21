@@ -1,0 +1,710 @@
+"""
+Emergency Coordinator for ATC Simulator.
+
+Coordinates ATC response to emergencies including:
+- Traffic diversion (hold patterns, route changes)
+- Runway clearing
+- Priority sequencing
+- Communication with affected aircraft
+- Redirecting emergency aircraft towards nearest airport
+"""
+
+from __future__ import annotations
+
+import logging
+import math
+from dataclasses import dataclass, field
+from datetime import datetime, timezone
+from typing import TYPE_CHECKING, Optional, Callable
+
+from atcsim.entities.aircraft import FlightPhase
+
+if TYPE_CHECKING:
+    from atcsim.entities.aircraft import Aircraft
+    from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState
+    from atcsim.atc.emergency import EmergencyHandler
+    from atcsim.atc.sequencing import ArrivalSequencer
+
+
+logger = logging.getLogger(__name__)
+
+
+# Airport positions for routing (lat, lon, field_elevation)
+AIRPORT_POSITIONS = {
+    "JFK": (40.6398, -73.7789, 13),
+    "EWR": (40.6895, -74.1745, 18),
+    "LGA": (40.7769, -73.8740, 21),
+    "TEB": (40.8501, -74.0608, 9),
+}
+
+# Available runways at each airport (runway_id, heading, length_ft)
+AIRPORT_RUNWAYS = {
+    "JFK": [
+        ("04L", 40, 12079),
+        ("04R", 40, 8400),
+        ("13L", 130, 14511),
+        ("13R", 130, 14572),
+        ("22L", 220, 12079),
+        ("22R", 220, 8400),
+        ("31L", 310, 14511),
+        ("31R", 310, 14572),
+    ],
+    "EWR": [
+        ("04L", 40, 11000),
+        ("04R", 40, 10000),
+        ("11", 110, 6800),
+        ("22L", 220, 11000),
+        ("22R", 220, 10000),
+        ("29", 290, 6800),
+    ],
+    "LGA": [
+        ("04", 40, 7001),
+        ("13", 130, 7003),
+        ("22", 220, 7001),
+        ("31", 310, 7003),
+    ],
+    "TEB": [
+        ("01", 10, 7000),
+        ("06", 60, 6013),
+        ("19", 190, 7000),
+        ("24", 240, 6013),
+    ],
+}
+
+
+# Phases where aircraft can be diverted
+DIVERTABLE_PHASES = (
+    FlightPhase.CRUISE,
+    FlightPhase.DESCENT,
+    FlightPhase.APPROACH,
+)
+
+# Phases where aircraft should enter holding
+HOLDABLE_PHASES = (
+    FlightPhase.APPROACH,
+    FlightPhase.HOLDING,
+)
+
+# Ground phases - aircraft to be held in position
+GROUND_PHASES = (
+    FlightPhase.PREFLIGHT,
+    FlightPhase.PUSHBACK,
+    FlightPhase.TAXI_OUT,
+    FlightPhase.HOLDING_SHORT,
+)
+
+
+@dataclass
+class DivertedAircraft:
+    """Tracks an aircraft that was diverted due to emergency."""
+
+    callsign: str
+    original_phase: FlightPhase
+    diversion_type: str  # "HOLD", "GROUND_STOP", "EXTEND_DOWNWIND"
+    diversion_time: float
+    reason: str
+    resume_time: Optional[float] = None
+
+
+@dataclass
+class ATCInstruction:
+    """An instruction issued by ATC."""
+
+    callsign: str
+    instruction: str
+    frequency: str = "121.5"
+    timestamp: Optional[str] = None
+    priority: str = "NORMAL"  # NORMAL, URGENT, EMERGENCY
+
+
+@dataclass
+class EmergencyCoordinator:
+    """
+    Coordinates ATC response to aircraft emergencies.
+
+    Handles:
+    - Detecting emergencies (via EmergencyManager)
+    - Diverting traffic to clear the path
+    - Issuing holding instructions
+    - Ground stop coordination
+    - Priority sequencing updates
+    """
+
+    emergency_manager: Optional["EmergencyManager"] = None
+
+    # Track diverted aircraft
+    diverted_aircraft: dict[str, DivertedAircraft] = field(default_factory=dict)
+
+    # Ground-stopped aircraft
+    ground_stopped: set[str] = field(default_factory=set)
+
+    # Aircraft in holding patterns
+    holding_aircraft: dict[str, str] = field(default_factory=dict)  # callsign -> fix
+
+    # Recent ATC instructions
+    instructions: list[ATCInstruction] = field(default_factory=list)
+
+    # Configuration
+    diversion_radius_nm: float = 20.0  # Divert aircraft within this radius
+    holding_altitude_separation: int = 1000  # Feet between holding aircraft
+
+    # Callbacks
+    on_instruction: Optional[Callable[[ATCInstruction], None]] = None
+    on_diversion: Optional[Callable[[str, str], None]] = None  # callsign, reason
+    on_resume: Optional[Callable[[str], None]] = None  # callsign
+
+    # Track which emergency aircraft have been redirected
+    redirected_aircraft: set[str] = field(default_factory=set)
+
+    def __post_init__(self):
+        # Connect to emergency manager if provided
+        if self.emergency_manager:
+            self.emergency_manager.on_emergency_declared = self._on_emergency_declared
+            self.emergency_manager.on_emergency_resolved = self._on_emergency_resolved
+
+    def connect_emergency_manager(self, em: "EmergencyManager") -> None:
+        """Connect to an emergency manager."""
+        self.emergency_manager = em
+        em.on_emergency_declared = self._on_emergency_declared
+        em.on_emergency_resolved = self._on_emergency_resolved
+
+    def _on_emergency_declared(self, callsign: str, state: "EmergencyState") -> None:
+        """Handle emergency declaration - divert traffic."""
+        logger.warning(f"Emergency declared: {callsign} - {state.emergency_type.name}")
+
+        # The diversion logic is applied during update() based on aircraft positions
+        # Here we just log the emergency
+
+    def _on_emergency_resolved(self, callsign: str, state: "EmergencyState") -> None:
+        """Handle emergency resolution - resume normal operations."""
+        logger.info(f"Emergency resolved: {callsign}")
+
+        # Remove from redirected tracking
+        self.redirected_aircraft.discard(callsign)
+
+        # Resume diverted aircraft
+        self._resume_diverted_traffic(callsign, state.resolution_time or 0.0)
+
+    def _find_nearest_airport(self, aircraft: "Aircraft") -> tuple[str, float, float]:
+        """
+        Find the nearest airport and calculate bearing to it.
+
+        Returns:
+            (airport_code, bearing, distance_nm)
+        """
+        ac_lat = aircraft.state.position.latitude
+        ac_lon = aircraft.state.position.longitude
+
+        nearest_airport = "JFK"
+        min_distance = float('inf')
+        bearing = 0.0
+
+        for airport, (apt_lat, apt_lon, elev) in AIRPORT_POSITIONS.items():
+            # Calculate distance (simplified)
+            lat_diff = apt_lat - ac_lat
+            lon_diff = apt_lon - ac_lon
+            lat_nm = lat_diff * 60.0
+            lon_nm = lon_diff * 60.0 * math.cos(math.radians(ac_lat))
+            distance = math.sqrt(lat_nm**2 + lon_nm**2)
+
+            if distance < min_distance:
+                min_distance = distance
+                nearest_airport = airport
+
+                # Calculate bearing to airport
+                bearing = math.degrees(math.atan2(lon_nm, lat_nm))
+                if bearing < 0:
+                    bearing += 360
+
+        return nearest_airport, bearing, min_distance
+
+    def _select_best_runway(
+        self,
+        airport: str,
+        approach_heading: float,
+    ) -> tuple[str, float]:
+        """
+        Select the best runway for emergency landing based on approach direction.
+
+        Prefers:
+        1. Runway most aligned with approach heading (minimal turn required)
+        2. Longer runways (more margin for emergency)
+
+        Args:
+            airport: Airport code
+            approach_heading: Current heading towards airport
+
+        Returns:
+            (runway_id, runway_heading)
+        """
+        runways = AIRPORT_RUNWAYS.get(airport, [])
+        if not runways:
+            return ("01", 10)  # Fallback
+
+        best_runway = runways[0]
+        best_score = float('-inf')
+
+        for runway_id, rwy_heading, length_ft in runways:
+            # Calculate heading difference (how much turn needed)
+            heading_diff = abs(approach_heading - rwy_heading)
+            if heading_diff > 180:
+                heading_diff = 360 - heading_diff
+
+            # Score: prefer aligned runways (low heading diff) and longer runways
+            # Alignment is most important (0-180 scale inverted)
+            # Length bonus: 1 point per 1000ft over 6000ft
+            alignment_score = 180 - heading_diff  # 180 = perfect, 0 = opposite direction
+            length_bonus = max(0, (length_ft - 6000) / 1000)
+
+            score = alignment_score * 2 + length_bonus
+
+            if score > best_score:
+                best_score = score
+                best_runway = (runway_id, rwy_heading, length_ft)
+
+        return best_runway[0], best_runway[1]
+
+    def _redirect_emergency_aircraft(
+        self,
+        aircraft: "Aircraft",
+        sim_time: float,
+    ) -> Optional[ATCInstruction]:
+        """
+        Redirect an emergency aircraft towards the nearest airport.
+
+        Dynamically selects the best runway based on approach direction.
+        Sets the aircraft's assigned_heading and assigned_altitude.
+        """
+        callsign = aircraft.callsign
+
+        # Only redirect once
+        if callsign in self.redirected_aircraft:
+            return None
+
+        # Find nearest airport
+        airport, bearing, distance = self._find_nearest_airport(aircraft)
+
+        # Select best runway based on approach heading
+        runway_id, runway_heading = self._select_best_runway(airport, bearing)
+
+        # Set aircraft heading towards airport
+        aircraft.assigned_heading = bearing
+
+        # Set appropriate altitude for approach
+        current_alt = aircraft.state.position.altitude_msl
+        if distance > 15:
+            # Far out - descend to approach altitude
+            target_alt = 6000
+        elif distance > 8:
+            # Getting closer - lower
+            target_alt = 3000
+        else:
+            # Close - pattern altitude
+            target_alt = 2000
+
+        # Only descend, don't climb
+        if target_alt < current_alt:
+            aircraft.assigned_altitude = target_alt
+            aircraft.cleared_altitude = target_alt
+
+        # Set cleared runway (dynamically selected)
+        aircraft.cleared_runway = runway_id
+
+        # Mark as redirected
+        self.redirected_aircraft.add(callsign)
+
+        # Create instruction
+        timestamp = self._format_time(sim_time)
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=f"fly heading {int(bearing):03d}, vectors {airport} runway {runway_id}, descend and maintain {target_alt}",
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="EMERGENCY",
+        )
+
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Redirected {callsign} to {airport} runway {runway_id}, heading {int(bearing):03d}")
+        return instruction
+
+    def _update_emergency_tracking(self, aircraft: "Aircraft") -> None:
+        """
+        Continuously update heading for emergency aircraft approaching airport.
+
+        Adjusts heading to track towards the airport as the aircraft moves.
+        Dynamically updates runway assignment based on approach direction.
+        """
+        # Only update if still airborne
+        if aircraft.phase.is_on_ground:
+            return
+
+        # Find nearest airport and update heading
+        airport, bearing, distance = self._find_nearest_airport(aircraft)
+
+        # Update heading to track to airport
+        aircraft.assigned_heading = bearing
+
+        # Update altitude based on distance
+        current_alt = aircraft.state.position.altitude_msl
+        if distance > 15:
+            target_alt = 6000
+        elif distance > 8:
+            target_alt = 3000
+        elif distance > 3:
+            target_alt = 2000
+        else:
+            # Very close - set up for final approach
+            target_alt = 1500
+
+            # Select best runway and align with it
+            runway_id, runway_heading = self._select_best_runway(airport, bearing)
+            aircraft.assigned_heading = runway_heading
+            aircraft.cleared_runway = runway_id
+
+        # Only descend
+        if target_alt < current_alt:
+            aircraft.assigned_altitude = target_alt
+            aircraft.cleared_altitude = target_alt
+
+    def update(
+        self,
+        sim_time: float,
+        aircraft_list: list["Aircraft"],
+        emergency_aircraft: Optional["Aircraft"] = None,
+    ) -> list[ATCInstruction]:
+        """
+        Update emergency coordination.
+
+        Args:
+            sim_time: Current simulation time
+            aircraft_list: All aircraft in simulation
+            emergency_aircraft: The aircraft with emergency (if any)
+
+        Returns:
+            List of ATC instructions issued this update
+        """
+        new_instructions: list[ATCInstruction] = []
+
+        if not self.emergency_manager:
+            return new_instructions
+
+        # Get active emergencies
+        active_emergencies = self.emergency_manager.get_active_emergencies()
+        if not active_emergencies:
+            return new_instructions
+
+        # For each emergency, check if we need to divert traffic
+        for em_state in active_emergencies:
+            em_aircraft = next(
+                (ac for ac in aircraft_list if ac.callsign == em_state.callsign),
+                None
+            )
+            if not em_aircraft:
+                continue
+
+            # Find aircraft that need to be diverted
+            instructions = self._coordinate_traffic(
+                sim_time, em_aircraft, em_state, aircraft_list
+            )
+            new_instructions.extend(instructions)
+
+        # Store instructions
+        self.instructions.extend(new_instructions)
+        if len(self.instructions) > 100:
+            self.instructions = self.instructions[-100:]
+
+        return new_instructions
+
+    def _coordinate_traffic(
+        self,
+        sim_time: float,
+        em_aircraft: "Aircraft",
+        em_state: "EmergencyState",
+        aircraft_list: list["Aircraft"],
+    ) -> list[ATCInstruction]:
+        """Coordinate traffic around emergency aircraft."""
+        instructions: list[ATCInstruction] = []
+        em_pos = em_aircraft.state.position
+        timestamp = self._format_time(sim_time)
+
+        # First, redirect the emergency aircraft towards nearest airport
+        redirect_instruction = self._redirect_emergency_aircraft(em_aircraft, sim_time)
+        if redirect_instruction:
+            instructions.append(redirect_instruction)
+
+        # Continuously update heading for emergency aircraft already redirected
+        if em_aircraft.callsign in self.redirected_aircraft:
+            self._update_emergency_tracking(em_aircraft)
+
+        for aircraft in aircraft_list:
+            if aircraft.callsign == em_aircraft.callsign:
+                continue  # Skip the emergency aircraft itself
+
+            # Already diverted?
+            if aircraft.callsign in self.diverted_aircraft:
+                continue
+
+            # Check if aircraft is in conflict path
+            if self._is_in_conflict_path(aircraft, em_aircraft):
+                instruction = self._divert_aircraft(
+                    aircraft, em_aircraft, sim_time, timestamp
+                )
+                if instruction:
+                    instructions.append(instruction)
+
+            # Ground stop departures at same airport
+            if self._should_ground_stop(aircraft, em_aircraft):
+                instruction = self._issue_ground_stop(aircraft, sim_time, timestamp)
+                if instruction:
+                    instructions.append(instruction)
+
+        return instructions
+
+    def _is_in_conflict_path(
+        self,
+        aircraft: "Aircraft",
+        em_aircraft: "Aircraft",
+    ) -> bool:
+        """Check if aircraft is in the emergency aircraft's path."""
+        import math
+
+        ac_pos = aircraft.state.position
+        em_pos = em_aircraft.state.position
+
+        # Calculate distance
+        lat_diff = ac_pos.latitude - em_pos.latitude
+        lon_diff = ac_pos.longitude - em_pos.longitude
+        # Approximate: 1 degree lat ≈ 60nm, 1 degree lon ≈ 60nm * cos(lat)
+        lat_nm = lat_diff * 60.0
+        lon_nm = lon_diff * 60.0 * math.cos(math.radians(em_pos.latitude))
+        distance = math.sqrt(lat_nm**2 + lon_nm**2)
+
+        # Check if within diversion radius
+        if distance > self.diversion_radius_nm:
+            return False
+
+        # Check altitude conflict (within 2000 feet)
+        alt_diff = abs(ac_pos.altitude_msl - em_pos.altitude_msl)
+        if alt_diff > 2000:
+            return False
+
+        # Check if on approach to same runway
+        if (aircraft.cleared_runway == em_aircraft.cleared_runway and
+            aircraft.cleared_runway is not None):
+            return True
+
+        # Check if in approach or final phases converging on same area
+        if aircraft.phase in (FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH):
+            if em_aircraft.phase in (FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH):
+                return True
+
+        return False
+
+    def _should_ground_stop(
+        self,
+        aircraft: "Aircraft",
+        em_aircraft: "Aircraft",
+    ) -> bool:
+        """Check if aircraft should be ground-stopped."""
+        # Only ground stop aircraft on the ground
+        if aircraft.phase not in GROUND_PHASES:
+            return False
+
+        # Already ground stopped?
+        if aircraft.callsign in self.ground_stopped:
+            return False
+
+        # Ground stop if emergency is landing on same runway
+        if (aircraft.cleared_runway == em_aircraft.cleared_runway and
+            aircraft.cleared_runway is not None):
+            return True
+
+        # Ground stop all departures if emergency is critical
+        if em_aircraft.phase in (FlightPhase.FINAL_APPROACH, FlightPhase.LANDING_ROLL):
+            return True
+
+        return False
+
+    def _divert_aircraft(
+        self,
+        aircraft: "Aircraft",
+        em_aircraft: "Aircraft",
+        sim_time: float,
+        timestamp: str,
+    ) -> Optional[ATCInstruction]:
+        """Issue diversion instruction to aircraft."""
+        callsign = aircraft.callsign
+        phase = aircraft.phase
+
+        # Determine diversion type based on phase
+        if phase in HOLDABLE_PHASES:
+            diversion_type = "HOLD"
+            instruction_text = (
+                f"TRAFFIC ALERT, emergency aircraft inbound. "
+                f"Hold present position, expect further clearance."
+            )
+            # Assign holding fix based on position
+            holding_fix = self._get_holding_fix(aircraft)
+            self.holding_aircraft[callsign] = holding_fix
+
+        elif phase in (FlightPhase.FINAL_APPROACH,):
+            diversion_type = "GO_AROUND"
+            instruction_text = (
+                f"GO AROUND, emergency aircraft on runway. "
+                f"Fly heading {int(aircraft.state.heading):03d}, climb and maintain 3000."
+            )
+
+        elif phase in (FlightPhase.DESCENT, FlightPhase.CRUISE):
+            diversion_type = "EXTEND"
+            instruction_text = (
+                f"TRAFFIC, emergency aircraft inbound, "
+                f"turn right heading {int((aircraft.state.heading + 30) % 360):03d}, "
+                f"expect delay for sequencing."
+            )
+
+        else:
+            return None  # No diversion needed
+
+        # Track the diversion
+        self.diverted_aircraft[callsign] = DivertedAircraft(
+            callsign=callsign,
+            original_phase=phase,
+            diversion_type=diversion_type,
+            diversion_time=sim_time,
+            reason=f"Emergency: {em_aircraft.callsign}",
+        )
+
+        # Create instruction
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=instruction_text,
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="URGENT",
+        )
+
+        # Notify callback
+        if self.on_instruction:
+            self.on_instruction(instruction)
+        if self.on_diversion:
+            self.on_diversion(callsign, f"Emergency: {em_aircraft.callsign}")
+
+        logger.info(f"Diverted {callsign}: {diversion_type}")
+        return instruction
+
+    def _issue_ground_stop(
+        self,
+        aircraft: "Aircraft",
+        sim_time: float,
+        timestamp: str,
+    ) -> Optional[ATCInstruction]:
+        """Issue ground stop to aircraft."""
+        callsign = aircraft.callsign
+
+        if callsign in self.ground_stopped:
+            return None
+
+        self.ground_stopped.add(callsign)
+
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction="HOLD POSITION, emergency aircraft inbound. Expect delay.",
+            frequency="121.9",
+            timestamp=timestamp,
+            priority="URGENT",
+        )
+
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Ground stopped {callsign}")
+        return instruction
+
+    def _get_holding_fix(self, aircraft: "Aircraft") -> str:
+        """Get appropriate holding fix for aircraft position."""
+        # Simplified: use a generic fix based on direction
+        heading = aircraft.state.heading
+
+        if heading < 90:
+            return "ROBER"
+        elif heading < 180:
+            return "CAMRN"
+        elif heading < 270:
+            return "MERIT"
+        else:
+            return "LENDY"
+
+    def _resume_diverted_traffic(self, em_callsign: str, sim_time: float) -> None:
+        """Resume normal operations for diverted aircraft."""
+        timestamp = self._format_time(sim_time)
+
+        # Resume holding aircraft
+        for callsign in list(self.holding_aircraft.keys()):
+            del self.holding_aircraft[callsign]
+
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction="Resume normal operations, cleared direct destination.",
+                frequency="125.9",
+                timestamp=timestamp,
+                priority="NORMAL",
+            )
+            self.instructions.append(instruction)
+
+            if self.on_instruction:
+                self.on_instruction(instruction)
+            if self.on_resume:
+                self.on_resume(callsign)
+
+            logger.info(f"Resumed {callsign} from holding")
+
+        # Clear ground stops
+        for callsign in list(self.ground_stopped):
+            self.ground_stopped.discard(callsign)
+
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction="Ground stop cancelled, resume taxi.",
+                frequency="121.9",
+                timestamp=timestamp,
+                priority="NORMAL",
+            )
+            self.instructions.append(instruction)
+
+            if self.on_instruction:
+                self.on_instruction(instruction)
+            if self.on_resume:
+                self.on_resume(callsign)
+
+            logger.info(f"Released {callsign} from ground stop")
+
+        # Clear diverted aircraft tracking
+        for callsign in list(self.diverted_aircraft.keys()):
+            diversion = self.diverted_aircraft[callsign]
+            diversion.resume_time = sim_time
+            del self.diverted_aircraft[callsign]
+
+    def _format_time(self, sim_time: float) -> str:
+        """Format simulation time as HH:MM:SS."""
+        hours = int(sim_time // 3600)
+        minutes = int((sim_time % 3600) // 60)
+        seconds = int(sim_time % 60)
+        return f"{hours:02d}:{minutes:02d}:{seconds:02d}"
+
+    def get_active_diversions(self) -> list[DivertedAircraft]:
+        """Get list of currently diverted aircraft."""
+        return list(self.diverted_aircraft.values())
+
+    def get_ground_stopped_count(self) -> int:
+        """Get count of ground-stopped aircraft."""
+        return len(self.ground_stopped)
+
+    def get_holding_count(self) -> int:
+        """Get count of aircraft in holding patterns."""
+        return len(self.holding_aircraft)
+
+    def get_recent_instructions(self, count: int = 10) -> list[ATCInstruction]:
+        """Get recent ATC instructions."""
+        return self.instructions[-count:]

@@ -34,6 +34,8 @@ from atcsim.tui.config import (
     COLOR_FINAL_APPROACH,
     COLOR_HOLDING,
     COLOR_EMERGENCY,
+    COLOR_EMERGENCY_FLASH,
+    COLOR_EMERGENCY_DIM,
     COLOR_OVERFLIGHT,
     COLOR_CRUISE,
     COLOR_CONFLICT,
@@ -84,6 +86,10 @@ class RadarScope:
         self._width: int = self.config.width
         self._height: int = self.config.height
         self._clear_canvas()
+
+        # Flash state for emergency aircraft (toggles each render)
+        self._flash_state: bool = True
+        self._render_count: int = 0
 
     def _update_dimensions(self) -> None:
         """Update dimensions based on console size if available."""
@@ -266,6 +272,13 @@ class RadarScope:
         if self._in_bounds(block_x, block_y + 1):
             self._plot_string(block_x, block_y + 1, line2, color)
 
+    def _get_emergency_color(self) -> str:
+        """Get the current color for emergency aircraft based on flash state."""
+        if self._flash_state:
+            return COLOR_EMERGENCY_FLASH
+        else:
+            return COLOR_EMERGENCY_DIM
+
     def render(
         self,
         aircraft_list: list["Aircraft"],
@@ -282,6 +295,11 @@ class RadarScope:
             Rich Panel containing the rendered scope
         """
         conflict_callsigns = conflict_callsigns or set()
+
+        # Toggle flash state for emergency aircraft animation
+        self._render_count += 1
+        if self._render_count % 2 == 0:  # Toggle every other render
+            self._flash_state = not self._flash_state
 
         # Update dimensions based on console size
         self._update_dimensions()
@@ -332,6 +350,9 @@ class RadarScope:
 
         # Draw data blocks first, then symbols on top so aircraft are always visible
         for target in targets:
+            # Use flashing color for emergency aircraft data blocks
+            if target.is_emergency:
+                target.color = self._get_emergency_color()
             self._draw_data_block(target)
 
         # Draw symbols last so they appear on top of any overlapping data blocks
@@ -339,7 +360,7 @@ class RadarScope:
             # Use conflict color if in conflict
             color = COLOR_CONFLICT if target.is_conflict else target.color
             if target.is_emergency:
-                color = COLOR_EMERGENCY
+                color = self._get_emergency_color()
 
             self._plot(target.x, target.y, target.symbol, color)
 
