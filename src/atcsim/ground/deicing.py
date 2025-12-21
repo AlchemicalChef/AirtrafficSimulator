@@ -266,6 +266,11 @@ class DeicingOperation:
     # De-icing code (given to crew for verification)
     deicing_code: str = ""
 
+    # Fuel tracking
+    queue_fuel_burn_lbs: float = 0.0  # Fuel burned while waiting in queue
+    treatment_fuel_burn_lbs: float = 0.0  # Fuel burned during treatment
+    holdover_fuel_risk_lbs: float = 0.0  # Potential extra fuel if HOT exceeded
+
     def calculate_holdover_expiry(self) -> Optional[datetime]:
         """Calculate when holdover protection expires.
 

@@ -34,6 +34,22 @@ from atcsim.atc.sequencing import (
     FlowManager,
     SequenceEntry,
 )
+from atcsim.atc.fuel_priority import (
+    FuelAwarePriorityManager,
+    create_fuel_priority_manager,
+)
+from atcsim.atc.runway_config import (
+    RunwayConfigurationManager,
+    create_runway_config_manager,
+)
+from atcsim.atc.runway_suitability import (
+    RunwaySuitabilityChecker,
+    create_runway_suitability_checker,
+)
+from atcsim.atc.intersection_departures import (
+    IntersectionDepartureManager,
+    create_intersection_departure_manager,
+)
 
 
 logger = logging.getLogger(__name__)
@@ -646,11 +662,61 @@ class ATCFacility:
     handoff_manager: HandoffManager = field(default_factory=HandoffManager)
     separation_manager: Optional[SeparationManager] = None
 
+    # Operational managers (integrated in Phase 2.2)
+    fuel_priority_manager: Optional[FuelAwarePriorityManager] = None
+    runway_config_manager: Optional[RunwayConfigurationManager] = None
+    runway_suitability_checker: Optional[RunwaySuitabilityChecker] = None
+    intersection_manager: Optional[IntersectionDepartureManager] = None
+
     # Aircraft tracking
     aircraft_tracked: dict[str, str] = field(default_factory=dict)  # callsign -> position_id
 
     # Timing
     opened_at: Optional[datetime] = None
+
+    def initialize_operational_managers(
+        self,
+        airport_id: Optional[str] = None,
+        runways: Optional[list[str]] = None,
+    ) -> None:
+        """
+        Initialize operational managers for the facility.
+
+        Creates and configures fuel priority, runway configuration,
+        runway suitability, and intersection departure managers.
+
+        Args:
+            airport_id: Airport ICAO code (defaults to primary_airport)
+            runways: List of runway identifiers
+        """
+        airport_id = airport_id or self.primary_airport or self.identifier
+
+        # Initialize fuel priority manager
+        if self.fuel_priority_manager is None:
+            self.fuel_priority_manager = create_fuel_priority_manager()
+            logger.debug(f"{self.identifier}: Fuel priority manager initialized")
+
+        # Initialize runway configuration manager
+        if self.runway_config_manager is None and runways:
+            self.runway_config_manager = create_runway_config_manager(
+                airport_id=airport_id,
+                available_runways=runways,
+            )
+            logger.debug(f"{self.identifier}: Runway config manager initialized")
+
+        # Initialize runway suitability checker
+        if self.runway_suitability_checker is None:
+            self.runway_suitability_checker = create_runway_suitability_checker()
+            logger.debug(f"{self.identifier}: Runway suitability checker initialized")
+
+        # Initialize intersection departure manager
+        if self.intersection_manager is None and runways:
+            self.intersection_manager = create_intersection_departure_manager(
+                airport_id=airport_id,
+            )
+            logger.debug(f"{self.identifier}: Intersection departure manager initialized")
+
+        logger.info(f"{self.identifier}: Operational managers initialized")
 
     def add_position(self, position: ControllerPosition) -> None:
         """Add a controller position to the facility."""

@@ -87,6 +87,11 @@ class EventType(Enum):
     MAINTENANCE_REQUIRED = auto()
     IROPS_DECLARED = auto()
 
+    # Fuel events
+    FUEL_LOW = auto()  # Below joker/divert decision fuel (advisory)
+    FUEL_MINIMUM = auto()  # At bingo fuel (priority handling required)
+    FUEL_EMERGENCY = auto()  # Below bingo (MAYDAY FUEL)
+
     # Flow Management events (workload-triggered)
     WORKLOAD_HIGH = auto()  # Controller entered HIGH workload
     WORKLOAD_OVERLOAD = auto()  # Controller entered OVERLOAD

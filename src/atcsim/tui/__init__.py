@@ -71,7 +71,9 @@ from atcsim.tui.panels import (
     create_metrics_panel,
     create_validation_panel,
     create_side_panels,
+    create_tab_bar,
     MetricsSnapshot,
+    PAGE_NAMES,
 )
 
 from atcsim.tui.app import (
@@ -116,7 +118,9 @@ __all__ = [
     "create_metrics_panel",
     "create_validation_panel",
     "create_side_panels",
+    "create_tab_bar",
     "MetricsSnapshot",
+    "PAGE_NAMES",
     # Utilities
     "heading_to_arrow",
     "altitude_to_display",

@@ -15,6 +15,7 @@ from typing import Callable, Optional
 
 from atcsim.core.event_bus import EventBus, EventType, SimEvent, EventPriority
 from atcsim.core.time_manager import TimeManager, TimeManagerConfig, TimeMode, SimulationTime
+from atcsim.core.fuel_thresholds import FuelThresholdStatus
 from atcsim.entities.aircraft import Aircraft
 from atcsim.entities.airport import Airport
 from atcsim.physics.atmosphere import Atmosphere
@@ -183,6 +184,9 @@ class SimulationEngine:
         self._on_tick_callbacks: list[Callable[[float], None]] = []
         self._on_state_change_callbacks: list[Callable[[SimulationState], None]] = []
 
+        # Fuel monitoring state (tracks last status to detect transitions)
+        self._aircraft_fuel_status: dict[str, FuelThresholdStatus] = {}
+
         # Setup event handlers
         self._setup_event_handlers()
 
@@ -258,6 +262,9 @@ class SimulationEngine:
         """Remove an aircraft from the simulation."""
         aircraft = self.world.remove_aircraft(callsign)
         if aircraft:
+            # Clean up fuel monitoring state
+            self._aircraft_fuel_status.pop(callsign, None)
+
             self.event_bus.schedule_immediate(
                 EventType.FLIGHT_COMPLETE,
                 self.time_manager.sim_time.epoch_seconds,
@@ -444,6 +451,75 @@ class SimulationEngine:
         except Exception as e:
             logger.error(f"Error in agent update: {e}")
 
+    def _update_fuel_systems(self, aircraft: Aircraft, current_time: float) -> None:
+        """
+        Update fuel management systems for an aircraft.
+
+        Monitors tactical fuel thresholds and generates appropriate events
+        when status transitions occur (NORMAL -> JOKER -> BINGO -> EMERGENCY).
+
+        Args:
+            aircraft: Aircraft to update
+            current_time: Current simulation time in epoch seconds
+        """
+        # Skip if no tactical fuel monitor
+        if aircraft.tactical_fuel_monitor is None:
+            return
+
+        # Get current fuel status
+        current_status = aircraft.tactical_fuel_monitor.update_fuel(
+            aircraft.state.fuel_remaining
+        )
+
+        # Get previous status (default to NORMAL for new aircraft)
+        previous_status = self._aircraft_fuel_status.get(
+            aircraft.callsign, FuelThresholdStatus.NORMAL
+        )
+
+        # Check for status transition (only notify on degradation)
+        if current_status != previous_status:
+            self._aircraft_fuel_status[aircraft.callsign] = current_status
+
+            # Map status to event type and priority
+            event_map = {
+                FuelThresholdStatus.JOKER: (EventType.FUEL_LOW, EventPriority.NORMAL),
+                FuelThresholdStatus.BINGO: (EventType.FUEL_MINIMUM, EventPriority.HIGH),
+                FuelThresholdStatus.EMERGENCY: (EventType.FUEL_EMERGENCY, EventPriority.CRITICAL),
+            }
+
+            if current_status in event_map:
+                event_type, priority = event_map[current_status]
+                should_divert, reason = aircraft.tactical_fuel_monitor.should_divert()
+
+                self.event_bus.schedule_immediate(
+                    event_type,
+                    current_time,
+                    source=aircraft.callsign,
+                    data={
+                        "fuel_remaining_lbs": aircraft.state.fuel_remaining,
+                        "status": current_status.name,
+                        "should_divert": should_divert,
+                        "reason": reason,
+                        "bingo_fuel_lbs": aircraft.tactical_fuel_monitor.thresholds.bingo_fuel_lbs,
+                        "joker_fuel_lbs": aircraft.tactical_fuel_monitor.thresholds.joker_fuel_lbs,
+                    },
+                    priority=priority,
+                )
+
+                # Log the fuel alert
+                if current_status == FuelThresholdStatus.EMERGENCY:
+                    logger.warning(
+                        f"FUEL EMERGENCY: {aircraft.callsign} - {reason}"
+                    )
+                elif current_status == FuelThresholdStatus.BINGO:
+                    logger.warning(
+                        f"MINIMUM FUEL: {aircraft.callsign} - {reason}"
+                    )
+                else:
+                    logger.info(
+                        f"Fuel advisory: {aircraft.callsign} at {current_status.name}"
+                    )
+
     async def tick(self) -> float:
         """
         Execute one simulation tick.
@@ -469,6 +545,10 @@ class SimulationEngine:
         # Update physics for all aircraft
         for aircraft in self.world.aircraft.values():
             self.physics.update(aircraft, delta_t)
+
+        # Update fuel monitoring systems for all aircraft
+        for aircraft in self.world.aircraft.values():
+            self._update_fuel_systems(aircraft, current_time)
 
         # Update MAS agents (at configured interval)
         self._last_agent_update += delta_t

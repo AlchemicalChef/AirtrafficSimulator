@@ -15,6 +15,33 @@ from atcsim.core.probabilistic import (
     set_sampler,
     reset_sampler,
 )
+from atcsim.core.fuel_jettison import (
+    JettisonStatus,
+    JettisonCapability,
+    JettisonClearance,
+    FuelJettisonManager,
+    create_fuel_jettison_manager,
+)
+from atcsim.core.fuel_tanks import (
+    TankType,
+    FuelTank,
+    FuelTransfer,
+    FuelTankSystem,
+    create_fuel_tank_system,
+)
+from atcsim.core.fuel_thresholds import (
+    FuelThresholdStatus,
+    TacticalFuelThresholds,
+    TacticalFuelMonitor,
+    calculate_tactical_thresholds,
+    create_tactical_fuel_monitor,
+)
+from atcsim.core.taxi_fuel import (
+    TaxiPhase,
+    TaxiFuelTracker,
+    TaxiFuelManager,
+    create_taxi_fuel_manager,
+)
 
 # Lazy imports for probabilistic_integration to avoid circular import
 # with atcsim.atc.tcas_model
@@ -58,4 +85,27 @@ __all__ = [
     "SimulationEnvironment",
     "create_simulation_environment",
     "run_simulation",
+    # Fuel Jettison
+    "JettisonStatus",
+    "JettisonCapability",
+    "JettisonClearance",
+    "FuelJettisonManager",
+    "create_fuel_jettison_manager",
+    # Fuel Tanks
+    "TankType",
+    "FuelTank",
+    "FuelTransfer",
+    "FuelTankSystem",
+    "create_fuel_tank_system",
+    # Fuel Thresholds
+    "FuelThresholdStatus",
+    "TacticalFuelThresholds",
+    "TacticalFuelMonitor",
+    "calculate_tactical_thresholds",
+    "create_tactical_fuel_monitor",
+    # Taxi Fuel
+    "TaxiPhase",
+    "TaxiFuelTracker",
+    "TaxiFuelManager",
+    "create_taxi_fuel_manager",
 ]

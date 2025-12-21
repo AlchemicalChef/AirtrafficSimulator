@@ -27,6 +27,26 @@ from atcsim.data.schemas.weather import (
 logger = logging.getLogger(__name__)
 
 
+class BrakingAction(Enum):
+    """
+    Braking action reports per FAA 7110.65 3-3-5.
+
+    Braking action reports are used to describe runway surface conditions
+    and their effect on aircraft braking performance.
+
+    References:
+    - FAA 7110.65 3-3-5: Braking Action Advisories
+    - AC 91-79A: Runway Overrun Prevention
+    """
+
+    GOOD = auto()  # Normal braking, no hydroplaning
+    GOOD_MEDIUM = auto()  # Between good and medium
+    MEDIUM = auto()  # Braking degraded, some hydroplaning possible
+    MEDIUM_POOR = auto()  # Between medium and poor
+    POOR = auto()  # Significantly degraded braking, hydroplaning likely
+    NIL = auto()  # Minimal to no braking action
+
+
 class RunwayConditionCode(Enum):
     """
     Runway Condition Codes (RCC) per FAA Advisory Circular.
@@ -162,6 +182,149 @@ class RunwayWeatherState:
     def exceeds_tailwind_limit(self, limit_kt: float = 10.0) -> bool:
         """Check if tailwind exceeds limit."""
         return self.tailwind_kt > limit_kt
+
+
+@dataclass
+class EnhancedRunwayWeatherState:
+    """
+    Enhanced runway weather state with braking action reporting.
+
+    Extends RunwayWeatherState with detailed braking action information
+    and performance factors for landing distance calculations.
+
+    References:
+    - FAA 7110.65 3-3-5: Braking Action Advisories
+    - AC 91-79A: Runway Overrun Prevention
+    """
+
+    runway_id: str
+
+    # Braking action per FAA 7110.65 3-3-5
+    braking_action: BrakingAction = BrakingAction.GOOD
+
+    # Performance factors
+    landing_distance_factor: float = 1.0  # Multiplier for landing distance
+    stopping_distance_factor: float = 1.0  # Multiplier for stopping distance
+
+    # Inherit all fields from RunwayWeatherState
+    condition_code: RunwayConditionCode = RunwayConditionCode.DRY
+    friction_coefficient: float = 0.8
+    contamination_type: Optional[str] = None
+    contamination_depth_in: float = 0.0
+
+    # Wind
+    headwind_kt: float = 0.0
+    crosswind_kt: float = 0.0
+    tailwind_kt: float = 0.0
+    is_gusty: bool = False
+    max_gust_kt: float = 0.0
+
+    # Approach conditions
+    can_ils_cat_i: bool = True
+    can_ils_cat_ii: bool = True
+    can_ils_cat_iii: bool = True
+    can_visual: bool = True
+
+    # Operational
+    is_usable: bool = True
+    closure_reason: Optional[str] = None
+
+    def calculate_performance_factors(self) -> None:
+        """
+        Calculate landing and stopping distance factors based on braking action.
+
+        Per AC 91-79A, landing distances increase significantly with
+        degraded braking action.
+        """
+        # Landing distance factors based on braking action
+        # These are conservative estimates per AC 91-79A
+        braking_factors = {
+            BrakingAction.GOOD: 1.0,
+            BrakingAction.GOOD_MEDIUM: 1.15,
+            BrakingAction.MEDIUM: 1.3,
+            BrakingAction.MEDIUM_POOR: 1.5,
+            BrakingAction.POOR: 1.8,
+            BrakingAction.NIL: 2.5,  # Essentially unusable
+        }
+
+        self.landing_distance_factor = braking_factors.get(
+            self.braking_action, 1.0
+        )
+
+        # Stopping distance factors are higher
+        self.stopping_distance_factor = self.landing_distance_factor * 1.2
+
+        # Adjust friction coefficient based on braking action
+        friction_values = {
+            BrakingAction.GOOD: 0.8,
+            BrakingAction.GOOD_MEDIUM: 0.7,
+            BrakingAction.MEDIUM: 0.5,
+            BrakingAction.MEDIUM_POOR: 0.35,
+            BrakingAction.POOR: 0.2,
+            BrakingAction.NIL: 0.05,
+        }
+
+        self.friction_coefficient = friction_values.get(
+            self.braking_action, 0.8
+        )
+
+    def get_braking_action_phraseology(self) -> str:
+        """
+        Get ATC phraseology for braking action advisory.
+
+        Per FAA 7110.65 3-3-5: "BRAKING ACTION [quality] BY [aircraft type]"
+
+        Returns:
+            Braking action advisory phraseology
+        """
+        # Convert enum to phraseology
+        phraseology_map = {
+            BrakingAction.GOOD: "GOOD",
+            BrakingAction.GOOD_MEDIUM: "GOOD TO MEDIUM",
+            BrakingAction.MEDIUM: "MEDIUM",
+            BrakingAction.MEDIUM_POOR: "MEDIUM TO POOR",
+            BrakingAction.POOR: "POOR",
+            BrakingAction.NIL: "NIL",
+        }
+
+        action_text = phraseology_map.get(self.braking_action, "UNKNOWN")
+        return f"BRAKING ACTION {action_text}"
+
+    @property
+    def crosswind_component(self) -> float:
+        """Get absolute crosswind component."""
+        return abs(self.crosswind_kt)
+
+    def exceeds_crosswind_limit(self, limit_kt: float = 15.0) -> bool:
+        """Check if crosswind exceeds limit."""
+        return self.crosswind_component > limit_kt
+
+    def exceeds_tailwind_limit(self, limit_kt: float = 10.0) -> bool:
+        """Check if tailwind exceeds limit."""
+        return self.tailwind_kt > limit_kt
+
+    def is_reduced_runway_separation_available(self) -> bool:
+        """
+        Check if reduced runway separation (RRS) is available.
+
+        Per FAA 7110.65 3-10-6, RRS requires good braking action
+        and dry runway conditions.
+
+        Returns:
+            True if RRS criteria met
+        """
+        # Must have good braking action
+        if self.braking_action not in (
+            BrakingAction.GOOD,
+            BrakingAction.GOOD_MEDIUM,
+        ):
+            return False
+
+        # Must have dry runway
+        if self.condition_code != RunwayConditionCode.DRY:
+            return False
+
+        return True
 
 
 @dataclass

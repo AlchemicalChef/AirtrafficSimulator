@@ -22,6 +22,7 @@ class AreaPreset(Enum):
     PHL = "phl"           # Philadelphia TRACON
     MIDWEST = "midwest"   # Great Lakes region (DTW/CLE/PIT/IND/CMH/BUF)
     NORTHEAST = "northeast"  # Combined N90 + PHL corridor
+    NATIONAL = "national"  # All TRACONs combined view
 
 
 class AreaBounds(NamedTuple):
@@ -133,6 +134,15 @@ NORTHEAST_LON_MIN: float = -75.70
 NORTHEAST_LON_MAX: float = -73.30
 
 # =============================================================================
+# NATIONAL (All TRACONs combined)
+# =============================================================================
+
+NATIONAL_LAT_MIN: float = 39.00  # South of Cincinnati
+NATIONAL_LAT_MAX: float = 43.50  # North of Buffalo
+NATIONAL_LON_MIN: float = -87.00  # West of Indianapolis
+NATIONAL_LON_MAX: float = -72.50  # East of Long Island (FRG is at -73.41)
+
+# =============================================================================
 # AREA BOUNDS DEFINITIONS
 # =============================================================================
 
@@ -164,6 +174,13 @@ AREA_BOUNDS: dict[AreaPreset, AreaBounds] = {
         lon_min=NORTHEAST_LON_MIN,
         lon_max=NORTHEAST_LON_MAX,
         title="Northeast Corridor (NYC-PHL)",
+    ),
+    AreaPreset.NATIONAL: AreaBounds(
+        lat_min=NATIONAL_LAT_MIN,
+        lat_max=NATIONAL_LAT_MAX,
+        lon_min=NATIONAL_LON_MIN,
+        lon_max=NATIONAL_LON_MAX,
+        title="National (N90/PHL/MIDWEST)",
     ),
 }
 
@@ -214,12 +231,20 @@ AIRPORTS_NORTHEAST: dict[str, tuple[float, float, str]] = {
     **AIRPORTS_PHL,
 }
 
+# National airports (all TRACONs)
+AIRPORTS_NATIONAL: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_N90,
+    **AIRPORTS_PHL,
+    **AIRPORTS_MIDWEST,
+}
+
 # Airports by area
 AIRPORTS_BY_AREA: dict[AreaPreset, dict[str, tuple[float, float, str]]] = {
     AreaPreset.N90: AIRPORTS_N90,
     AreaPreset.PHL: AIRPORTS_PHL,
     AreaPreset.MIDWEST: AIRPORTS_MIDWEST,
     AreaPreset.NORTHEAST: AIRPORTS_NORTHEAST,
+    AreaPreset.NATIONAL: AIRPORTS_NATIONAL,
 }
 
 # Default airports (N90 for backwards compatibility)
@@ -381,6 +406,16 @@ RADAR_CONFIG_N90 = RadarScopeConfig.for_area(AreaPreset.N90)
 RADAR_CONFIG_PHL = RadarScopeConfig.for_area(AreaPreset.PHL)
 RADAR_CONFIG_MIDWEST = RadarScopeConfig.for_area(AreaPreset.MIDWEST)
 RADAR_CONFIG_NORTHEAST = RadarScopeConfig.for_area(AreaPreset.NORTHEAST)
+RADAR_CONFIG_NATIONAL = RadarScopeConfig.for_area(AreaPreset.NATIONAL)
+
+# List of all radar configs for cycling through views
+RADAR_CONFIGS = [
+    RADAR_CONFIG_NATIONAL,   # 1 - National (default, shows all)
+    RADAR_CONFIG_N90,        # 2 - NY TRACON
+    RADAR_CONFIG_PHL,        # 3 - Philadelphia TRACON
+    RADAR_CONFIG_MIDWEST,    # 4 - Midwest
+    RADAR_CONFIG_NORTHEAST,  # 5 - Northeast Corridor
+]
 
 
 # =============================================================================

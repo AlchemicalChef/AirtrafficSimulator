@@ -121,6 +121,10 @@ class PushbackOperation:
     engine_start_during_push: bool = True  # Most airlines start during push
     engines_started: list[int] = field(default_factory=list)  # Engine numbers started
 
+    # Fuel tracking
+    fuel_burn_lbs: float = 0.0  # Fuel burned during pushback (idle/APU)
+    engine_start_fuel_lbs: float = 0.0  # Fuel used for engine start sequence
+
     def time_in_phase(self, current_time: datetime) -> timedelta:
         """Calculate time spent in current phase."""
         if self.phase == PushbackPhase.PUSHING and self.started_at:

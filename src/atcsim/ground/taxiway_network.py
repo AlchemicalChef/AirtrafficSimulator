@@ -108,6 +108,11 @@ class TaxiwaySegment:
     # Cost modifiers for pathfinding
     congestion_factor: float = 1.0  # 1.0 = normal, >1.0 = congested
 
+    # Fuel-related properties
+    typical_speed_kt: float = 15.0  # Typical taxi speed on this segment
+    incline_factor: float = 1.0  # 1.0 = level, >1.0 = uphill (more fuel)
+    surface_factor: float = 1.0  # 1.0 = concrete, 1.1 = asphalt (slightly more fuel)
+
     def get_cost(self, wingspan_ft: float = 0.0) -> float:
         """Calculate traversal cost for pathfinding.
 
@@ -123,6 +128,53 @@ class TaxiwaySegment:
             base_cost += 500.0  # Penalty for runway crossing
 
         return base_cost * self.congestion_factor
+
+    def get_fuel_cost(self, aircraft_type: str, wingspan_ft: float = 0.0) -> float:
+        """Calculate fuel cost for traversing this segment.
+
+        Args:
+            aircraft_type: ICAO aircraft type code
+            wingspan_ft: Aircraft wingspan for restriction check
+
+        Returns:
+            Estimated fuel burn in lbs
+        """
+        if self.max_wingspan_ft and wingspan_ft > self.max_wingspan_ft:
+            return float('inf')  # Cannot use this segment
+
+        # Base fuel rate (lbs/hr) by aircraft category - simplified
+        fuel_rates = {
+            "CRJ2": 400, "CRJ7": 450, "CRJ9": 500,
+            "E170": 450, "E175": 480, "E190": 550, "E195": 580,
+            "A319": 650, "A320": 700, "A321": 800,
+            "A20N": 650, "A21N": 750,
+            "B737": 650, "B738": 700, "B739": 750,
+            "B37M": 650, "B39M": 700,
+            "B763": 1200, "B764": 1300,
+            "B772": 1600, "B773": 1800, "B77W": 1800,
+            "B788": 1400, "B789": 1500, "B78X": 1600,
+            "A332": 1400, "A333": 1500, "A339": 1400,
+            "A350": 1300, "A359": 1400, "A35K": 1500,
+            "A388": 2500,
+        }
+        fuel_rate = fuel_rates.get(aircraft_type, 800.0)
+
+        # Calculate time to traverse (hours)
+        speed_fps = self.typical_speed_kt * 1.68781  # kt to ft/s
+        time_sec = self.length_ft / speed_fps
+        time_hours = time_sec / 3600
+
+        # Apply incline and surface factors
+        fuel_cost = fuel_rate * time_hours * self.incline_factor * self.surface_factor
+
+        # Add penalty for runway crossings (increased idle while waiting)
+        if self.crosses_runway:
+            fuel_cost += fuel_rate * (30 / 3600)  # ~30 sec wait
+
+        # Apply congestion factor (more stop-and-go = more fuel)
+        fuel_cost *= (1.0 + (self.congestion_factor - 1.0) * 0.5)
+
+        return fuel_cost
 
 
 @dataclass
@@ -425,6 +477,157 @@ class TaxiwayNetwork:
             node for node in self.nodes.values()
             if node.node_type == NodeType.RUNWAY_CROSSING and node.runway == runway
         ]
+
+    def find_fuel_optimal_route(
+        self,
+        origin_id: str,
+        destination_id: str,
+        aircraft_type: str,
+        wingspan_ft: float = 0.0,
+        avoid_runways: Optional[list[str]] = None
+    ) -> Optional[TaxiRoute]:
+        """Find fuel-optimal taxi route using A* with fuel cost.
+
+        Similar to find_route but optimizes for minimum fuel burn
+        rather than distance.
+
+        Args:
+            origin_id: Starting node ID
+            destination_id: Destination node ID
+            aircraft_type: ICAO aircraft type for fuel calculation
+            wingspan_ft: Aircraft wingspan for restriction checking
+            avoid_runways: List of runway designators to avoid crossing
+
+        Returns:
+            TaxiRoute if path found, None otherwise
+        """
+        if origin_id not in self.nodes or destination_id not in self.nodes:
+            return None
+
+        avoid_runways = avoid_runways or []
+
+        # A* with fuel cost instead of distance
+        counter = 0
+        open_set: list[tuple[float, int, str]] = [(0.0, counter, origin_id)]
+
+        came_from: dict[str, tuple[str, str]] = {}
+        g_score: dict[str, float] = {origin_id: 0.0}
+
+        while open_set:
+            _, _, current = heapq.heappop(open_set)
+
+            if current == destination_id:
+                return self._reconstruct_fuel_route(
+                    origin_id, destination_id, came_from, aircraft_type, wingspan_ft
+                )
+
+            for neighbor_id, segment in self.get_neighbors(current):
+                if segment.crosses_runway and segment.crosses_runway in avoid_runways:
+                    continue
+
+                # Use fuel cost instead of distance
+                fuel_cost = segment.get_fuel_cost(aircraft_type, wingspan_ft)
+                if fuel_cost == float('inf'):
+                    continue
+
+                tentative_g = g_score[current] + fuel_cost
+
+                if neighbor_id not in g_score or tentative_g < g_score[neighbor_id]:
+                    came_from[neighbor_id] = (current, segment.id)
+                    g_score[neighbor_id] = tentative_g
+
+                    # Heuristic based on straight-line distance fuel estimate
+                    h_score = self._fuel_heuristic(
+                        neighbor_id, destination_id, aircraft_type
+                    )
+                    f_score = tentative_g + h_score
+
+                    counter += 1
+                    heapq.heappush(open_set, (f_score, counter, neighbor_id))
+
+        return None
+
+    def _fuel_heuristic(
+        self,
+        node_id: str,
+        goal_id: str,
+        aircraft_type: str
+    ) -> float:
+        """Fuel-based heuristic for A*.
+
+        Estimates fuel to reach goal based on straight-line distance.
+        """
+        node = self.nodes.get(node_id)
+        goal = self.nodes.get(goal_id)
+
+        if not node or not goal:
+            return 0.0
+
+        # Simple Euclidean distance in degrees
+        lat_diff = abs(node.latitude - goal.latitude)
+        lon_diff = abs(node.longitude - goal.longitude)
+
+        # Convert to approximate feet
+        distance_ft = (lat_diff + lon_diff) * 364000.0
+
+        # Estimate fuel at typical taxi speed and rate
+        fuel_rates = {
+            "CRJ2": 400, "E175": 480, "A320": 700, "B738": 700,
+            "B772": 1600, "A388": 2500
+        }
+        fuel_rate = fuel_rates.get(aircraft_type, 800.0)
+
+        speed_fps = 15.0 * 1.68781
+        time_hours = (distance_ft / speed_fps) / 3600
+
+        return fuel_rate * time_hours
+
+    def _reconstruct_fuel_route(
+        self,
+        origin_id: str,
+        destination_id: str,
+        came_from: dict[str, tuple[str, str]],
+        aircraft_type: str,
+        wingspan_ft: float
+    ) -> TaxiRoute:
+        """Reconstruct route and include fuel cost."""
+        route = TaxiRoute(
+            origin_node_id=origin_id,
+            destination_node_id=destination_id
+        )
+
+        current = destination_id
+        path_nodes = [current]
+        path_segments = []
+
+        while current in came_from:
+            prev_node, segment_id = came_from[current]
+            path_nodes.append(prev_node)
+            path_segments.append(segment_id)
+            current = prev_node
+
+        path_nodes.reverse()
+        path_segments.reverse()
+
+        route.node_ids = path_nodes
+
+        total_fuel = 0.0
+        for segment_id in path_segments:
+            segment = self.segments.get(segment_id)
+            if segment:
+                route.segment_names.append(segment.name)
+                route.total_distance_ft += segment.length_ft
+                total_fuel += segment.get_fuel_cost(aircraft_type, wingspan_ft)
+
+                if segment.crosses_runway:
+                    route.runway_crossings.append(segment.crosses_runway)
+
+        for node_id in path_nodes:
+            node = self.nodes.get(node_id)
+            if node and node.node_type == NodeType.HOLD_SHORT and node.runway:
+                route.hold_short_points.append((node_id, node.runway))
+
+        return route
 
 
 def create_sample_network(airport_icao: str = "KJFK") -> TaxiwayNetwork:

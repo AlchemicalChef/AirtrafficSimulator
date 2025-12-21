@@ -360,7 +360,11 @@ class PhysicsEngine:
         """
         Update fuel consumption.
 
-        Uses simplified fuel burn based on phase.
+        Uses phase-aware fuel burn rates with detailed ground operations modeling.
+        Ground phases use specific rates per taxi_fuel.py integration.
+
+        Integrates with FuelTankSystem for multi-tank fuel management when
+        available, otherwise falls back to simple fuel tracking.
 
         Args:
             aircraft: Aircraft to update
@@ -368,25 +372,158 @@ class PhysicsEngine:
         """
         state = aircraft.state
 
-        # Simplified fuel burn rates (pounds per hour)
-        # TODO: Replace with OpenAP performance model
-        if aircraft.phase == FlightPhase.CRUISE:
+        # Get aircraft type for fuel burn lookup
+        aircraft_type = aircraft.aircraft_type
+
+        # Phase-aware fuel burn rates (pounds per hour)
+        # Ground operations - detailed per taxi_fuel.py
+        if aircraft.phase == FlightPhase.PUSHBACK:
+            # Pushback: engines typically at idle, APU may be running
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "pushback")
+        elif aircraft.phase == FlightPhase.TAXI_OUT:
+            # Taxi out: higher fuel burn than taxi in (more stops/starts)
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "taxi_out")
+        elif aircraft.phase == FlightPhase.HOLDING_SHORT:
+            # Holding short: idle fuel burn
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "idle")
+        elif aircraft.phase == FlightPhase.TAXI_IN:
+            # Taxi in: more continuous movement
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "taxi_in")
+        elif aircraft.phase in (FlightPhase.PREFLIGHT, FlightPhase.PARKED):
+            # At gate: APU or ground power, minimal fuel burn
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "gate") if state.engine_running else 0.0
+
+        # Airborne operations
+        elif aircraft.phase == FlightPhase.TAKEOFF_ROLL:
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "takeoff")
+        elif aircraft.phase == FlightPhase.ROTATION:
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "takeoff")
+        elif aircraft.phase == FlightPhase.INITIAL_CLIMB:
+            fuel_burn_rate = 8000.0  # Higher during initial climb
+        elif aircraft.phase == FlightPhase.CLIMB:
+            fuel_burn_rate = 7000.0  # High during climb
+        elif aircraft.phase == FlightPhase.CRUISE:
             fuel_burn_rate = 5000.0  # ~5000 lb/hr for narrowbody
-        elif aircraft.phase in (FlightPhase.CLIMB, FlightPhase.INITIAL_CLIMB):
-            fuel_burn_rate = 8000.0  # Higher during climb
-        elif aircraft.phase in (FlightPhase.DESCENT, FlightPhase.APPROACH):
+        elif aircraft.phase in (FlightPhase.DESCENT, FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH):
             fuel_burn_rate = 2000.0  # Lower during descent
-        elif aircraft.phase.is_on_ground and state.engine_running:
-            fuel_burn_rate = 1000.0  # Idle on ground
+        elif aircraft.phase == FlightPhase.LANDING_ROLL:
+            fuel_burn_rate = self._get_ground_fuel_rate(aircraft_type, "idle")
+        elif aircraft.phase == FlightPhase.GO_AROUND:
+            fuel_burn_rate = 9000.0  # High thrust during go-around
+        elif aircraft.phase == FlightPhase.HOLDING:
+            fuel_burn_rate = 4500.0  # Holding pattern fuel burn
+        elif aircraft.phase == FlightPhase.DIVERTING:
+            fuel_burn_rate = 6000.0  # Divert may be at lower altitude
         else:
-            fuel_burn_rate = 0.0
+            fuel_burn_rate = 1000.0 if state.engine_running else 0.0
+
+        # Apply CG-based fuel burn adjustment if CGManager available
+        if aircraft.cg_manager:
+            adjusted_rate = aircraft.cg_manager.get_adjusted_fuel_flow(fuel_burn_rate)
+            fuel_burn_rate = adjusted_rate
 
         # Calculate fuel burned
         fuel_burned = (fuel_burn_rate / SECONDS_PER_HOUR) * delta_t
 
-        # Update fuel and weight
-        state.fuel_remaining = max(0.0, state.fuel_remaining - fuel_burned)
-        state.gross_weight = state.gross_weight - fuel_burned
+        # Use FuelTankSystem if available for multi-tank burn
+        if aircraft.fuel_tank_system:
+            # Burn from tanks following proper sequence
+            aircraft.fuel_tank_system.burn_fuel(fuel_burned)
+
+            # Update aircraft state from tank system
+            state.fuel_remaining = aircraft.fuel_tank_system.get_total_fuel()
+
+            # Update CG calculation if manager available
+            if aircraft.cg_manager:
+                # Get payload weight (gross - empty - fuel)
+                # Estimate empty weight as 45% of current gross for CG calc
+                empty_weight_estimate = state.gross_weight * 0.45
+                payload_weight = state.gross_weight - empty_weight_estimate - state.fuel_remaining
+
+                aircraft.cg_manager.calculate_cg(
+                    fuel_moment=aircraft.fuel_tank_system.get_fuel_moment(),
+                    fuel_weight=state.fuel_remaining,
+                    empty_weight=empty_weight_estimate,
+                    payload_weight=max(0, payload_weight)
+                )
+        else:
+            # Fallback: simple fuel tracking
+            state.fuel_remaining = max(0.0, state.fuel_remaining - fuel_burned)
+
+        # Update weight (fuel burned reduces weight)
+        state.gross_weight = max(0.0, state.gross_weight - fuel_burned)
+
+        # Update aircraft fuel flow for monitoring
+        aircraft.fuel_flow_lbs_hr = fuel_burn_rate
+
+    def _get_ground_fuel_rate(self, aircraft_type: str, phase: str) -> float:
+        """
+        Get ground fuel burn rate for aircraft type and ground phase.
+
+        Uses category-based estimates for different ground operations.
+        Integrates with taxi_fuel.py data when available.
+
+        Args:
+            aircraft_type: ICAO aircraft type code
+            phase: Ground phase ("pushback", "taxi_out", "taxi_in", "idle", "gate", "takeoff")
+
+        Returns:
+            Fuel burn rate in pounds per hour
+        """
+        # Base rates by aircraft category (estimated)
+        # These align with taxi_fuel.py TAXI_FUEL_RATES
+        heavy_rates = {
+            "pushback": 1200,
+            "taxi_out": 1600,
+            "taxi_in": 1400,
+            "idle": 1000,
+            "gate": 400,  # APU only
+            "takeoff": 12000,
+        }
+        large_rates = {
+            "pushback": 700,
+            "taxi_out": 900,
+            "taxi_in": 800,
+            "idle": 600,
+            "gate": 250,
+            "takeoff": 8000,
+        }
+        small_rates = {
+            "pushback": 400,
+            "taxi_out": 500,
+            "taxi_in": 450,
+            "idle": 350,
+            "gate": 150,
+            "takeoff": 4000,
+        }
+        light_rates = {
+            "pushback": 50,
+            "taxi_out": 60,
+            "taxi_in": 55,
+            "idle": 40,
+            "gate": 20,
+            "takeoff": 100,
+        }
+
+        # Determine category from aircraft type
+        heavy_types = {"B77W", "B773", "B772", "B788", "B789", "B763", "B764",
+                       "A333", "A332", "A359", "A35K", "A388", "B744", "B748"}
+        super_types = {"A388", "A380"}
+        small_types = {"CRJ2", "CRJ7", "CRJ9", "E145", "E135", "C560", "C680"}
+        light_types = {"C172", "C182", "PA28", "PA32", "SR22"}
+
+        if aircraft_type in super_types:
+            rates = {k: v * 2.5 for k, v in heavy_rates.items()}  # Super is ~2.5x heavy
+        elif aircraft_type in heavy_types:
+            rates = heavy_rates
+        elif aircraft_type in small_types:
+            rates = small_rates
+        elif aircraft_type in light_types:
+            rates = light_rates
+        else:
+            rates = large_rates  # Default to large
+
+        return rates.get(phase, 600.0)
 
     def calculate_distance(self, pos1: Position3D, pos2: Position3D) -> float:
         """Calculate distance between two positions in nautical miles."""

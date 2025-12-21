@@ -109,6 +109,42 @@ from atcsim.atc.geometric_cd import (
     EncounterGeometry,
     compute_avoidance_vector,
 )
+from atcsim.atc.fuel_priority import (
+    FuelPriorityLevel,
+    FuelPriorityState,
+    FuelAwarePriorityManager,
+    create_fuel_priority_manager,
+    integrate_with_base_priority,
+)
+from atcsim.atc.intersection_departures import (
+    AircraftWakeCategory,
+    IntersectionPoint,
+    IntersectionDepartureEvaluation,
+    IntersectionDepartureManager,
+    create_intersection_departure_manager,
+)
+from atcsim.atc.runway_config import (
+    ConfigChangeReason,
+    WindThreshold,
+    NoiseCurfew,
+    RunwayConfigurationManager,
+    create_runway_config_manager,
+)
+from atcsim.atc.runway_suitability import (
+    ILSCategory,
+    AircraftPerformanceRequirements,
+    RunwaySuitabilityResult,
+    RunwaySuitabilityChecker,
+    create_runway_suitability_checker,
+)
+from atcsim.atc.soia_prm import (
+    SOIAApproachType,
+    SOIAConfiguration,
+    PRMMonitorState,
+    SOIAApproachClearance,
+    SOIAManager,
+    create_soia_manager,
+)
 
 __all__ = [
     # ATIS
@@ -208,4 +244,35 @@ __all__ = [
     "TauResult",
     "EncounterGeometry",
     "compute_avoidance_vector",
+    # Fuel Priority
+    "FuelPriorityLevel",
+    "FuelPriorityState",
+    "FuelAwarePriorityManager",
+    "create_fuel_priority_manager",
+    "integrate_with_base_priority",
+    # Intersection Departures
+    "AircraftWakeCategory",
+    "IntersectionPoint",
+    "IntersectionDepartureEvaluation",
+    "IntersectionDepartureManager",
+    "create_intersection_departure_manager",
+    # Runway Configuration
+    "ConfigChangeReason",
+    "WindThreshold",
+    "NoiseCurfew",
+    "RunwayConfigurationManager",
+    "create_runway_config_manager",
+    # Runway Suitability
+    "ILSCategory",
+    "AircraftPerformanceRequirements",
+    "RunwaySuitabilityResult",
+    "RunwaySuitabilityChecker",
+    "create_runway_suitability_checker",
+    # SOIA/PRM Operations
+    "SOIAApproachType",
+    "SOIAConfiguration",
+    "PRMMonitorState",
+    "SOIAApproachClearance",
+    "SOIAManager",
+    "create_soia_manager",
 ]

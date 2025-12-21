@@ -19,6 +19,10 @@ from pydantic import BaseModel, Field
 # Type checking imports to avoid circular dependencies
 if TYPE_CHECKING:
     from atcsim.maintenance.tracker import MaintenanceRecord
+    from atcsim.core.fuel_tanks import FuelTankSystem
+    from atcsim.core.fuel_thresholds import TacticalFuelMonitor
+    from atcsim.core.taxi_fuel import TaxiFuelTracker
+    from atcsim.physics.weight_balance import CGManager
 
 
 class FlightPhase(Enum):
@@ -366,6 +370,8 @@ class Aircraft:
 
     # Equipment capabilities
     rvsm_equipped: bool = True  # RVSM-equipped per FAA 7110.65 5-5-4c (default True for modern aircraft)
+    ils_category_equipped: str = "CAT_I"  # ILS equipment: "NONE", "CAT_I", "CAT_II", "CAT_IIIA", "CAT_IIIB", "CAT_IIIC"
+    max_crosswind_kt: float = 15.0  # Maximum demonstrated crosswind component (knots)
 
     # Fuel management (14 CFR 91.167, AIM 5-5-15)
     fuel_capacity_lbs: float = 45000.0  # Max fuel capacity
@@ -375,6 +381,12 @@ class Aircraft:
     fuel_plan_alternate_lbs: float = 0.0  # Fuel to alternate
     fuel_minimum_fuel_declared: bool = False  # MINIMUM FUEL advisory
     fuel_emergency_declared: bool = False  # MAYDAY FUEL
+
+    # Advanced fuel management systems (initialized on demand)
+    fuel_tank_system: Optional["FuelTankSystem"] = None
+    tactical_fuel_monitor: Optional["TacticalFuelMonitor"] = None
+    taxi_fuel_tracker: Optional["TaxiFuelTracker"] = None
+    cg_manager: Optional["CGManager"] = None
 
     # Timing
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
@@ -444,6 +456,105 @@ class Aircraft:
     def distance_to(self, other: "Aircraft") -> float:
         """Calculate distance to another aircraft in nautical miles."""
         return self.state.position.distance_to(other.state.position)
+
+    def initialize_fuel_systems(
+        self,
+        destination: Optional[str] = None,
+        alternate: Optional[str] = None,
+        distance_to_dest_nm: float = 0.0,
+        distance_to_alternate_nm: float = 0.0,
+    ) -> None:
+        """
+        Initialize advanced fuel management systems.
+
+        Creates FuelTankSystem, TaxiFuelTracker, and CGManager instances
+        for detailed fuel/weight tracking. TacticalFuelMonitor requires
+        flight plan details and is created separately if provided.
+
+        These systems provide:
+        - Multi-tank fuel sequencing with crossfeed/transfer
+        - Ground operations fuel tracking by phase
+        - Center of gravity management as fuel burns
+        - Tactical fuel threshold monitoring (if flight plan provided)
+
+        Args:
+            destination: Destination airport ICAO (for tactical monitoring)
+            alternate: Alternate airport ICAO (for tactical monitoring)
+            distance_to_dest_nm: Distance to destination in nm
+            distance_to_alternate_nm: Distance to alternate in nm
+
+        Should be called after aircraft is created if detailed
+        fuel management is desired.
+        """
+        from atcsim.core import (
+            create_fuel_tank_system,
+            TaxiFuelTracker,
+        )
+        from atcsim.physics import create_cg_manager
+
+        # Create fuel tank system with initial fuel
+        self.fuel_tank_system = create_fuel_tank_system(
+            self.aircraft_type,
+            initial_fuel_lbs=self.state.fuel_remaining if self.state.fuel_remaining > 0 else None
+        )
+
+        # Sync fuel from tank system back to state (for consistency)
+        if self.fuel_tank_system:
+            self.state.fuel_remaining = self.fuel_tank_system.get_total_fuel()
+
+        # Create taxi fuel tracker for ground operations
+        self.taxi_fuel_tracker = TaxiFuelTracker(
+            callsign=self.callsign,
+            aircraft_type=self.aircraft_type
+        )
+
+        # Create CG manager for weight and balance
+        self.cg_manager = create_cg_manager(self.aircraft_type)
+
+        # Initialize tactical fuel monitor if we have flight plan data
+        if destination and distance_to_dest_nm > 0:
+            from atcsim.core import create_tactical_fuel_monitor
+            self.tactical_fuel_monitor = create_tactical_fuel_monitor(
+                aircraft_type=self.aircraft_type,
+                destination=destination,
+                alternate=alternate or "",
+                distance_to_dest_nm=distance_to_dest_nm,
+                distance_to_alternate_nm=distance_to_alternate_nm,
+                cruise_fuel_flow_lbs_hr=self.fuel_flow_lbs_hr or 5000.0,
+                reserve_fuel_lbs=self.fuel_plan_reserve_lbs or 4500.0,
+                initial_fuel_lbs=self.state.fuel_remaining,
+            )
+
+    def sync_fuel_from_tank_system(self) -> None:
+        """
+        Synchronize fuel_remaining from FuelTankSystem.
+
+        Call after tank system operations to update the simple
+        fuel_remaining field for backward compatibility.
+        """
+        if self.fuel_tank_system:
+            self.state.fuel_remaining = self.fuel_tank_system.get_total_fuel()
+
+    def update_fuel_status(self) -> None:
+        """
+        Update fuel status flags based on tactical monitor.
+
+        Updates fuel_minimum_fuel_declared and fuel_emergency_declared
+        based on TacticalFuelMonitor thresholds.
+        """
+        if self.tactical_fuel_monitor:
+            from atcsim.core import FuelThresholdStatus
+            status = self.tactical_fuel_monitor.get_current_status()
+
+            if status.level == FuelThresholdStatus.EMERGENCY:
+                self.fuel_emergency_declared = True
+                self.fuel_minimum_fuel_declared = True
+            elif status.level == FuelThresholdStatus.MINIMUM:
+                self.fuel_minimum_fuel_declared = True
+                self.fuel_emergency_declared = False
+            else:
+                self.fuel_minimum_fuel_declared = False
+                self.fuel_emergency_declared = False
 
     def vertical_separation_from(self, other: "Aircraft") -> float:
         """Calculate vertical separation from another aircraft in feet."""

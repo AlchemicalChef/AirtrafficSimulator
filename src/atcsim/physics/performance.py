@@ -63,6 +63,11 @@ class PerformanceEnvelope:
     operating_empty_weight: float = 90000.0
     max_fuel_capacity: float = 45000.0
 
+    # Field performance (feet) - per AC 150/5300-13A
+    # These are base distances at sea level, ISA, no wind, max weight
+    base_landing_distance_ft: float = 5500.0  # Landing distance required
+    base_takeoff_distance_ft: float = 7000.0  # Takeoff distance required
+
 
 @dataclass
 class PerformanceData:
@@ -137,6 +142,71 @@ class PerformanceModel(ABC):
         phase: FlightPhase,
     ) -> float:
         """Get fuel flow rate in pounds per hour."""
+        pass
+
+    @abstractmethod
+    def get_landing_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+    ) -> float:
+        """
+        Calculate required landing distance.
+
+        Per AC 150/5300-13A and 14 CFR 25.125, accounts for:
+        - Aircraft weight (lighter = shorter distance)
+        - Airport elevation (higher = longer distance)
+        - Temperature (hotter = longer distance)
+        - Wind (headwind = shorter, tailwind = longer)
+        - Runway condition (wet/contaminated = longer)
+
+        Args:
+            weight: Aircraft weight in pounds
+            elevation_ft: Airport elevation in feet
+            temperature_c: Temperature in Celsius
+            headwind_kt: Headwind component (negative = tailwind)
+            runway_condition: "DRY", "WET", "CONTAMINATED"
+
+        Returns:
+            Required landing distance in feet
+        """
+        pass
+
+    @abstractmethod
+    def get_takeoff_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+        flap_setting: str = "NORMAL",
+    ) -> float:
+        """
+        Calculate required takeoff distance.
+
+        Per AC 150/5300-13A and 14 CFR 25.113, accounts for:
+        - Aircraft weight (heavier = longer distance)
+        - Airport elevation (higher = longer distance)
+        - Temperature (hotter = longer distance)
+        - Wind (headwind = shorter, tailwind = longer)
+        - Runway condition (wet = longer)
+        - Flap configuration
+
+        Args:
+            weight: Aircraft weight in pounds
+            elevation_ft: Airport elevation in feet
+            temperature_c: Temperature in Celsius
+            headwind_kt: Headwind component (negative = tailwind)
+            runway_condition: "DRY", "WET", "CONTAMINATED"
+            flap_setting: "NORMAL", "REDUCED"
+
+        Returns:
+            Required takeoff distance in feet
+        """
         pass
 
 
@@ -291,6 +361,106 @@ class OpenAPPerformanceModel(PerformanceModel):
         data = self.get_performance(altitude, speed, weight, phase)
         return data.fuel_flow
 
+    def get_landing_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+    ) -> float:
+        """Calculate required landing distance using OpenAP data."""
+        envelope = self.get_envelope()
+
+        # Base distance at max landing weight
+        base_distance = envelope.base_landing_distance_ft
+
+        # Weight factor (lighter = shorter)
+        mlw = envelope.max_landing_weight
+        weight_ratio = weight / mlw if mlw > 0 else 1.0
+        weight_factor = 0.7 + (0.3 * weight_ratio)  # 70-100% based on weight
+
+        # Elevation factor (~7% increase per 1000ft)
+        elevation_factor = 1.0 + (elevation_ft / 1000.0) * 0.07
+
+        # Temperature factor (~1% increase per degree above ISA)
+        isa_temp = 15.0 - (elevation_ft * 0.00198)  # ISA temperature lapse
+        temp_delta = temperature_c - isa_temp
+        temp_factor = 1.0 + (max(0, temp_delta) * 0.01)
+
+        # Wind factor (~1.5% decrease per kt headwind, 2% increase per kt tailwind)
+        if headwind_kt >= 0:
+            wind_factor = max(0.7, 1.0 - (headwind_kt * 0.015))
+        else:
+            wind_factor = 1.0 + (abs(headwind_kt) * 0.02)  # Tailwind penalty
+
+        # Runway condition factor
+        condition_factors = {
+            "DRY": 1.0,
+            "WET": 1.15,  # 15% increase for wet
+            "CONTAMINATED": 1.50,  # 50% increase for contaminated
+        }
+        condition_factor = condition_factors.get(runway_condition.upper(), 1.0)
+
+        # Calculate total distance
+        distance = base_distance * weight_factor * elevation_factor * temp_factor * wind_factor * condition_factor
+
+        return distance
+
+    def get_takeoff_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+        flap_setting: str = "NORMAL",
+    ) -> float:
+        """Calculate required takeoff distance using OpenAP data."""
+        envelope = self.get_envelope()
+
+        # Base distance at max takeoff weight
+        base_distance = envelope.base_takeoff_distance_ft
+
+        # Weight factor (heavier = longer)
+        mtow = envelope.max_takeoff_weight
+        weight_ratio = weight / mtow if mtow > 0 else 1.0
+        weight_factor = 0.6 + (0.4 * weight_ratio)  # 60-100% based on weight
+
+        # Elevation factor (~7% increase per 1000ft)
+        elevation_factor = 1.0 + (elevation_ft / 1000.0) * 0.07
+
+        # Temperature factor (~1% increase per degree above ISA)
+        isa_temp = 15.0 - (elevation_ft * 0.00198)
+        temp_delta = temperature_c - isa_temp
+        temp_factor = 1.0 + (max(0, temp_delta) * 0.01)
+
+        # Wind factor (~1.5% decrease per kt headwind, 2.5% increase per kt tailwind)
+        if headwind_kt >= 0:
+            wind_factor = max(0.7, 1.0 - (headwind_kt * 0.015))
+        else:
+            wind_factor = 1.0 + (abs(headwind_kt) * 0.025)  # Tailwind penalty
+
+        # Runway condition factor (per AC 25-7C)
+        condition_factors = {
+            "DRY": 1.0,
+            "WET": 1.10,  # 10% increase for wet
+            "CONTAMINATED": 1.30,  # 30% increase for contaminated
+        }
+        condition_factor = condition_factors.get(runway_condition.upper(), 1.0)
+
+        # Flap setting factor
+        flap_factors = {
+            "NORMAL": 1.0,
+            "REDUCED": 1.15,  # Reduced flaps = longer distance but better climb
+        }
+        flap_factor = flap_factors.get(flap_setting.upper(), 1.0)
+
+        # Calculate total distance
+        distance = base_distance * weight_factor * elevation_factor * temp_factor * wind_factor * condition_factor * flap_factor
+
+        return distance
+
 
 class SimplifiedPerformanceModel(PerformanceModel):
     """
@@ -314,6 +484,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             "v_fe": 180,           # Max flaps extended (Config Full)
             "v_le": 270,           # Max gear extended speed
             "v_lo": 250,           # Max gear operating speed
+            # Field performance (A380)
+            "base_landing_distance_ft": 7500,
+            "base_takeoff_distance_ft": 9600,
         },
         AircraftCategory.HEAVY: {
             "max_speed": 350,      # B777/B787/A330 VMO range
@@ -328,6 +501,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             "v_fe": 175,           # Max flaps extended (Flaps 30)
             "v_le": 270,           # Max gear extended speed
             "v_lo": 250,           # Max gear operating speed
+            # Field performance (B777/B787)
+            "base_landing_distance_ft": 6200,
+            "base_takeoff_distance_ft": 8500,
         },
         AircraftCategory.LARGE: {
             "max_speed": 340,      # B737 VMO is 340 kt
@@ -342,6 +518,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             "v_fe": 162,           # Max flaps extended (Flaps 40)
             "v_le": 270,           # Max gear extended speed
             "v_lo": 270,           # Max gear operating speed
+            # Field performance (B737/A320)
+            "base_landing_distance_ft": 5500,
+            "base_takeoff_distance_ft": 7000,
         },
         AircraftCategory.SMALL: {
             "max_speed": 315,      # CRJ-900 VMO ~315 kt
@@ -356,6 +535,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             "v_fe": 150,           # Max flaps extended
             "v_le": 250,           # Max gear extended speed
             "v_lo": 250,           # Max gear operating speed
+            # Field performance (CRJ/Citation)
+            "base_landing_distance_ft": 4500,
+            "base_takeoff_distance_ft": 5500,
         },
         AircraftCategory.LIGHT: {
             "max_speed": 140,      # C172/PA28 typical cruise ~120-140 kt
@@ -370,6 +552,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             "v_fe": 85,            # Vfe full flaps (C172: 85 kt)
             "v_le": 140,           # Vle (C172: 140 kt)
             "v_lo": 140,           # Vlo (same as Vle for fixed gear)
+            # Field performance (C172/PA28)
+            "base_landing_distance_ft": 1300,
+            "base_takeoff_distance_ft": 1800,
         },
     }
 
@@ -400,6 +585,9 @@ class SimplifiedPerformanceModel(PerformanceModel):
             v_fe=self.defaults["v_fe"],
             v_le=self.defaults["v_le"],
             v_lo=self.defaults["v_lo"],
+            # Field performance
+            base_landing_distance_ft=self.defaults.get("base_landing_distance_ft", 5500.0),
+            base_takeoff_distance_ft=self.defaults.get("base_takeoff_distance_ft", 7000.0),
         )
 
     def get_performance(
@@ -472,6 +660,100 @@ class SimplifiedPerformanceModel(PerformanceModel):
             return base_flow * 0.2
         else:
             return base_flow
+
+    def get_landing_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+    ) -> float:
+        """Calculate required landing distance using simplified model."""
+        envelope = self.get_envelope()
+
+        # Base distance at max landing weight
+        base_distance = envelope.base_landing_distance_ft
+
+        # Weight factor (lighter = shorter)
+        mlw = envelope.max_landing_weight
+        weight_ratio = weight / mlw if mlw > 0 else 1.0
+        weight_factor = 0.7 + (0.3 * weight_ratio)
+
+        # Elevation factor (~7% increase per 1000ft)
+        elevation_factor = 1.0 + (elevation_ft / 1000.0) * 0.07
+
+        # Temperature factor (~1% increase per degree above ISA)
+        isa_temp = 15.0 - (elevation_ft * 0.00198)
+        temp_delta = temperature_c - isa_temp
+        temp_factor = 1.0 + (max(0, temp_delta) * 0.01)
+
+        # Wind factor
+        if headwind_kt >= 0:
+            wind_factor = max(0.7, 1.0 - (headwind_kt * 0.015))
+        else:
+            wind_factor = 1.0 + (abs(headwind_kt) * 0.02)
+
+        # Runway condition factor
+        condition_factors = {
+            "DRY": 1.0,
+            "WET": 1.15,
+            "CONTAMINATED": 1.50,
+        }
+        condition_factor = condition_factors.get(runway_condition.upper(), 1.0)
+
+        return base_distance * weight_factor * elevation_factor * temp_factor * wind_factor * condition_factor
+
+    def get_takeoff_distance(
+        self,
+        weight: float,
+        elevation_ft: float = 0.0,
+        temperature_c: float = 15.0,
+        headwind_kt: float = 0.0,
+        runway_condition: str = "DRY",
+        flap_setting: str = "NORMAL",
+    ) -> float:
+        """Calculate required takeoff distance using simplified model."""
+        envelope = self.get_envelope()
+
+        # Base distance at max takeoff weight
+        base_distance = envelope.base_takeoff_distance_ft
+
+        # Weight factor (heavier = longer)
+        mtow = envelope.max_takeoff_weight
+        weight_ratio = weight / mtow if mtow > 0 else 1.0
+        weight_factor = 0.6 + (0.4 * weight_ratio)
+
+        # Elevation factor (~7% increase per 1000ft)
+        elevation_factor = 1.0 + (elevation_ft / 1000.0) * 0.07
+
+        # Temperature factor (~1% increase per degree above ISA)
+        isa_temp = 15.0 - (elevation_ft * 0.00198)
+        temp_delta = temperature_c - isa_temp
+        temp_factor = 1.0 + (max(0, temp_delta) * 0.01)
+
+        # Wind factor
+        if headwind_kt >= 0:
+            wind_factor = max(0.7, 1.0 - (headwind_kt * 0.015))
+        else:
+            wind_factor = 1.0 + (abs(headwind_kt) * 0.025)
+
+        # Runway condition factor
+        condition_factors = {
+            "DRY": 1.0,
+            "WET": 1.10,
+            "CONTAMINATED": 1.30,
+        }
+        condition_factor = condition_factors.get(runway_condition.upper(), 1.0)
+
+        # Flap setting factor
+        flap_factors = {
+            "NORMAL": 1.0,
+            "REDUCED": 1.15,
+        }
+        flap_factor = flap_factors.get(flap_setting.upper(), 1.0)
+
+        return base_distance * weight_factor * elevation_factor * temp_factor * wind_factor * condition_factor * flap_factor
 
 
 def create_performance_model(

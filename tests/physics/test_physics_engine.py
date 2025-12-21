@@ -759,9 +759,9 @@ class TestPhysicsEngineFuelConsumption:
 
         engine._update_fuel(aircraft, 3600.0)  # 1 hour
 
-        # Should burn approximately 1000 lbs at ground idle
+        # B738 is "large" category: taxi_out rate is 900 lbs/hr
         assert aircraft.state.fuel_remaining < original_fuel
-        expected_burn = 1000.0
+        expected_burn = 900.0
         actual_burn = original_fuel - aircraft.state.fuel_remaining
         assert pytest.approx(actual_burn, rel=0.01) == expected_burn
 

@@ -34,6 +34,102 @@ if TYPE_CHECKING:
 
 
 # =============================================================================
+# PANEL PAGE NAVIGATION
+# =============================================================================
+
+PAGE_NAMES = ["Radar", "Ops", "Fuel", "Safety", "Tech"]
+
+
+def create_tab_bar(current_page: int) -> Panel:
+    """
+    Create navigation tab bar for panel pages.
+
+    Displays tabs for each page with the current page highlighted.
+    Arrow indicators show navigation direction.
+
+    Args:
+        current_page: Zero-indexed current page number
+
+    Returns:
+        Rich Panel containing the tab bar
+    """
+    text = Text()
+
+    # Left arrow indicator (dim if on first page)
+    left_style = "dim" if current_page == 0 else "bold cyan"
+    text.append(" < ", style=left_style)
+
+    # Page tabs
+    for i, name in enumerate(PAGE_NAMES):
+        if i > 0:
+            text.append(" | ", style="dim")
+
+        if i == current_page:
+            # Current page: highlighted with brackets
+            text.append("[", style="cyan")
+            text.append(name, style="bold cyan reverse")
+            text.append("]", style="cyan")
+        else:
+            text.append(name, style="white")
+
+    # Right arrow indicator (dim if on last page)
+    right_style = "dim" if current_page == len(PAGE_NAMES) - 1 else "bold cyan"
+    text.append(" > ", style=right_style)
+
+    # Navigation hint
+    text.append("  ", style="dim")
+    text.append("←/→", style="dim cyan")
+    text.append(" navigate", style="dim")
+
+    return Panel(
+        text,
+        border_style="cyan",
+        padding=(0, 1),
+    )
+
+
+# Radar view names for display
+RADAR_VIEW_NAMES = ["National", "N90", "PHL", "Midwest", "Northeast"]
+
+
+def create_radar_view_bar(current_view: int, current_title: str) -> Panel:
+    """
+    Create radar view selector bar.
+
+    Shows available radar views with keyboard shortcuts.
+
+    Args:
+        current_view: Zero-indexed current radar view
+        current_title: Title of the current radar view
+
+    Returns:
+        Rich Panel containing the view selector
+    """
+    text = Text()
+
+    # Current view title
+    text.append(f" {current_title} ", style="bold white")
+    text.append(" │ ", style="dim")
+
+    # View shortcuts
+    for i, name in enumerate(RADAR_VIEW_NAMES):
+        if i > 0:
+            text.append(" ", style="dim")
+
+        key = str(i + 1)
+        if i == current_view:
+            text.append(f"[{key}:{name}]", style="bold cyan reverse")
+        else:
+            text.append(f"{key}:{name}", style="dim")
+
+    return Panel(
+        text,
+        border_style="green",
+        padding=(0, 1),
+    )
+
+
+# =============================================================================
 # STATUS BAR
 # =============================================================================
 
@@ -1009,13 +1105,15 @@ def create_side_panels(
     fuel_status: Optional[FuelStatusData] = None,
     arrival_management: Optional[ArrivalManagementData] = None,
     runway_safety: Optional[RunwaySafetyData] = None,
+    surveillance: Optional[SurveillanceData] = None,
+    voice_comm: Optional[VoiceCommData] = None,
 ) -> Layout:
     """
     Create the combined side panels layout.
 
     Stacks controller, crew, ground ops, ground movement, fuel status,
-    arrival management, runway safety, FAA compliance, runway ops, and
-    compliance operations panels.
+    arrival management, runway safety, surveillance, voice communications,
+    FAA compliance, runway ops, and compliance operations panels.
 
     Args:
         controllers: List of controller agents
@@ -1028,6 +1126,8 @@ def create_side_panels(
         fuel_status: Optional fuel status data (14 CFR 91.167)
         arrival_management: Optional arrival management data (TBFM)
         runway_safety: Optional runway safety data (RIMCAS/ASDE-X/Hotspot)
+        surveillance: Optional surveillance data (ADS-B/Radar/MLAT)
+        voice_comm: Optional voice communications data
 
     Returns:
         Rich Layout containing all side panels
@@ -1043,6 +1143,8 @@ def create_side_panels(
         Layout(create_fuel_panel(fuel_status), name="fuel", size=10),
         Layout(create_arrival_panel(arrival_management), name="arrival", size=12),
         Layout(create_runway_safety_panel(runway_safety), name="runway_safety", size=12),
+        Layout(create_surveillance_panel(surveillance), name="surveillance", size=12),
+        Layout(create_voice_comm_panel(voice_comm), name="voice_comm", size=12),
         Layout(create_runway_ops_panel(runway_ops), name="runway_ops", size=10),
         Layout(create_compliance_ops_panel(compliance_ops), name="compliance_ops", size=10),
         Layout(create_faa_compliance_panel(validation), name="faa", size=8),
@@ -1809,4 +1911,355 @@ def create_compliance_ops_panel(
         title="Compliance Ops (7110.65)",
         border_style="yellow",
         padding=(0, 1),
+    )
+
+
+# =============================================================================
+# SURVEILLANCE STATUS PANEL
+# =============================================================================
+
+
+@dataclass
+class SurveillanceData:
+    """Data for surveillance status panel.
+
+    Displays multi-sensor surveillance system status including
+    ADS-B, radar, and MLAT coverage.
+    """
+
+    # Track counts by source
+    adsb_tracks: int = 0
+    radar_tracks: int = 0
+    mlat_tracks: int = 0
+    fused_tracks: int = 0
+    coasting_tracks: int = 0
+
+    # Sensor status (sensor_id, type, status, track_count)
+    sensors: list[tuple[str, str, str, int]] = None
+
+    # ADS-B statistics
+    adsb_messages_sec: float = 0.0
+    adsb_coverage_percent: float = 100.0
+
+    # Radar statistics
+    radar_coverage_nm: float = 60.0
+    radar_update_rate_sec: float = 5.0
+
+    # MLAT statistics
+    mlat_receivers_online: int = 0
+    mlat_receivers_total: int = 0
+    mlat_gdop_avg: float = 0.0
+
+    # Quality metrics
+    high_quality_tracks: int = 0
+    low_quality_tracks: int = 0
+    position_accuracy_avg_m: float = 50.0
+
+    # Alerts
+    sensor_failures: list[tuple[str, str]] = None  # (sensor_id, failure_type)
+    coverage_gaps: list[str] = None  # Area descriptions
+
+    def __post_init__(self):
+        if self.sensors is None:
+            self.sensors = []
+        if self.sensor_failures is None:
+            self.sensor_failures = []
+        if self.coverage_gaps is None:
+            self.coverage_gaps = []
+
+
+def create_surveillance_panel(
+    surveillance_data: Optional[SurveillanceData] = None,
+) -> Panel:
+    """Create surveillance status panel.
+
+    Displays multi-sensor surveillance status:
+    - Track counts by source (ADS-B, Radar, MLAT)
+    - Sensor health and coverage
+    - Quality metrics
+    - Alerts and failures
+
+    Args:
+        surveillance_data: Optional SurveillanceData with current status
+
+    Returns:
+        Rich Panel with surveillance status
+    """
+    text = Text()
+
+    if surveillance_data is None:
+        surveillance_data = SurveillanceData()
+
+    # Sensor failures (highest priority)
+    if surveillance_data.sensor_failures:
+        text.append("SENSOR ALERTS\n", style="bold red")
+        for sensor_id, failure in surveillance_data.sensor_failures[:2]:
+            text.append(f"  {sensor_id}: ", style="red")
+            text.append(f"{failure}\n", style="yellow")
+        text.append("─" * 26 + "\n", style="dim")
+
+    # Track summary
+    text.append("TRACKS ", style="bold cyan")
+    total = surveillance_data.fused_tracks
+    text.append(f"({total})\n", style="cyan")
+
+    # Breakdown by source
+    text.append("  ADS-B: ", style="dim")
+    text.append(f"{surveillance_data.adsb_tracks:3}", style="green")
+    text.append("  Radar: ", style="dim")
+    text.append(f"{surveillance_data.radar_tracks:3}\n", style="yellow")
+
+    text.append("  MLAT:  ", style="dim")
+    text.append(f"{surveillance_data.mlat_tracks:3}", style="blue")
+    text.append("  Coast: ", style="dim")
+    coast_style = "green" if surveillance_data.coasting_tracks == 0 else "yellow"
+    text.append(f"{surveillance_data.coasting_tracks:3}\n", style=coast_style)
+
+    # Quality summary
+    text.append("\nQUALITY\n", style="bold dim")
+    hq = surveillance_data.high_quality_tracks
+    lq = surveillance_data.low_quality_tracks
+    if total > 0:
+        hq_pct = (hq / total) * 100
+        quality_style = "green" if hq_pct > 80 else "yellow" if hq_pct > 50 else "red"
+        text.append(f"  High: {hq} ", style=quality_style)
+        text.append(f"Low: {lq} ", style="dim")
+        text.append(f"({hq_pct:.0f}%)\n", style=quality_style)
+    else:
+        text.append("  No tracks\n", style="dim")
+
+    # Average accuracy
+    acc = surveillance_data.position_accuracy_avg_m
+    acc_style = "green" if acc < 50 else "yellow" if acc < 100 else "red"
+    text.append("  Accuracy: ", style="dim")
+    text.append(f"{acc:.0f}m\n", style=acc_style)
+
+    # Sensor status
+    if surveillance_data.sensors:
+        text.append("\nSENSORS\n", style="bold dim")
+        for sensor_id, sensor_type, status, track_count in surveillance_data.sensors[:4]:
+            status_style = "green" if status == "OK" else "yellow" if status == "DEGRADED" else "red"
+            type_abbrev = {"adsb": "A", "radar": "R", "mlat": "M"}.get(sensor_type.lower(), "?")
+            text.append(f"  [{type_abbrev}] {sensor_id[:8]:<8} ", style="white")
+            text.append(f"{status:<8}", style=status_style)
+            text.append(f" {track_count}\n", style="dim")
+
+    # MLAT receiver status
+    if surveillance_data.mlat_receivers_total > 0:
+        online = surveillance_data.mlat_receivers_online
+        total_rx = surveillance_data.mlat_receivers_total
+        rx_style = "green" if online == total_rx else "yellow" if online >= 4 else "red"
+        text.append("\nMLAT RX: ", style="bold")
+        text.append(f"{online}/{total_rx} ", style=rx_style)
+        if surveillance_data.mlat_gdop_avg > 0:
+            gdop = surveillance_data.mlat_gdop_avg
+            gdop_style = "green" if gdop < 5 else "yellow" if gdop < 10 else "red"
+            text.append(f"GDOP: {gdop:.1f}\n", style=gdop_style)
+        else:
+            text.append("\n")
+
+    # ADS-B message rate
+    if surveillance_data.adsb_messages_sec > 0:
+        text.append("ADS-B: ", style="bold")
+        text.append(f"{surveillance_data.adsb_messages_sec:.0f} msg/s ", style="cyan")
+        cov = surveillance_data.adsb_coverage_percent
+        cov_style = "green" if cov > 95 else "yellow" if cov > 80 else "red"
+        text.append(f"{cov:.0f}% cov\n", style=cov_style)
+
+    # Coverage gaps
+    if surveillance_data.coverage_gaps:
+        text.append("\nCOVERAGE GAPS\n", style="bold yellow")
+        for gap in surveillance_data.coverage_gaps[:2]:
+            text.append(f"  {gap[:25]}\n", style="yellow dim")
+
+    # If nothing active, show monitoring status
+    if not any([
+        surveillance_data.fused_tracks,
+        surveillance_data.sensors,
+        surveillance_data.sensor_failures,
+    ]):
+        text.append("Surveillance Active\n", style="green")
+        text.append("Awaiting targets\n", style="dim")
+
+    return Panel(
+        text,
+        title="Surveillance (Multi-Sensor)",
+        border_style="blue",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# VOICE COMMUNICATIONS PANEL (FAA 7110.65 Chapter 2)
+# =============================================================================
+
+
+@dataclass
+class VoiceCommData:
+    """Data for voice communications panel.
+
+    Displays radio frequency status, transmissions, and comm failures
+    per FAA 7110.65 Chapter 2.
+    """
+
+    # Active frequency (freq_mhz, name, aircraft_count)
+    active_frequencies: list[tuple[float, str, int]] = None
+
+    # Recent transmissions (callsign, message, time_ago_sec, type)
+    recent_transmissions: list[tuple[str, str, float, str]] = None
+
+    # Readback status
+    readbacks_pending: int = 0
+    readback_errors: int = 0
+    readback_accuracy_pct: float = 100.0
+
+    # Comm failures
+    stuck_mic_active: bool = False
+    stuck_mic_frequency: float = 0.0
+    stuck_mic_callsign: str = ""
+    stuck_mic_duration_sec: float = 0.0
+
+    nordo_aircraft: list[tuple[str, str, float]] = None  # (callsign, procedure, duration_sec)
+
+    # Frequency congestion
+    congested_frequencies: list[tuple[float, float]] = None  # (freq_mhz, blocked_pct)
+
+    # Interference
+    interference_active: bool = False
+    interference_frequency: float = 0.0
+
+    # Guard (121.5) activity
+    guard_transmissions: int = 0
+    guard_active: bool = False
+
+    # Statistics
+    transmissions_per_minute: float = 0.0
+    avg_transmission_sec: float = 0.0
+    step_ons_detected: int = 0
+
+    def __post_init__(self):
+        if self.active_frequencies is None:
+            self.active_frequencies = []
+        if self.recent_transmissions is None:
+            self.recent_transmissions = []
+        if self.nordo_aircraft is None:
+            self.nordo_aircraft = []
+        if self.congested_frequencies is None:
+            self.congested_frequencies = []
+
+
+def create_voice_comm_panel(
+    voice_data: Optional[VoiceCommData] = None,
+) -> Panel:
+    """Create voice communications panel.
+
+    Displays radio communications status:
+    - Active frequencies and traffic
+    - Recent transmissions
+    - Readback validation status
+    - Stuck mic and NORDO alerts
+    - Frequency congestion
+    - Guard frequency activity
+
+    Args:
+        voice_data: Optional VoiceCommData with current status
+
+    Returns:
+        Rich Panel with voice communications status
+    """
+    text = Text()
+
+    if voice_data is None:
+        voice_data = VoiceCommData()
+
+    # STUCK MIC ALERT (highest priority - blinking red)
+    if voice_data.stuck_mic_active:
+        text.append("STUCK MIC\n", style="bold red blink")
+        text.append(f"  {voice_data.stuck_mic_frequency:.3f} ", style="red")
+        if voice_data.stuck_mic_callsign:
+            text.append(f"{voice_data.stuck_mic_callsign} ", style="yellow")
+        text.append(f"{voice_data.stuck_mic_duration_sec:.0f}s\n", style="red")
+        text.append("─" * 26 + "\n", style="dim")
+
+    # NORDO Aircraft
+    if voice_data.nordo_aircraft:
+        text.append("NORDO ", style="bold yellow")
+        text.append(f"({len(voice_data.nordo_aircraft)})\n", style="dim")
+        for callsign, procedure, duration in voice_data.nordo_aircraft[:2]:
+            text.append(f"  {callsign:<8} ", style="yellow")
+            text.append(f"[{procedure[:10]}] ", style="dim")
+            text.append(f"{duration:.0f}s\n", style="white")
+
+    # Interference
+    if voice_data.interference_active:
+        text.append("INTERFERENCE ", style="bold magenta")
+        text.append(f"{voice_data.interference_frequency:.3f}\n", style="magenta")
+
+    # Guard activity
+    if voice_data.guard_active or voice_data.guard_transmissions > 0:
+        text.append("GUARD 121.5 ", style="bold cyan")
+        if voice_data.guard_transmissions > 0:
+            text.append(f"{voice_data.guard_transmissions} xmit\n", style="cyan")
+        else:
+            text.append("ACTIVE\n", style="yellow")
+
+    # Active Frequencies
+    if voice_data.active_frequencies:
+        text.append("\nFREQUENCIES\n", style="bold dim")
+        for freq_mhz, name, ac_count in voice_data.active_frequencies[:4]:
+            # Check if congested
+            congested = False
+            for cf, blocked in voice_data.congested_frequencies:
+                if cf == freq_mhz and blocked > 30:
+                    congested = True
+                    break
+
+            freq_style = "red" if congested else "cyan"
+            text.append(f"  {freq_mhz:.3f} ", style=freq_style)
+            text.append(f"{name[:10]:<10} ", style="white")
+            text.append(f"{ac_count}\n", style="dim")
+
+    # Readback Status
+    if voice_data.readbacks_pending > 0 or voice_data.readback_errors > 0:
+        text.append("\nREADBACK ", style="bold")
+        rb_style = "green" if voice_data.readback_accuracy_pct > 95 else "yellow" if voice_data.readback_accuracy_pct > 85 else "red"
+        text.append(f"{voice_data.readback_accuracy_pct:.0f}%\n", style=rb_style)
+        if voice_data.readbacks_pending > 0:
+            text.append(f"  Pending: {voice_data.readbacks_pending}\n", style="dim")
+        if voice_data.readback_errors > 0:
+            text.append(f"  Errors: {voice_data.readback_errors}\n", style="yellow")
+
+    # Recent Transmissions
+    if voice_data.recent_transmissions:
+        text.append("\nRECENT\n", style="bold dim")
+        for callsign, message, time_ago, xmit_type in voice_data.recent_transmissions[:3]:
+            type_style = "cyan" if xmit_type == "ATC" else "green"
+            msg_short = message[:20] + "..." if len(message) > 20 else message
+            text.append(f"  {callsign:<8} ", style=type_style)
+            text.append(f"{msg_short}\n", style="white dim")
+
+    # Statistics
+    text.append("\n─" * 14 + "\n", style="dim")
+    text.append(f"TX/min: {voice_data.transmissions_per_minute:.1f} ", style="dim")
+    if voice_data.step_ons_detected > 0:
+        text.append(f"StepOn: {voice_data.step_ons_detected}", style="yellow dim")
+
+    # If nothing happening, show monitoring status
+    if not any([
+        voice_data.stuck_mic_active,
+        voice_data.nordo_aircraft,
+        voice_data.interference_active,
+        voice_data.active_frequencies,
+        voice_data.recent_transmissions,
+    ]):
+        text.append("Radio Monitoring\n", style="green")
+        text.append("All frequencies clear\n", style="dim")
+
+    return Panel(
+        text,
+        title="Voice Comm (7110.65 Ch.2)",
+        border_style="magenta",
+        padding=(0, 1),
+        expand=True,
     )

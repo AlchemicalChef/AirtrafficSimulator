@@ -126,6 +126,26 @@ from atcsim.ground.coordinators import (
     # Factory Functions
     create_ground_operations_coordinator,
 )
+from atcsim.ground.fuel_integration import (
+    FuelAlertLevel,
+    DepartureFuelPlan,
+    ArrivalFuelPlan,
+    FuelAwareGroundCoordinator,
+    GroundFuelImpactCalculator,
+    create_ground_fuel_coordinator,
+    create_ground_fuel_calculator,
+)
+from atcsim.ground.runway_exit import (
+    ExitType,
+    ExitSuitability,
+    RunwayExitPoint,
+    RunwayExitOption,
+    ExitAnalysisRequest,
+    ExitAnalysisResult,
+    RunwayExitAnalyzer,
+    create_runway_exit_analyzer,
+    create_sample_exits,
+)
 
 __all__ = [
     # Taxiway Network
@@ -228,4 +248,22 @@ __all__ = [
     "TurnaroundState",
     # Factory Functions
     "create_ground_operations_coordinator",
+    # Fuel Integration
+    "FuelAlertLevel",
+    "DepartureFuelPlan",
+    "ArrivalFuelPlan",
+    "FuelAwareGroundCoordinator",
+    "GroundFuelImpactCalculator",
+    "create_ground_fuel_coordinator",
+    "create_ground_fuel_calculator",
+    # Runway Exit Analysis
+    "ExitType",
+    "ExitSuitability",
+    "RunwayExitPoint",
+    "RunwayExitOption",
+    "ExitAnalysisRequest",
+    "ExitAnalysisResult",
+    "RunwayExitAnalyzer",
+    "create_runway_exit_analyzer",
+    "create_sample_exits",
 ]

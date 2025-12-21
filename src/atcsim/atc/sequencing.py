@@ -21,6 +21,12 @@ from atcsim.atc.separation import (
     WAKE_SEPARATION_MATRIX,
     WAKE_DEPARTURE_INTERVALS,
 )
+from atcsim.atc.fuel_priority import (
+    FuelAwarePriorityManager,
+    FuelPriorityLevel,
+    FuelPriorityState,
+    create_fuel_priority_manager,
+)
 from atcsim.navigation.procedures.core import SID, ProcedureTransition
 
 
@@ -1967,6 +1973,68 @@ class ReducedRunwaySeparationTracker:
 
 
 # =============================================================================
+# ENHANCED RRS WITH VISUAL REFERENCE (FAA 7110.65 3-10-6)
+# =============================================================================
+
+
+@dataclass
+class VisualReferencePoint:
+    """
+    Visual reference point for Enhanced RRS per FAA 7110.65 3-10-6.
+
+    Tower must have visual reference to specific points on the runway
+    to ensure safe application of reduced runway separation.
+    """
+
+    name: str  # e.g., "Threshold", "Midpoint", "Intersection A"
+    position: Position3D
+    runway: str
+    distance_from_threshold_ft: int
+
+    # Visibility requirements
+    min_visibility_required_sm: float = 1.0
+
+
+@dataclass
+class EnhancedRRSCriteria:
+    """
+    Enhanced Reduced Runway Separation criteria per FAA 7110.65 3-10-6.
+
+    Extends basic RRS with visual reference point validation
+    to ensure tower can observe the runway position.
+    """
+
+    # Visual reference requirements
+    tower_can_see_reference: bool
+    reference_point: Optional[VisualReferencePoint] = None
+
+    # RVR requirements for enhanced RRS
+    min_rvr_ft: int = 4000  # Minimum RVR for enhanced RRS
+    current_rvr_ft: Optional[int] = None
+
+    def can_apply_enhanced_rrs(self) -> bool:
+        """
+        Check if enhanced RRS can be applied.
+
+        Per FAA 7110.65 3-10-6, tower must be able to visually
+        observe the reference point on the runway.
+
+        Returns:
+            True if enhanced RRS is available
+        """
+        # Must have visual reference
+        if not self.tower_can_see_reference:
+            return False
+
+        # Must meet RVR requirements
+        if self.current_rvr_ft is not None:
+            if self.current_rvr_ft < self.min_rvr_ft:
+                return False
+
+        return True
+
+
+# =============================================================================
 # TOUCH-AND-GO / STOP-AND-GO HANDLING (FAA 7110.65 3-10-8)
 # =============================================================================
 
@@ -2486,6 +2554,7 @@ class ArrivalSequencer:
         airport_icao: str,
         runways: list[str],
         separation_manager: Optional[SeparationManager] = None,
+        fuel_priority_manager: Optional[FuelAwarePriorityManager] = None,
     ):
         """
         Initialize arrival sequencer.
@@ -2494,10 +2563,12 @@ class ArrivalSequencer:
             airport_icao: Airport ICAO code
             runways: List of available arrival runways
             separation_manager: Separation manager for wake turbulence
+            fuel_priority_manager: Manager for fuel-based priority handling
         """
         self.airport = airport_icao
         self.runways = runways
         self.separation_manager = separation_manager or SeparationManager()
+        self.fuel_priority_manager = fuel_priority_manager or create_fuel_priority_manager()
 
         # Sequence by runway
         self._sequences: dict[str, list[SequenceEntry]] = {
@@ -2517,6 +2588,53 @@ class ArrivalSequencer:
 
         # Global sequence counter
         self._sequence_counter = 0
+
+    def _get_fuel_priority(
+        self,
+        aircraft: Aircraft,
+        time_to_dest_min: float = 30.0,
+    ) -> tuple[SequencePriority, Optional[FuelPriorityState]]:
+        """
+        Determine sequence priority based on fuel state.
+
+        Integrates fuel monitoring with arrival sequencing to ensure
+        aircraft with critical fuel situations receive appropriate priority.
+
+        Args:
+            aircraft: Aircraft to evaluate
+            time_to_dest_min: Estimated time to destination in minutes
+
+        Returns:
+            Tuple of (SequencePriority, FuelPriorityState or None)
+        """
+        # Check if aircraft has tactical fuel monitor
+        if not aircraft.tactical_fuel_monitor:
+            return SequencePriority.SCHEDULED, None
+
+        # Get fuel flow rate (estimate if not available)
+        fuel_flow = 5000.0  # Default for narrow-body
+        if hasattr(aircraft.state, 'fuel_flow_lbs_hr') and aircraft.state.fuel_flow_lbs_hr:
+            fuel_flow = aircraft.state.fuel_flow_lbs_hr
+
+        # Calculate priority using fuel priority manager
+        reserve_fuel = aircraft.tactical_fuel_monitor.thresholds.bingo_fuel_lbs
+        fuel_state = self.fuel_priority_manager.calculate_priority(
+            callsign=aircraft.callsign,
+            fuel_remaining_lbs=aircraft.state.fuel_remaining,
+            fuel_flow_lbs_hr=fuel_flow,
+            reserve_fuel_lbs=reserve_fuel,
+            time_to_dest_min=time_to_dest_min,
+        )
+
+        # Map fuel priority to sequence priority
+        priority_map = {
+            FuelPriorityLevel.FUEL_EMERGENCY: SequencePriority.EMERGENCY,
+            FuelPriorityLevel.MINIMUM_FUEL: SequencePriority.FUEL_CRITICAL,
+            FuelPriorityLevel.MONITOR: SequencePriority.SCHEDULED,
+            FuelPriorityLevel.NORMAL: SequencePriority.SCHEDULED,
+        }
+
+        return priority_map.get(fuel_state.priority_level, SequencePriority.SCHEDULED), fuel_state
 
     def add_arrival(
         self,
@@ -2540,6 +2658,16 @@ class ArrivalSequencer:
         # Auto-assign runway if not specified
         if runway is None:
             runway = self._assign_runway(aircraft)
+
+        # Check fuel-based priority (may override provided priority)
+        fuel_priority, fuel_state = self._get_fuel_priority(aircraft)
+        if fuel_priority.value < priority.value:
+            # Fuel priority is higher (lower value = higher priority)
+            logger.info(
+                f"{aircraft.callsign} priority elevated to {fuel_priority.name} "
+                f"due to fuel state: {fuel_state.reason if fuel_state else 'unknown'}"
+            )
+            priority = fuel_priority
 
         # Create entry
         self._sequence_counter += 1
@@ -2827,6 +2955,7 @@ class DepartureSequencer:
         runways: list[str],
         separation_manager: Optional[SeparationManager] = None,
         sid_validator: Optional[SIDValidator] = None,
+        fuel_priority_manager: Optional[FuelAwarePriorityManager] = None,
     ):
         """
         Initialize departure sequencer.
@@ -2836,11 +2965,13 @@ class DepartureSequencer:
             runways: List of available departure runways
             separation_manager: Separation manager for wake turbulence
             sid_validator: SID validator for procedure validation (Phase 1)
+            fuel_priority_manager: Manager for fuel-based priority handling
         """
         self.airport = airport_icao
         self.runways = runways
         self.separation_manager = separation_manager or SeparationManager()
         self._sid_validator = sid_validator
+        self.fuel_priority_manager = fuel_priority_manager or create_fuel_priority_manager()
 
         # Departure queue by runway
         self._queues: dict[str, deque[SequenceEntry]] = {

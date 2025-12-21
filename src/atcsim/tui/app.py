@@ -23,6 +23,8 @@ from atcsim.tui.config import (
     TUIConfig,
     DEFAULT_RADAR_CONFIG,
     DEFAULT_TUI_CONFIG,
+    RADAR_CONFIGS,
+    RADAR_CONFIG_NATIONAL,
 )
 from atcsim.tui.radar_scope import RadarScope
 from atcsim.tui.event_log import EventLog, SimulationEventAdapter
@@ -31,6 +33,12 @@ from atcsim.tui.panels import (
     create_controller_panel,
     create_crew_panel,
     create_ground_ops_panel,
+    create_ground_movement_panel,
+    create_fuel_panel,
+    create_arrival_panel,
+    create_runway_safety_panel,
+    create_surveillance_panel,
+    create_voice_comm_panel,
     create_metrics_bar,
     create_validation_panel,
     create_side_panels,
@@ -38,10 +46,16 @@ from atcsim.tui.panels import (
     create_faa_compliance_panel,
     create_runway_ops_panel,
     create_compliance_ops_panel,
+    create_tab_bar,
+    create_radar_view_bar,
     MetricsSnapshot,
     EmergencyComm,
     RunwayOpsData,
     ComplianceOpsData,
+    SurveillanceData,
+    VoiceCommData,
+    FuelStatusData,
+    GroundMovementData,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
@@ -58,6 +72,8 @@ if TYPE_CHECKING:
     from atcsim.demo.ground_demo import DemoTurnaroundManager
     from atcsim.demo.arrival_scheduler import ArrivalScheduler
     from atcsim.agents.integration import FacilityController
+    from atcsim.surveillance.manager import SurveillanceManager
+    from atcsim.voice.manager import VoiceManager
 
 
 # Airport positions for controller assignment (lat, lon)
@@ -93,6 +109,8 @@ class ATCSimTUI:
         crew_scheduler: Optional["CrewScheduler"] = None,
         turnaround_manager: Optional["DemoTurnaroundManager"] = None,
         arrival_scheduler: Optional["ArrivalScheduler"] = None,
+        surveillance_manager: Optional["SurveillanceManager"] = None,
+        voice_manager: Optional["VoiceManager"] = None,
         radar_config: Optional[RadarScopeConfig] = None,
         tui_config: Optional[TUIConfig] = None,
     ):
@@ -108,6 +126,8 @@ class ATCSimTUI:
             crew_scheduler: Optional crew scheduler
             turnaround_manager: Optional turnaround manager
             arrival_scheduler: Optional arrival scheduler for staggered arrivals
+            surveillance_manager: Optional surveillance manager for sensor fusion
+            voice_manager: Optional voice manager for radio communications
             radar_config: Optional radar scope configuration
             tui_config: Optional TUI configuration
         """
@@ -119,8 +139,11 @@ class ATCSimTUI:
         self.crew_scheduler = crew_scheduler
         self.turnaround_manager = turnaround_manager
         self.arrival_scheduler = arrival_scheduler
+        self.surveillance_manager = surveillance_manager
+        self.voice_manager = voice_manager
 
-        self.radar_config = radar_config or DEFAULT_RADAR_CONFIG
+        # Use NATIONAL (all TRACONs) as default radar view
+        self.radar_config = radar_config or RADAR_CONFIG_NATIONAL
         self.tui_config = tui_config or DEFAULT_TUI_CONFIG
 
         self.console = Console()
@@ -138,6 +161,13 @@ class ATCSimTUI:
         # Track simulation timing
         self._start_time: float = 0.0
         self._duration_seconds: float = 0.0
+
+        # Panel page navigation (0=Radar, 1=Ops, 2=Fuel, 3=Safety, 4=Tech)
+        self._current_page: int = 0
+        self._page_count: int = 5
+
+        # Radar view index (0=National, 1=N90, 2=PHL, 3=Midwest, 4=Northeast)
+        self._radar_view_index: int = 0
 
         # Emergency communications log
         self._emergency_comms: list[EmergencyComm] = []
@@ -375,6 +405,232 @@ class ATCSimTUI:
 
         return data
 
+    def _collect_surveillance_data(self) -> SurveillanceData:
+        """Collect surveillance system status for display.
+
+        Returns:
+            SurveillanceData with current sensor fusion status
+        """
+        if not self.surveillance_manager:
+            return SurveillanceData()
+
+        # Get fused tracks
+        fused_tracks = self.surveillance_manager.get_fused_tracks()
+        status = self.surveillance_manager.get_status()
+        health = self.surveillance_manager.get_health_status()
+
+        # Build sensor list from health status
+        sensors = []
+        for sensor_name, sensor_health in health.items():
+            status_str = "OK" if sensor_health.operational else "FAIL"
+            if sensor_health.degraded:
+                status_str = "DEGRADED"
+            sensors.append((
+                sensor_health.sensor_id,
+                sensor_name,
+                status_str,
+                sensor_health.tracks_reported,
+            ))
+
+        # Count tracks by quality
+        high_quality = sum(1 for t in fused_tracks if hasattr(t, 'quality') and t.quality.name in ('HIGH', 'EXCELLENT'))
+        low_quality = sum(1 for t in fused_tracks if hasattr(t, 'quality') and t.quality.name in ('LOW', 'DEGRADED'))
+
+        # Detect sensor failures
+        sensor_failures = [
+            (h.sensor_id, "OFFLINE")
+            for h in health.values()
+            if not h.operational
+        ]
+
+        return SurveillanceData(
+            adsb_tracks=health.get("adsb", type("", (), {"tracks_reported": 0})).tracks_reported,
+            radar_tracks=health.get("radar", type("", (), {"tracks_reported": 0})).tracks_reported,
+            mlat_tracks=health.get("mlat", type("", (), {"tracks_reported": 0})).tracks_reported,
+            fused_tracks=status.fused_tracks,
+            coasting_tracks=0,  # Would need track coasting logic
+            sensors=sensors,
+            high_quality_tracks=high_quality,
+            low_quality_tracks=low_quality,
+            sensor_failures=sensor_failures,
+        )
+
+    def _collect_voice_data(self) -> VoiceCommData:
+        """Collect voice communications data for display.
+
+        Returns:
+            VoiceCommData with current voice system status
+        """
+        if not self.voice_manager:
+            return VoiceCommData()
+
+        data = self.voice_manager.get_data()
+
+        # Convert active frequencies to expected format (freq, name, count)
+        active_freqs = []
+        for freq in data.active_frequencies:
+            # Count aircraft assigned to this frequency
+            count = sum(
+                1 for cs, f in getattr(self.voice_manager, '_aircraft_frequencies', {}).items()
+                if f == freq
+            )
+            active_freqs.append((freq, f"FREQ_{freq}", count))
+
+        # Build NORDO list with duration
+        nordo_list = []
+        for callsign in data.nordo_aircraft:
+            nordo_list.append((callsign, "DETECTION", 0.0))
+
+        return VoiceCommData(
+            active_frequencies=active_freqs,
+            stuck_mic_active=data.stuck_mic_detected,
+            nordo_aircraft=nordo_list,
+            readbacks_pending=data.pending_readbacks,
+            readback_accuracy_pct=100.0 if data.stats.readbacks_correct + data.stats.readbacks_incorrect == 0
+                else (data.stats.readbacks_correct /
+                      (data.stats.readbacks_correct + data.stats.readbacks_incorrect)) * 100,
+        )
+
+    def _collect_fuel_data(self) -> FuelStatusData:
+        """Collect fuel status data for display.
+
+        Returns:
+            FuelStatusData with current fuel monitoring status
+        """
+        from atcsim.core.fuel_thresholds import FuelThresholdStatus
+
+        aircraft_list = self.engine.get_all_aircraft()
+        if not aircraft_list:
+            return FuelStatusData()
+
+        aircraft_fuel = []
+        minimum_fuel_advisories = []
+        fuel_emergencies = []
+        low_fuel_count = 0
+        total_fuel_percent = 0.0
+        tracked_count = 0
+
+        for aircraft in aircraft_list:
+            fuel_remaining = aircraft.state.fuel_remaining
+            if fuel_remaining <= 0:
+                continue
+
+            tracked_count += 1
+
+            # Estimate endurance (simplified - assume 150 lbs/min average)
+            endurance_min = fuel_remaining / 150.0
+
+            # Determine status from tactical monitor if available
+            status = "NORMAL"
+            if aircraft.tactical_fuel_monitor:
+                monitor_status = aircraft.tactical_fuel_monitor.get_status()
+                if monitor_status.level == FuelThresholdStatus.EMERGENCY:
+                    status = "EMERGENCY"
+                    fuel_emergencies.append((aircraft.callsign, endurance_min, 155))
+                elif monitor_status.level == FuelThresholdStatus.MINIMUM:
+                    status = "MINIMUM"
+                    minimum_fuel_advisories.append((aircraft.callsign, endurance_min))
+                elif monitor_status.level == FuelThresholdStatus.LOW:
+                    status = "MONITOR"
+                    low_fuel_count += 1
+
+            # Add to monitored list (sort by lowest endurance)
+            aircraft_fuel.append((aircraft.callsign, fuel_remaining, endurance_min, status))
+
+            # Calculate fuel percentage (simplified - assume 50k lbs capacity)
+            fuel_pct = min(100, (fuel_remaining / 50000.0) * 100)
+            total_fuel_percent += fuel_pct
+
+        avg_fuel_pct = total_fuel_percent / tracked_count if tracked_count > 0 else 100.0
+
+        return FuelStatusData(
+            aircraft_fuel=sorted(aircraft_fuel, key=lambda x: x[2])[:10],  # Top 10 by lowest endurance
+            minimum_fuel_advisories=minimum_fuel_advisories,
+            fuel_emergencies=fuel_emergencies,
+            low_fuel_count=low_fuel_count,
+            avg_fuel_percent=avg_fuel_pct,
+            total_aircraft=tracked_count,
+        )
+
+    def _collect_ground_movement_data(self) -> GroundMovementData:
+        """Collect ground movement data for display.
+
+        Gathers data about aircraft taxiing, pushback, hold-short,
+        and deicing operations per FAA 7110.65 Chapter 3-7.
+
+        Returns:
+            GroundMovementData with current ground operations status
+        """
+        from atcsim.entities.aircraft import FlightPhase
+
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Initialize lists
+        active_taxi_departures = []
+        active_taxi_arrivals = []
+        active_pushbacks = []
+        aircraft_holding_short = []
+        aircraft_deicing = []
+
+        # Collect data based on flight phase
+        for aircraft in aircraft_list:
+            callsign = aircraft.callsign
+            phase = aircraft.phase
+
+            # Determine gate/runway (simplified - use destination or origin)
+            gate = getattr(aircraft, 'gate', 'A1')
+            if hasattr(aircraft, 'origin'):
+                gate = aircraft.origin[-2:] if aircraft.origin else 'A1'
+
+            runway = "13L"  # Default runway
+            if hasattr(aircraft, 'assigned_runway'):
+                runway = aircraft.assigned_runway or "13L"
+
+            if phase == FlightPhase.PUSHBACK:
+                # Simulate pushback progress based on time in phase
+                pct = 50.0  # Would track actual progress
+                active_pushbacks.append((callsign, gate, "PUSHING", pct))
+
+            elif phase == FlightPhase.TAXI_OUT:
+                active_taxi_departures.append((callsign, gate, runway))
+
+            elif phase == FlightPhase.HOLDING_SHORT:
+                aircraft_holding_short.append((callsign, runway))
+
+            elif phase == FlightPhase.TAXI_IN:
+                active_taxi_arrivals.append((callsign, runway, gate))
+
+            elif phase == FlightPhase.PREFLIGHT:
+                # Could be deicing in winter ops
+                pass
+
+        # Get tug/deice info from ground systems if available
+        tugs_available = 4
+        tugs_total = 6
+        pushback_queue = max(0, len([a for a in aircraft_list if a.phase == FlightPhase.PREFLIGHT]) - tugs_available)
+
+        deice_pads_available = 2
+        deice_pads_total = 3
+        deice_queue = 0
+
+        return GroundMovementData(
+            active_taxi_departures=active_taxi_departures,
+            active_taxi_arrivals=active_taxi_arrivals,
+            pending_crossings=[],
+            crossing_queue_length=0,
+            runway_crossing_clearances=0,
+            active_pushbacks=active_pushbacks,
+            tugs_available=tugs_available,
+            tugs_total=tugs_total,
+            pushback_queue=pushback_queue,
+            aircraft_deicing=aircraft_deicing,
+            deice_queue_length=deice_queue,
+            deice_pads_available=deice_pads_available,
+            deice_pads_total=deice_pads_total,
+            aircraft_holding_short=aircraft_holding_short,
+            active_hot_spot_alerts=0,
+        )
+
     def _update_runway_ops_trackers(self, elapsed_seconds: float) -> None:
         """
         Update runway operations trackers based on current aircraft state.
@@ -559,16 +815,130 @@ class ATCSimTUI:
 
         return self.radar_scope.render(aircraft_list, conflict_callsigns)
 
+    def next_page(self) -> None:
+        """Switch to next panel page (wraps around)."""
+        self._current_page = (self._current_page + 1) % self._page_count
+
+    def prev_page(self) -> None:
+        """Switch to previous panel page (wraps around)."""
+        self._current_page = (self._current_page - 1) % self._page_count
+
+    def set_radar_view(self, index: int) -> None:
+        """
+        Switch to a specific radar view.
+
+        Args:
+            index: View index (0=National, 1=N90, 2=PHL, 3=Midwest, 4=Northeast)
+        """
+        if 0 <= index < len(RADAR_CONFIGS):
+            self._radar_view_index = index
+            self.radar_config = RADAR_CONFIGS[index]
+            self.radar_scope = RadarScope(self.radar_config, console=self.console)
+
+    def _start_keyboard_listener(self) -> None:
+        """Start background thread for keyboard input."""
+        import threading
+
+        self._quit_requested = False
+        self._keyboard_thread_running = True
+
+        def keyboard_loop():
+            import sys
+            import os
+            import tty
+            import termios
+
+            fd = sys.stdin.fileno()
+            old_settings = termios.tcgetattr(fd)
+
+            try:
+                tty.setcbreak(fd)
+
+                while self._keyboard_thread_running:
+                    try:
+                        # Read with small timeout using select
+                        import select
+                        readable, _, _ = select.select([sys.stdin], [], [], 0.1)
+                        if not readable:
+                            continue
+
+                        data = os.read(fd, 10)
+                        if not data:
+                            continue
+
+                        chars = data.decode('utf-8', errors='ignore')
+
+                        # Handle escape sequences (arrow keys)
+                        if '\x1b[C' in chars:  # Right arrow
+                            self.next_page()
+                        elif '\x1b[D' in chars:  # Left arrow
+                            self.prev_page()
+                        elif 'q' in chars.lower():
+                            self._quit_requested = True
+                            break
+                        # Handle number keys 1-5 for radar view switching
+                        elif '1' in chars:
+                            self.set_radar_view(0)  # National
+                        elif '2' in chars:
+                            self.set_radar_view(1)  # N90
+                        elif '3' in chars:
+                            self.set_radar_view(2)  # PHL
+                        elif '4' in chars:
+                            self.set_radar_view(3)  # Midwest
+                        elif '5' in chars:
+                            self.set_radar_view(4)  # Northeast
+
+                    except (OSError, IOError):
+                        continue
+
+            finally:
+                termios.tcsetattr(fd, termios.TCSADRAIN, old_settings)
+
+        self._keyboard_thread = threading.Thread(target=keyboard_loop, daemon=True)
+        self._keyboard_thread.start()
+
+    def _stop_keyboard_listener(self) -> None:
+        """Stop the keyboard listener thread."""
+        self._keyboard_thread_running = False
+        if hasattr(self, '_keyboard_thread'):
+            self._keyboard_thread.join(timeout=0.5)
+
     def _build_side_panels(self) -> Layout:
-        """Build the side panels layout."""
-        return create_side_panels(
-            controllers=self.controllers,
-            crew_scheduler=self.crew_scheduler,
-            turnaround_manager=self.turnaround_manager,
-            validation=self.validation,
-            runway_ops=self._collect_runway_ops_data(),
-            compliance_ops=self._collect_compliance_ops_data(),
-        )
+        """Build the side panels layout for current page."""
+        layout = Layout()
+
+        # Start with tab bar at top
+        panels = [Layout(create_tab_bar(self._current_page), size=3)]
+
+        # Add panels based on current page
+        # Page 0 (Radar) is handled in build_layout - shows full radar
+        if self._current_page == 1:  # Ops
+            panels.extend([
+                Layout(create_controller_panel(self.controllers), size=6),
+                Layout(create_crew_panel(self.crew_scheduler), size=4),
+                Layout(create_ground_ops_panel(self.turnaround_manager), size=8),
+                Layout(create_ground_movement_panel(self._collect_ground_movement_data()), size=10),
+            ])
+        elif self._current_page == 2:  # Fuel
+            panels.extend([
+                Layout(create_fuel_panel(self._collect_fuel_data()), size=10),
+                Layout(create_arrival_panel(None), size=12),
+                Layout(create_faa_compliance_panel(self.validation), size=8),
+            ])
+        elif self._current_page == 3:  # Safety
+            panels.extend([
+                Layout(create_runway_safety_panel(None), size=12),
+                Layout(create_runway_ops_panel(self._collect_runway_ops_data()), size=10),
+                Layout(create_compliance_ops_panel(self._collect_compliance_ops_data()), size=10),
+            ])
+        elif self._current_page == 4:  # Tech
+            panels.extend([
+                Layout(create_surveillance_panel(self._collect_surveillance_data()), size=12),
+                Layout(create_voice_comm_panel(self._collect_voice_data()), size=12),
+            ])
+
+        layout.split_column(*panels)
+        return layout
 
     def _format_sim_time(self, elapsed_seconds: float) -> str:
         """Format elapsed time as HH:MM:SS."""
@@ -924,11 +1294,18 @@ class ATCSimTUI:
                 Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
             )
 
-        # Split main into radar and side panels
-        layout["main"].split_row(
-            Layout(self._build_radar_scope(), name="radar", ratio=3),
-            Layout(self._build_side_panels(), name="panels", ratio=1, minimum_size=35),
-        )
+        # Build main area based on current page
+        if self._current_page == 0:  # Radar page - full width radar with view bar
+            layout["main"].split_column(
+                Layout(create_tab_bar(self._current_page), size=3),
+                Layout(create_radar_view_bar(
+                    self._radar_view_index,
+                    self.radar_config.title
+                ), size=3),
+                Layout(self._build_radar_scope(), name="radar"),
+            )
+        else:  # Other pages - full width panels (no radar)
+            layout["main"].update(self._build_side_panels())
 
         return layout
 
@@ -1204,6 +1581,10 @@ class ATCSimTUI:
         Args:
             duration_seconds: Simulation duration in seconds
             start_epoch: Optional start epoch (uses engine time if not provided)
+
+        Navigation:
+            - Left/Right arrows: Switch between panel pages
+            - 'q': Quit simulation
         """
         import logging
         from atcsim.core.simulation_manager import SimulationManager
@@ -1293,62 +1674,79 @@ class ATCSimTUI:
         )
 
         # Use Live with alternate screen for flicker-free updates
-        with Live(
-            self.build_layout(0.0),
-            console=self.console,
-            screen=True,  # Use alternate screen buffer
-            refresh_per_second=2,
-        ) as live:
-            while self.engine.sim_time.epoch_seconds < end_time:
-                # Tick the simulation
-                await self.engine.tick()
+        try:
+            # Start keyboard listener thread
+            self._start_keyboard_listener()
 
-                # Calculate elapsed time
-                elapsed = self.engine.sim_time.epoch_seconds - self._start_time
-                elapsed_minutes = int(elapsed // 60)
+            with Live(
+                self.build_layout(0.0),
+                console=self.console,
+                screen=True,  # Use alternate screen buffer
+                refresh_per_second=2,
+            ) as live:
+                while self.engine.sim_time.epoch_seconds < end_time:
+                    # Check if quit was requested via keyboard
+                    if self._quit_requested:
+                        self.event_log.add_event(
+                            "User requested quit",
+                            "SYSTEM",
+                            "INFO",
+                        )
+                        break
 
-                # Check for demo events
-                self.add_demo_events(elapsed)
+                    # Tick the simulation
+                    await self.engine.tick()
 
-                # Update simulation manager (flight progression, conflicts, pilot requests)
-                self.sim_manager.update(elapsed)
+                    # Calculate elapsed time
+                    elapsed = self.engine.sim_time.epoch_seconds - self._start_time
+                    elapsed_minutes = int(elapsed // 60)
 
-                # Update FAA 7110.65 runway operations trackers
-                self._update_runway_ops_trackers(elapsed)
+                    # Check for demo events
+                    self.add_demo_events(elapsed)
 
-                # Update dynamic emergency system (random emergencies, state progression)
-                aircraft_list = self.engine.get_all_aircraft()
-                new_emergencies = self.emergency_manager.update(elapsed, aircraft_list)
-                for emergency in new_emergencies:
-                    self.event_log.add_event(
-                        f"NEW EMERGENCY: {emergency.callsign} - {emergency.emergency_type.name}",
-                        "EMERGENCY",
-                        "CRITICAL",
-                    )
+                    # Update simulation manager (flight progression, conflicts, pilot requests)
+                    self.sim_manager.update(elapsed)
 
-                # Update emergency coordinator (traffic diversion, ground stops)
-                self.emergency_coordinator.update(elapsed, aircraft_list)
+                    # Update FAA 7110.65 runway operations trackers
+                    self._update_runway_ops_trackers(elapsed)
 
-                # Update crew scheduler every simulated minute
-                if elapsed_minutes > last_minute:
-                    last_minute = elapsed_minutes
-                    if self.crew_scheduler:
-                        current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
-                        self.crew_scheduler.update_time(current_sim_time)
+                    # Update dynamic emergency system (random emergencies, state progression)
+                    aircraft_list = self.engine.get_all_aircraft()
+                    new_emergencies = self.emergency_manager.update(elapsed, aircraft_list)
+                    for emergency in new_emergencies:
+                        self.event_log.add_event(
+                            f"NEW EMERGENCY: {emergency.callsign} - {emergency.emergency_type.name}",
+                            "EMERGENCY",
+                            "CRITICAL",
+                        )
 
-                    # Update turnaround manager
-                    if self.turnaround_manager:
-                        current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
-                        self.turnaround_manager.update(current_sim_time, 1)
+                    # Update emergency coordinator (traffic diversion, ground stops)
+                    self.emergency_coordinator.update(elapsed, aircraft_list)
 
-                    # Update controller assignments based on current aircraft phases
-                    self._update_controller_assignments()
+                    # Update crew scheduler every simulated minute
+                    if elapsed_minutes > last_minute:
+                        last_minute = elapsed_minutes
+                        if self.crew_scheduler:
+                            current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
+                            self.crew_scheduler.update_time(current_sim_time)
 
-                # Update the live display
-                live.update(self.build_layout(elapsed))
+                        # Update turnaround manager
+                        if self.turnaround_manager:
+                            current_sim_time = sim_start_datetime + timedelta(seconds=elapsed)
+                            self.turnaround_manager.update(current_sim_time, 1)
 
-                # Small yield
-                await asyncio.sleep(0.01)
+                        # Update controller assignments based on current aircraft phases
+                        self._update_controller_assignments()
+
+                    # Update the live display
+                    live.update(self.build_layout(elapsed))
+
+                    # Small yield
+                    await asyncio.sleep(0.01)
+
+        finally:
+            # Stop keyboard listener thread
+            self._stop_keyboard_listener()
 
         # Final message
         self.console.print("\n[bold green]Simulation complete![/bold green]")
