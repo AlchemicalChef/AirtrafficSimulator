@@ -30,6 +30,7 @@ if TYPE_CHECKING:
     from atcsim.agents.controller.core import ControllerAgent
     from atcsim.agents.crew_scheduling import CrewScheduler, CrewDutyState, CrewStatus
     from atcsim.demo.ground_demo import DemoTurnaroundManager
+    from atcsim.demo.validation_collector import ValidationCollector
 
 
 # =============================================================================
@@ -260,6 +261,13 @@ def create_ground_ops_panel(
     if turnaround_manager:
         all_ops = turnaround_manager.get_active_operations()
         metrics = turnaround_manager.get_metrics()
+
+        # Show progressive taxi status if any active
+        prog_taxi_count = metrics.get('active_progressive_taxi', 0)
+        if prog_taxi_count > 0:
+            text.append("Progressive Taxi: ", style="bold yellow")
+            text.append(f"{prog_taxi_count} active\n", style="yellow")
+            text.append("─" * 42 + "\n", style="dim")
 
         if not all_ops:
             text.append("No active turnarounds", style="dim")
@@ -567,16 +575,18 @@ def create_side_panels(
     controllers: list["ControllerAgent"],
     crew_scheduler: Optional["CrewScheduler"] = None,
     turnaround_manager: Optional["DemoTurnaroundManager"] = None,
+    validation: Optional[Any] = None,
 ) -> Layout:
     """
     Create the combined side panels layout.
 
-    Stacks controller, crew, and ground ops panels vertically.
+    Stacks controller, crew, ground ops, and FAA compliance panels vertically.
 
     Args:
         controllers: List of controller agents
         crew_scheduler: Optional crew scheduler
         turnaround_manager: Optional turnaround manager
+        validation: Optional validation collector for FAA compliance
 
     Returns:
         Rich Layout containing all side panels
@@ -585,9 +595,10 @@ def create_side_panels(
 
     # Use fixed sizes to prevent jumping
     layout.split_column(
-        Layout(create_controller_panel(controllers), name="controllers", size=8),
-        Layout(create_crew_panel(crew_scheduler), name="crew", size=5),
-        Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=15),
+        Layout(create_controller_panel(controllers), name="controllers", size=7),
+        Layout(create_crew_panel(crew_scheduler), name="crew", size=4),
+        Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=10),
+        Layout(create_faa_compliance_panel(validation), name="faa", size=10),
     )
 
     return layout
@@ -605,6 +616,106 @@ class EmergencyComm:
     callsign: str
     message: str
     frequency: str = "121.5"  # Emergency frequency
+
+
+# =============================================================================
+# FAA COMPLIANCE PANEL
+# =============================================================================
+
+
+def create_faa_compliance_panel(validation: Optional[Any] = None) -> Panel:
+    """
+    Create FAA 7110.65 compliance metrics panel.
+
+    Shows compliance scores for key FAA regulatory requirements:
+    - Readback accuracy (2-1-20)
+    - CRAFT clearance compliance (3-1-2)
+    - Speed limit compliance (FAR 91.117)
+    - Separation standards
+    - Emergency procedures
+
+    Args:
+        validation: Optional ValidationCollector for live data
+
+    Returns:
+        Rich Panel with FAA compliance metrics
+    """
+    text = Text()
+
+    if validation and hasattr(validation, 'metrics') and hasattr(validation.metrics, 'faa_compliance'):
+        faa = validation.metrics.faa_compliance
+
+        # Overall compliance score
+        score = faa.overall_compliance_score
+        score_color = "green" if score >= 0.95 else "yellow" if score >= 0.85 else "red"
+        text.append("Overall: ", style="bold")
+        text.append(f"{score:.0%}\n", style=f"bold {score_color}")
+
+        # Readback accuracy
+        if faa.readbacks_validated > 0:
+            rb_color = "green" if faa.readback_accuracy >= 0.95 else "yellow"
+            text.append("Readback:  ", style="dim")
+            text.append(f"{faa.readback_accuracy:.0%}", style=rb_color)
+            text.append(f" ({faa.readbacks_correct}/{faa.readbacks_validated})\n", style="dim")
+
+        # CRAFT compliance
+        if faa.craft_clearances_issued > 0:
+            craft_color = "green" if faa.craft_compliance_rate >= 0.95 else "yellow"
+            text.append("CRAFT:     ", style="dim")
+            text.append(f"{faa.craft_compliance_rate:.0%}", style=craft_color)
+            text.append(f" ({faa.craft_clearances_complete}/{faa.craft_clearances_issued})\n", style="dim")
+
+        # Speed compliance
+        if faa.speed_validations > 0:
+            spd_color = "green" if faa.speed_violations == 0 else "red"
+            text.append("Speed:     ", style="dim")
+            text.append(f"{faa.speed_compliance_rate:.0%}", style=spd_color)
+            if faa.speed_violations > 0:
+                text.append(f" ({faa.speed_violations} violations)\n", style="red")
+            else:
+                text.append("\n")
+
+        # Separation
+        if faa.separation_checks > 0:
+            total_violations = faa.rvsm_violations + faa.diagonal_separation_violations + faa.rvr_separation_violations
+            sep_color = "green" if total_violations == 0 else "red"
+            text.append("Separation: ", style="dim")
+            text.append(f"{faa.separation_checks} checks", style=sep_color)
+            if total_violations > 0:
+                text.append(f" ({total_violations} violations)\n", style="red")
+            else:
+                text.append("\n")
+
+        # Emergency events
+        total_emergencies = faa.lost_comms_events + faa.medical_emergencies + faa.fuel_emergencies
+        if total_emergencies > 0:
+            text.append("─" * 20 + "\n", style="dim")
+            text.append("Emergencies:\n", style="bold yellow")
+            if faa.lost_comms_events > 0:
+                text.append(f"  Lost Comms: {faa.lost_comms_events}\n", style="yellow")
+            if faa.medical_emergencies > 0:
+                text.append(f"  Medical:    {faa.medical_emergencies}\n", style="yellow")
+            if faa.fuel_emergencies > 0:
+                text.append(f"  Fuel:       {faa.fuel_emergencies}\n", style="red")
+
+        # Weather transitions
+        if faa.vmc_to_imc_transitions > 0 or faa.special_vfr_clearances > 0:
+            text.append("Weather:\n", style="bold")
+            if faa.vmc_to_imc_transitions > 0:
+                text.append(f"  VMC→IMC:    {faa.vmc_to_imc_transitions}\n", style="dim")
+            if faa.special_vfr_clearances > 0:
+                text.append(f"  SVFR:       {faa.special_vfr_clearances}\n", style="dim")
+
+    else:
+        text.append("No FAA compliance data\n", style="dim")
+        text.append("(Tracking enabled)\n", style="dim")
+
+    return Panel(
+        text,
+        title="FAA 7110.65 Compliance",
+        border_style="blue",
+        padding=(0, 1),
+    )
 
 
 def create_emergency_comms_panel(

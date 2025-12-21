@@ -358,6 +358,161 @@ class ConflictPrediction:
     separation_lost_in_sec: Optional[float] = None
 
 
+# =============================================================================
+# PARALLEL RUNWAY SEPARATION (FAA 7110.65 3-10-4)
+# =============================================================================
+
+@dataclass
+class ParallelRunwayConfig:
+    """
+    Parallel runway separation configuration per FAA 7110.65 3-10-4.
+
+    Runway spacing determines what type of operations are permitted.
+    """
+
+    runway_pair: tuple[str, str]  # e.g., ("04L", "04R")
+    spacing_ft: float  # Centerline spacing in feet
+    independent_ops: bool = False  # Can conduct independent IFR approaches
+    stagger_required_nm: float = 0.0  # Required stagger for dependent ops
+
+    @property
+    def same_runway_rules_apply(self) -> bool:
+        """Check if runways are close enough for same-runway rules (<2500ft)."""
+        return self.spacing_ft < 2500
+
+    @property
+    def dependent_only(self) -> bool:
+        """Check if only dependent operations allowed (2500-4300ft)."""
+        return 2500 <= self.spacing_ft < 4300
+
+    @property
+    def independent_capable(self) -> bool:
+        """Check if independent operations possible (>=4300ft)."""
+        return self.spacing_ft >= 4300
+
+
+def get_parallel_runway_separation(
+    runway_spacing_ft: float,
+    operation_type: str = "APPROACH",
+) -> SeparationStandard:
+    """
+    Get required separation for parallel runway operations per 7110.65 3-10-4.
+
+    Args:
+        runway_spacing_ft: Centerline spacing between parallel runways in feet
+        operation_type: "APPROACH" or "DEPARTURE"
+
+    Returns:
+        Appropriate SeparationStandard for the runway configuration
+    """
+    if runway_spacing_ft < 2500:
+        # Close parallels - treated as single runway for separation
+        # Apply same-runway separation standards
+        return SeparationStandards.RUNWAY_SAME
+    elif runway_spacing_ft < 4300:
+        # Dependent operations only - require stagger
+        return SeparationStandards.RUNWAY_PARALLEL_CLOSE
+    else:
+        # Independent operations possible
+        return SeparationStandards.RUNWAY_PARALLEL_4300
+
+
+def validate_parallel_runway_separation(
+    aircraft1: Aircraft,
+    aircraft2: Aircraft,
+    runway_config: ParallelRunwayConfig,
+) -> tuple[bool, Optional[str]]:
+    """
+    Validate separation for parallel runway operations per 7110.65 3-10-4.
+
+    Args:
+        aircraft1: First aircraft (typically leader)
+        aircraft2: Second aircraft (typically follower)
+        runway_config: Parallel runway configuration
+
+    Returns:
+        Tuple of (separation_adequate, violation_reason)
+    """
+    spacing = runway_config.spacing_ft
+
+    if spacing < 2500:
+        # Close parallels - use same-runway separation
+        # Calculate longitudinal distance
+        distance = aircraft1.state.position.distance_to(aircraft2.state.position)
+
+        # Wake turbulence separation applies
+        wake_sep = get_wake_separation(aircraft1, aircraft2)
+
+        if distance < wake_sep:
+            return False, (
+                f"Insufficient separation on close parallels: "
+                f"{distance:.1f}nm < {wake_sep:.1f}nm required"
+            )
+
+    elif spacing < 4300:
+        # Dependent operations - require diagonal separation
+        # 1nm diagonal stagger or vertical separation
+        lat_distance = aircraft1.state.position.distance_to(aircraft2.state.position)
+        vert_separation = abs(
+            aircraft1.state.position.altitude_msl -
+            aircraft2.state.position.altitude_msl
+        )
+
+        # Per 3-10-4: diagonal separation of 1nm or 1000ft vertical
+        stagger_nm = runway_config.stagger_required_nm or 1.0
+
+        if lat_distance < stagger_nm and vert_separation < 1000:
+            return False, (
+                f"Dependent parallel ops require {stagger_nm:.1f}nm stagger or "
+                f"1000ft vertical: got {lat_distance:.2f}nm / {vert_separation:.0f}ft"
+            )
+
+    else:
+        # Independent operations - simultaneous approaches permitted
+        # Monitor for NMAC, but no required stagger
+        # Per 3-10-4d: no wake turbulence separation required between
+        # aircraft on parallel runways separated by 4300ft or more
+        pass
+
+    return True, None
+
+
+def calculate_parallel_stagger_distance(
+    lead_position: Position3D,
+    trail_position: Position3D,
+    runway_heading: float,
+) -> float:
+    """
+    Calculate the longitudinal stagger between aircraft on parallel runways.
+
+    Stagger is measured along the runway centerline direction.
+
+    Args:
+        lead_position: Position of leading aircraft
+        trail_position: Position of trailing aircraft
+        runway_heading: Runway heading in degrees true
+
+    Returns:
+        Stagger distance in nautical miles (positive if lead is ahead)
+    """
+    import math
+
+    # Calculate bearing from trail to lead
+    bearing = trail_position.bearing_to(lead_position)
+
+    # Calculate total distance
+    distance = trail_position.distance_to(lead_position)
+
+    # Project onto runway centerline
+    # Angle between bearing and runway heading
+    angle_diff = math.radians(bearing - runway_heading)
+
+    # Longitudinal component (along runway)
+    stagger = distance * math.cos(angle_diff)
+
+    return stagger
+
+
 class SeparationManager:
     """
     Manages separation between aircraft.
@@ -453,16 +608,32 @@ class SeparationManager:
         standard = SeparationStandards.TERMINAL_RADAR if self.is_terminal else SeparationStandards.ENROUTE_RADAR
         notes = []
 
-        # Check for RVSM
+        # Check for RVSM - validate equipment status per 7110.65 5-5-4c
         alt1 = aircraft1.state.position.altitude_msl
         alt2 = aircraft2.state.position.altitude_msl
+        avg_alt = (alt1 + alt2) / 2
 
-        if alt1 >= RVSM_FLOOR_FT and alt2 >= RVSM_FLOOR_FT:
-            if alt1 <= RVSM_CEILING_FT and alt2 <= RVSM_CEILING_FT:
-                # RVSM airspace
-                vertical_ft = float(STANDARD_VERTICAL_FT)
-                standard = SeparationStandards.RVSM_VERTICAL
-                notes.append("RVSM airspace")
+        if avg_alt >= RVSM_FLOOR_FT:
+            # Use RVSM-aware vertical separation calculation
+            vertical_ft = float(get_required_vertical_separation(aircraft1, aircraft2))
+
+            if avg_alt <= RVSM_CEILING_FT:
+                # RVSM airspace (FL290-FL410)
+                if aircraft1.rvsm_equipped and aircraft2.rvsm_equipped:
+                    standard = SeparationStandards.RVSM_VERTICAL
+                    notes.append("RVSM airspace - both aircraft equipped")
+                else:
+                    standard = SeparationStandards.NON_RVSM_HIGH
+                    non_rvsm = []
+                    if not aircraft1.rvsm_equipped:
+                        non_rvsm.append(aircraft1.callsign)
+                    if not aircraft2.rvsm_equipped:
+                        non_rvsm.append(aircraft2.callsign)
+                    notes.append(f"Non-RVSM separation required: {', '.join(non_rvsm)} not equipped")
+            else:
+                # Above FL410
+                standard = SeparationStandards.NON_RVSM_HIGH
+                notes.append("Above RVSM airspace - 2000ft vertical required")
 
         # Check for wake turbulence requirements
         wake_sep = self._get_wake_separation(aircraft1, aircraft2)
@@ -936,6 +1107,50 @@ class SeparationManager:
         return WAKE_DEPARTURE_INTERVALS.get(key, 0)
 
 
+def get_required_vertical_separation(
+    aircraft1: Aircraft,
+    aircraft2: Aircraft,
+) -> int:
+    """
+    Get required vertical separation considering RVSM per FAA 7110.65 5-5-4c.
+
+    RVSM (Reduced Vertical Separation Minimum) allows 1000ft separation
+    between FL290-FL410, but ONLY if BOTH aircraft are RVSM-equipped.
+    Non-RVSM aircraft require 2000ft separation above FL290.
+
+    Args:
+        aircraft1: First aircraft
+        aircraft2: Second aircraft
+
+    Returns:
+        Required vertical separation in feet
+    """
+    alt1 = aircraft1.state.position.altitude_msl
+    alt2 = aircraft2.state.position.altitude_msl
+    avg_alt = (alt1 + alt2) / 2
+
+    # Below FL290: Always 1000ft
+    if avg_alt < RVSM_FLOOR_FT:
+        return STANDARD_VERTICAL_FT  # 1000ft
+
+    # FL290-FL410: RVSM airspace
+    if avg_alt <= RVSM_CEILING_FT:
+        # Both must be RVSM-equipped for 1000ft separation
+        if aircraft1.rvsm_equipped and aircraft2.rvsm_equipped:
+            return STANDARD_VERTICAL_FT  # 1000ft RVSM
+        else:
+            # Non-RVSM requires 2000ft per 7110.65 5-5-4d
+            logger.debug(
+                f"Non-RVSM separation required: {aircraft1.callsign} "
+                f"(RVSM={aircraft1.rvsm_equipped}) vs {aircraft2.callsign} "
+                f"(RVSM={aircraft2.rvsm_equipped})"
+            )
+            return 2000
+
+    # Above FL410: 2000ft (above RVSM airspace)
+    return 2000
+
+
 def calculate_compression_point(
     lead_speed: float,
     trail_speed: float,
@@ -970,3 +1185,488 @@ def calculate_compression_point(
     distance = lead_speed * time_to_compression  # nm
 
     return distance
+
+
+# =============================================================================
+# NON-RADAR SEPARATION (FAA 7110.65 Chapter 6)
+# =============================================================================
+
+
+def get_non_radar_separation(
+    aircraft1: Aircraft,
+    aircraft2: Aircraft,
+) -> SeparationRequirement:
+    """
+    Get required non-radar separation per FAA 7110.65 Chapter 6.
+
+    Non-radar separation is used when:
+    - Radar is unavailable or failed
+    - Aircraft are outside radar coverage
+    - Radar contact is lost
+
+    Non-radar standards are more conservative than radar separation
+    to account for position uncertainty without radar surveillance.
+
+    Args:
+        aircraft1: First aircraft
+        aircraft2: Second aircraft
+
+    Returns:
+        SeparationRequirement for non-radar operations
+    """
+    # Determine if aircraft are on same or crossing routes
+    hdg1 = aircraft1.state.heading
+    hdg2 = aircraft2.state.heading
+    hdg_diff = abs(hdg1 - hdg2)
+    if hdg_diff > 180:
+        hdg_diff = 360 - hdg_diff
+
+    notes = ["Non-radar separation - no radar surveillance"]
+
+    # Same direction or nearly same (within 45 degrees)
+    if hdg_diff <= 45:
+        # Longitudinal separation applies (20nm or time-based)
+        standard = SeparationStandards.NON_RADAR_LONGITUDINAL
+        lateral_nm = 20.0  # 20nm longitudinal
+        notes.append("Longitudinal: same direction traffic")
+    elif hdg_diff >= 135:
+        # Opposite direction - lateral separation
+        standard = SeparationStandards.NON_RADAR_LATERAL
+        lateral_nm = 15.0  # 15nm lateral
+        notes.append("Lateral: opposite direction traffic")
+    else:
+        # Crossing traffic - use lateral
+        standard = SeparationStandards.NON_RADAR_LATERAL
+        lateral_nm = 15.0
+        notes.append("Lateral: crossing traffic")
+
+    # Vertical separation - same as radar (1000ft or 2000ft depending on RVSM)
+    vertical_ft = float(get_required_vertical_separation(aircraft1, aircraft2))
+
+    return SeparationRequirement(
+        leading=aircraft1.callsign,
+        trailing=aircraft2.callsign,
+        lateral_nm=lateral_nm,
+        vertical_ft=vertical_ft,
+        separation_type=SeparationType.NON_RADAR,
+        standard=standard,
+        notes=notes,
+    )
+
+
+def calculate_time_based_separation(
+    lead_aircraft: Aircraft,
+    trail_aircraft: Aircraft,
+    minutes: float = 20.0,
+) -> float:
+    """
+    Calculate distance for time-based longitudinal separation per FAA 7110.65 6-5-2.
+
+    Non-radar longitudinal separation can be expressed in time (minutes)
+    or distance (nm). This function converts time to distance based on
+    aircraft speeds.
+
+    Args:
+        lead_aircraft: Aircraft in the lead
+        trail_aircraft: Aircraft following
+        minutes: Required separation in minutes (default 20 min)
+
+    Returns:
+        Required separation distance in nautical miles
+    """
+    # Use trailing aircraft ground speed for conservative calculation
+    # If trailing is faster, it will close the gap
+    trail_gs = trail_aircraft.state.ground_speed
+
+    # Distance = speed (nm/hr) * time (hr)
+    distance_nm = trail_gs * (minutes / 60.0)
+
+    return distance_nm
+
+
+def get_separation_for_radar_status(
+    aircraft1: Aircraft,
+    aircraft2: Aircraft,
+    radar_available: bool,
+    is_terminal: bool = True,
+) -> SeparationRequirement:
+    """
+    Get required separation based on radar availability per FAA 7110.65.
+
+    This is the primary entry point for determining separation when
+    radar status may vary.
+
+    Args:
+        aircraft1: First aircraft
+        aircraft2: Second aircraft
+        radar_available: Whether radar is operational
+        is_terminal: Whether operating in terminal area
+
+    Returns:
+        Appropriate SeparationRequirement for the situation
+    """
+    if not radar_available:
+        # Non-radar separation per Chapter 6
+        logger.info(
+            f"Non-radar separation applied: {aircraft1.callsign} / {aircraft2.callsign}"
+        )
+        return get_non_radar_separation(aircraft1, aircraft2)
+
+    # Normal radar separation
+    # Create a temporary manager to get the requirement
+    manager = SeparationManager(is_terminal=is_terminal, use_geometric_cd=False)
+    return manager.get_required_separation(aircraft1, aircraft2)
+
+
+def get_wake_separation(
+    leading: Aircraft,
+    trailing: Aircraft,
+) -> float:
+    """
+    Get wake turbulence separation requirement in nm.
+
+    Convenience function for external use (e.g., parallel runway validation).
+
+    Args:
+        leading: Leading aircraft
+        trailing: Trailing aircraft
+
+    Returns:
+        Required wake separation in nautical miles
+    """
+    key = (leading.category, trailing.category)
+    return WAKE_SEPARATION_MATRIX.get(key, 0.0)
+
+
+# =============================================================================
+# DIAGONAL SEPARATION FOR PARALLEL RUNWAYS (FAA 7110.65 3-10-4)
+# =============================================================================
+
+
+@dataclass
+class DiagonalSeparation:
+    """
+    Diagonal separation calculation result for parallel runways per 7110.65 3-10-4.
+
+    For dependent parallel approaches on runways separated by less than 4300ft,
+    diagonal separation is measured from the leading aircraft to the trailing
+    aircraft, accounting for both the lateral (runway spacing) and longitudinal
+    (along-track) components.
+    """
+
+    longitudinal_nm: float  # Along-track separation
+    lateral_nm: float  # Cross-track separation (based on runway spacing)
+    diagonal_nm: float  # True diagonal distance
+    stagger_required_nm: float  # Required stagger for dependent ops
+    is_adequate: bool  # Whether separation is adequate
+    runway_spacing_ft: float  # Runway centerline spacing
+
+
+def calculate_diagonal_separation(
+    lead_position: Position3D,
+    trail_position: Position3D,
+    runway_heading: float,
+    runway_spacing_ft: float,
+) -> DiagonalSeparation:
+    """
+    Calculate diagonal separation for parallel runway operations per FAA 7110.65 3-10-4.
+
+    For runways between 2500ft and 4300ft apart, dependent parallel approaches
+    require a minimum diagonal separation. This function calculates the current
+    diagonal separation between two aircraft approaching parallel runways.
+
+    Args:
+        lead_position: Position of leading aircraft
+        trail_position: Position of trailing aircraft
+        runway_heading: Runway heading in degrees true
+        runway_spacing_ft: Centerline spacing between parallel runways in feet
+
+    Returns:
+        DiagonalSeparation with calculated values and adequacy check
+    """
+    # Calculate bearing and distance from trail to lead
+    bearing = trail_position.bearing_to(lead_position)
+    distance = trail_position.distance_to(lead_position)
+
+    # Calculate angle difference between bearing and runway heading
+    angle_diff = math.radians(bearing - runway_heading)
+
+    # Decompose into longitudinal (along runway) and lateral (across runway) components
+    longitudinal_nm = distance * math.cos(angle_diff)
+    lateral_nm = abs(distance * math.sin(angle_diff))
+
+    # Calculate true diagonal distance
+    diagonal_nm = math.sqrt(longitudinal_nm**2 + lateral_nm**2)
+
+    # Determine required stagger based on runway spacing per 3-10-4
+    # Runways 2500-4300ft: 1.0nm diagonal stagger required for dependent ops
+    # Runways <2500ft: treated as single runway (same runway rules apply)
+    # Runways >=4300ft: independent ops allowed, no stagger required
+    if runway_spacing_ft < 2500:
+        # Close parallels - same runway separation applies
+        stagger_required = 0.0  # Use wake/same-runway separation instead
+    elif runway_spacing_ft < 4300:
+        # Dependent operations - 1.0nm diagonal stagger
+        stagger_required = 1.0
+    else:
+        # Independent operations possible - no minimum stagger
+        stagger_required = 0.0
+
+    # Check if diagonal separation is adequate
+    # For dependent ops, need either 1nm diagonal OR vertical separation
+    is_adequate = diagonal_nm >= stagger_required or stagger_required == 0.0
+
+    return DiagonalSeparation(
+        longitudinal_nm=longitudinal_nm,
+        lateral_nm=lateral_nm,
+        diagonal_nm=diagonal_nm,
+        stagger_required_nm=stagger_required,
+        is_adequate=is_adequate,
+        runway_spacing_ft=runway_spacing_ft,
+    )
+
+
+def validate_diagonal_separation(
+    aircraft1: Aircraft,
+    aircraft2: Aircraft,
+    runway_heading: float,
+    runway_spacing_ft: float,
+) -> tuple[bool, Optional[str], DiagonalSeparation]:
+    """
+    Validate diagonal separation for parallel runway operations per 7110.65 3-10-4.
+
+    For dependent parallel approaches (runways 2500-4300ft apart), validates
+    that the required diagonal stagger exists between aircraft.
+
+    Args:
+        aircraft1: First aircraft (typically leader)
+        aircraft2: Second aircraft (typically follower)
+        runway_heading: Runway heading in degrees true
+        runway_spacing_ft: Centerline spacing between runways in feet
+
+    Returns:
+        Tuple of (is_adequate, violation_reason, diagonal_separation)
+    """
+    diag_sep = calculate_diagonal_separation(
+        aircraft1.state.position,
+        aircraft2.state.position,
+        runway_heading,
+        runway_spacing_ft,
+    )
+
+    # Check vertical separation as alternative
+    vertical_sep_ft = abs(
+        aircraft1.state.position.altitude_msl -
+        aircraft2.state.position.altitude_msl
+    )
+
+    # Per 3-10-4: either diagonal separation OR 1000ft vertical
+    if diag_sep.is_adequate:
+        return True, None, diag_sep
+
+    if vertical_sep_ft >= 1000:
+        return True, None, diag_sep
+
+    # Both insufficient
+    violation_reason = (
+        f"Dependent parallel ops require {diag_sep.stagger_required_nm:.1f}nm "
+        f"diagonal OR 1000ft vertical: got {diag_sep.diagonal_nm:.2f}nm diagonal, "
+        f"{vertical_sep_ft:.0f}ft vertical"
+    )
+
+    return False, violation_reason, diag_sep
+
+
+# =============================================================================
+# RVR-DEPENDENT SEPARATION (FAA 7110.65 3-9 / 3-10)
+# =============================================================================
+
+
+class RVRCategory(Enum):
+    """
+    RVR (Runway Visual Range) categories per FAA 7110.65.
+
+    Different RVR conditions affect runway separation requirements.
+    """
+
+    CAT_I = auto()  # RVR >= 2400ft (standard ILS)
+    CAT_II = auto()  # RVR >= 1200ft, < 2400ft
+    CAT_IIIA = auto()  # RVR >= 700ft, < 1200ft
+    CAT_IIIB = auto()  # RVR >= 150ft, < 700ft
+    CAT_IIIC = auto()  # RVR < 150ft (zero visibility)
+    STANDARD = auto()  # RVR >= 4000ft or VFR conditions
+
+
+@dataclass
+class RVRSeparation:
+    """
+    RVR-dependent separation requirements per FAA 7110.65 3-9/3-10.
+    """
+
+    rvr_ft: int  # Current RVR in feet
+    rvr_category: RVRCategory
+    departure_interval_sec: int  # Minimum departure interval
+    arrival_separation_nm: float  # Minimum arrival separation
+    requires_lights: bool  # Whether runway/approach lights required
+    notes: list[str]
+
+
+# RVR thresholds and corresponding requirements per 7110.65 3-9-8
+RVR_THRESHOLDS = {
+    RVRCategory.CAT_IIIC: (0, 150),
+    RVRCategory.CAT_IIIB: (150, 700),
+    RVRCategory.CAT_IIIA: (700, 1200),
+    RVRCategory.CAT_II: (1200, 2400),
+    RVRCategory.CAT_I: (2400, 4000),
+    RVRCategory.STANDARD: (4000, float('inf')),
+}
+
+
+def get_rvr_category(rvr_ft: int) -> RVRCategory:
+    """
+    Determine RVR category from RVR value per FAA 7110.65.
+
+    Args:
+        rvr_ft: Runway Visual Range in feet
+
+    Returns:
+        Corresponding RVRCategory
+    """
+    for category, (min_rvr, max_rvr) in RVR_THRESHOLDS.items():
+        if min_rvr <= rvr_ft < max_rvr:
+            return category
+    return RVRCategory.STANDARD
+
+
+def get_rvr_dependent_separation(
+    rvr_ft: int,
+    leading: Optional[Aircraft] = None,
+    trailing: Optional[Aircraft] = None,
+    is_departure: bool = False,
+) -> RVRSeparation:
+    """
+    Get RVR-dependent separation requirements per FAA 7110.65 3-9/3-10.
+
+    Low visibility operations require increased separation and/or
+    time intervals to ensure safety.
+
+    Args:
+        rvr_ft: Current RVR in feet
+        leading: Leading aircraft (optional, for wake turbulence consideration)
+        trailing: Trailing aircraft (optional)
+        is_departure: Whether this is for departure operations
+
+    Returns:
+        RVRSeparation with applicable requirements
+    """
+    category = get_rvr_category(rvr_ft)
+    notes = []
+
+    # Base separation requirements by category
+    if category == RVRCategory.CAT_IIIC:
+        # Zero visibility - maximum intervals and separation
+        departure_interval = 180  # 3 minutes
+        arrival_separation = 6.0  # 6nm ILS spacing
+        requires_lights = True
+        notes.append("CAT IIIC: zero visibility operations")
+        notes.append("Maximum separation intervals applied")
+
+    elif category == RVRCategory.CAT_IIIB:
+        # Very low visibility
+        departure_interval = 150  # 2.5 minutes
+        arrival_separation = 5.0  # 5nm
+        requires_lights = True
+        notes.append("CAT IIIB: RVR 150-700ft")
+
+    elif category == RVRCategory.CAT_IIIA:
+        departure_interval = 120  # 2 minutes
+        arrival_separation = 4.0  # 4nm
+        requires_lights = True
+        notes.append("CAT IIIA: RVR 700-1200ft")
+
+    elif category == RVRCategory.CAT_II:
+        departure_interval = 90  # 1.5 minutes
+        arrival_separation = 4.0  # 4nm
+        requires_lights = True
+        notes.append("CAT II: RVR 1200-2400ft")
+
+    elif category == RVRCategory.CAT_I:
+        departure_interval = 60  # 1 minute standard
+        arrival_separation = 3.0  # Standard terminal separation
+        requires_lights = True
+        notes.append("CAT I: RVR 2400-4000ft")
+
+    else:  # STANDARD
+        departure_interval = 0  # Wake turbulence only
+        arrival_separation = 3.0  # Standard terminal
+        requires_lights = False
+        notes.append("Standard visibility: RVR >= 4000ft or VFR")
+
+    # Apply wake turbulence adjustments if aircraft provided
+    if leading and trailing and is_departure:
+        wake_interval = WAKE_DEPARTURE_INTERVALS.get(
+            (leading.category, trailing.category), 0
+        )
+        if wake_interval > departure_interval:
+            departure_interval = wake_interval
+            notes.append(f"Wake turbulence interval: {wake_interval}s")
+
+    if leading and trailing and not is_departure:
+        wake_sep = get_wake_separation(leading, trailing)
+        if wake_sep > arrival_separation:
+            arrival_separation = wake_sep
+            notes.append(f"Wake turbulence separation: {wake_sep:.1f}nm")
+
+    return RVRSeparation(
+        rvr_ft=rvr_ft,
+        rvr_category=category,
+        departure_interval_sec=departure_interval,
+        arrival_separation_nm=arrival_separation,
+        requires_lights=requires_lights,
+        notes=notes,
+    )
+
+
+def validate_rvr_separation(
+    rvr_ft: int,
+    actual_interval_sec: Optional[float] = None,
+    actual_separation_nm: Optional[float] = None,
+    leading: Optional[Aircraft] = None,
+    trailing: Optional[Aircraft] = None,
+    is_departure: bool = False,
+) -> tuple[bool, Optional[str]]:
+    """
+    Validate that RVR-dependent separation requirements are met per 7110.65 3-9/3-10.
+
+    Args:
+        rvr_ft: Current RVR in feet
+        actual_interval_sec: Actual departure interval (for departures)
+        actual_separation_nm: Actual separation distance (for arrivals)
+        leading: Leading aircraft
+        trailing: Trailing aircraft
+        is_departure: Whether this is for departure operations
+
+    Returns:
+        Tuple of (is_adequate, violation_reason)
+    """
+    req = get_rvr_dependent_separation(
+        rvr_ft, leading, trailing, is_departure
+    )
+
+    if is_departure and actual_interval_sec is not None:
+        if actual_interval_sec < req.departure_interval_sec:
+            return False, (
+                f"RVR {rvr_ft}ft ({req.rvr_category.name}) requires "
+                f"{req.departure_interval_sec}s departure interval: "
+                f"got {actual_interval_sec:.0f}s"
+            )
+
+    if not is_departure and actual_separation_nm is not None:
+        if actual_separation_nm < req.arrival_separation_nm:
+            return False, (
+                f"RVR {rvr_ft}ft ({req.rvr_category.name}) requires "
+                f"{req.arrival_separation_nm:.1f}nm arrival separation: "
+                f"got {actual_separation_nm:.2f}nm"
+            )
+
+    return True, None

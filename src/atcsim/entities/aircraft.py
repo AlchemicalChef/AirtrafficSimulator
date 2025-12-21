@@ -364,6 +364,9 @@ class Aircraft:
     cleared_approach: Optional[str] = None  # Approach procedure ID
     cleared_runway: Optional[str] = None
 
+    # Equipment capabilities
+    rvsm_equipped: bool = True  # RVSM-equipped per FAA 7110.65 5-5-4c (default True for modern aircraft)
+
     # Timing
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

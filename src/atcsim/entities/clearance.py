@@ -68,6 +68,10 @@ class ClearanceType(Enum):
     APPROACH = auto()  # Cleared approach
     VISUAL_APPROACH = auto()  # Cleared visual approach
     CONTACT_APPROACH = auto()  # Cleared contact approach
+    CIRCLE_TO_LAND = auto()  # Circle to land (FAA 7110.65 5-4-24)
+
+    # Special VFR (FAA 7110.65 5-4-8)
+    SPECIAL_VFR = auto()  # Special VFR clearance
 
     # Holding
     HOLD = auto()  # Hold at fix
@@ -144,6 +148,10 @@ class Clearance:
     taxi_route: Optional[list[str]] = None  # ["A", "K", "Hold short 13R"]
     taxi_restrictions: Optional[list[str]] = None
 
+    # Runway crossing per FAA 7110.65 3-10-9
+    crossing_runway: Optional[str] = None  # Runway being crossed
+    crossing_point: Optional[str] = None  # Taxiway/intersection for crossing
+
     # Squawk
     squawk_code: Optional[str] = None
 
@@ -158,6 +166,166 @@ class Clearance:
     # Amendments
     amends_clearance_id: Optional[str] = None
     amended_by_clearance_id: Optional[str] = None
+
+    # Additional clearance data per FAA 7110.65 3-1-2
+    void_time: Optional[datetime] = None  # Clearance void if not airborne by this time
+    flight_plan_id: Optional[str] = None  # Associated flight plan reference
+    departure_frequency: Optional[str] = None  # Departure control frequency
+
+    def validate_speed_restriction(
+        self, current_altitude_ft: int = 0, in_class_b_c_d: bool = False
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Validate speed restriction per FAR 91.117.
+
+        Per FAR 91.117:
+        - Maximum 250 KIAS below 10,000 feet MSL
+        - Maximum 200 KIAS in Class B/C/D airspace below 2,500 feet AGL
+          within 4 nautical miles of primary airport
+
+        Args:
+            current_altitude_ft: Current altitude in feet MSL
+            in_class_b_c_d: Whether in Class B, C, or D airspace
+
+        Returns:
+            Tuple of (is_valid, violation_message)
+        """
+        if self.speed is None:
+            return True, None
+
+        # Check 250kt limit below 10,000ft MSL
+        if current_altitude_ft < 10000 and self.speed > 250:
+            return False, (
+                f"Speed {self.speed}kt exceeds 250kt limit below 10,000ft "
+                f"(FAR 91.117)"
+            )
+
+        # Check 200kt limit in Class B/C/D below 2,500ft AGL
+        if in_class_b_c_d and current_altitude_ft < 2500 and self.speed > 200:
+            return False, (
+                f"Speed {self.speed}kt exceeds 200kt limit in Class B/C/D "
+                f"airspace below 2,500ft AGL (FAR 91.117)"
+            )
+
+        return True, None
+
+    def check_void_time(self) -> tuple[bool, Optional[str]]:
+        """
+        Check if clearance is still valid per void time (FAA 7110.65 3-1-5).
+
+        IFR clearances may include a void time - if the aircraft is not
+        airborne by this time, the clearance is automatically cancelled.
+
+        Returns:
+            Tuple of (is_valid, reason_if_expired)
+        """
+        if self.void_time is None:
+            return True, None
+
+        now = datetime.now(timezone.utc)
+        if now > self.void_time:
+            return False, (
+                f"Clearance void time {self.void_time.strftime('%H%MZ')} "
+                f"has expired. Clearance is cancelled per FAA 7110.65 3-1-5."
+            )
+
+        return True, None
+
+    def check_efc_time(self) -> tuple[bool, Optional[str]]:
+        """
+        Check Expect Further Clearance (EFC) time for holds (FAA 7110.65 4-6).
+
+        When aircraft is in holding, the EFC time represents when they should
+        expect to receive further clearance. If past EFC without new clearance,
+        this indicates a potential issue.
+
+        Returns:
+            Tuple of (efc_passed, message)
+        """
+        if self.clearance_type != ClearanceType.HOLD:
+            return False, None
+
+        if self.expect_further_clearance is None:
+            return False, "No EFC time assigned for hold - required per FAA 7110.65 4-6"
+
+        now = datetime.now(timezone.utc)
+        if now > self.expect_further_clearance:
+            return True, (
+                f"EFC time {self.expect_further_clearance.strftime('%H%MZ')} "
+                f"has passed. Controller must issue new clearance."
+            )
+
+        return False, None
+
+    def validate_craft_components(self) -> tuple[bool, list[str]]:
+        """
+        Validate CRAFT components for IFR clearance per FAA 7110.65 3-1-2.
+
+        CRAFT = Clearance limit, Route, Altitude, Frequency, Transponder
+
+        This validation only applies to IFR_CLEARANCE type. Other clearance
+        types have different required components.
+
+        Returns:
+            Tuple of (is_valid, list of missing components)
+        """
+        # CRAFT validation only applies to full IFR clearances
+        if self.clearance_type != ClearanceType.IFR_CLEARANCE:
+            return True, []
+
+        missing = []
+
+        # C - Clearance limit (destination or fix)
+        if not self.fix and not self.route:
+            missing.append("Clearance limit (destination/fix)")
+
+        # R - Route (can be "as filed" if route exists, or explicit route)
+        # Having either a fix (direct) or a route satisfies this
+        if not self.route and not self.fix:
+            missing.append("Route")
+
+        # A - Altitude (initial or expected)
+        if self.altitude is None or self.altitude == 0:
+            missing.append("Altitude assignment")
+
+        # F - Frequency (departure frequency)
+        # Can be in departure_frequency field or general frequency field
+        if not self.departure_frequency and not self.frequency:
+            missing.append("Departure frequency")
+
+        # T - Transponder (squawk code)
+        if not self.squawk_code:
+            missing.append("Transponder code (squawk)")
+
+        is_valid = len(missing) == 0
+
+        if not is_valid:
+            logger.debug(
+                f"CRAFT validation failed for {self.aircraft_callsign}: "
+                f"missing {missing}"
+            )
+
+        return is_valid, missing
+
+    def issue_with_craft_validation(self) -> tuple[bool, list[str]]:
+        """
+        Validate CRAFT components before issuing clearance.
+
+        Per FAA 7110.65 3-1-2, IFR clearances must contain all CRAFT
+        components. This method validates and logs any issues.
+
+        Returns:
+            Tuple of (is_valid, list of missing components)
+        """
+        is_valid, missing = self.validate_craft_components()
+
+        if not is_valid:
+            logger.warning(
+                f"IFR clearance for {self.aircraft_callsign} missing CRAFT "
+                f"components: {', '.join(missing)}"
+            )
+
+        return is_valid, missing
 
     def mark_read_back(self, correct: bool = True) -> None:
         """Mark the clearance as read back."""
@@ -226,6 +394,34 @@ class Clearance:
             if self.runway:
                 parts.append(f"runway {self.runway}")
 
+        elif self.clearance_type == ClearanceType.VISUAL_APPROACH:
+            # FAA 7110.65 5-4-23: Visual approach clearance
+            parts.append("cleared visual approach")
+            if self.runway:
+                parts.append(f"runway {self.runway}")
+            # If following traffic
+            if hasattr(self, 'preceding_traffic') and self.preceding_traffic:
+                parts.append(f"follow {self.preceding_traffic}")
+
+        elif self.clearance_type == ClearanceType.CIRCLE_TO_LAND:
+            # FAA 7110.65 5-4-24: Circle-to-land approach
+            parts.append(f"cleared {self.approach} approach")
+            if self.runway:
+                parts.append(f"circle to land runway {self.runway}")
+            else:
+                parts.append("circle to land")
+
+        elif self.clearance_type == ClearanceType.SPECIAL_VFR:
+            # FAA 7110.65 5-4-8: Special VFR clearance
+            parts.append("cleared to operate special VFR")
+            if hasattr(self, 'special_vfr_destination') and self.special_vfr_destination:
+                parts.append(f"to {self.special_vfr_destination}")
+            if self.altitude:
+                parts.append(f"maintain special VFR at or below {self._format_altitude(self.altitude)}")
+            # Night SVFR requires instrument rating
+            if hasattr(self, 'is_night_svfr') and self.is_night_svfr:
+                parts.append("night operations require instrument rating")
+
         elif self.clearance_type == ClearanceType.HOLD:
             parts.append(f"hold {self.hold_direction} at {self.hold_fix}")
             parts.append(f"as published" if not self.hold_inbound_course else
@@ -239,6 +435,22 @@ class Clearance:
                 parts.append(f"taxi to {self.runway} via {route_str}")
             else:
                 parts.append(f"taxi to {self.runway}")
+
+        elif self.clearance_type == ClearanceType.CROSS_RUNWAY:
+            # FAA 7110.65 3-10-9: Runway crossing clearance
+            rwy = self.crossing_runway or self.runway
+            if self.crossing_point:
+                parts.append(f"cross runway {rwy} at {self.crossing_point}")
+            else:
+                parts.append(f"cross runway {rwy}")
+            # Add altitude restriction if applicable (for intersection departures)
+            if self.altitude:
+                parts.append(f"maintain {self._format_altitude(self.altitude)} or below until past")
+
+        elif self.clearance_type == ClearanceType.HOLD_SHORT:
+            # Hold short of runway
+            rwy = self.crossing_runway or self.runway
+            parts.append(f"hold short of runway {rwy}")
 
         elif self.clearance_type == ClearanceType.CONTACT:
             parts.append(f"contact {self.issued_by} {self.frequency}")

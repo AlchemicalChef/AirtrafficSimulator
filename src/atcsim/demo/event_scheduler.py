@@ -41,6 +41,14 @@ class DemoEventType(Enum):
     SIGMET_ISSUED = auto()          # SIGMET issued
     IFR_CONDITIONS = auto()         # IFR conditions begin
     VFR_RESTORED = auto()           # VFR conditions restored
+    VMC_TO_IMC = auto()             # VMC to IMC transition (7110.65 5-4-9)
+    IMC_TO_VMC = auto()             # IMC to VMC transition
+
+    # Low Visibility Operations (FAA 7110.65 3-9/3-10)
+    LOW_RVR = auto()                # RVR below CAT I minimums
+    RVR_CAT_II = auto()             # CAT II conditions (1200-2400ft RVR)
+    RVR_CAT_III = auto()            # CAT III conditions (<1200ft RVR)
+    RVR_IMPROVING = auto()          # RVR improving
 
     # Flow control events
     GROUND_STOP = auto()            # Ground stop initiated
@@ -58,6 +66,11 @@ class DemoEventType(Enum):
     MECHANICAL_RETURN = auto()      # Air return for mechanical
     MEDICAL_DIVERT = auto()         # Medical emergency divert
     CREW_DUTY_ISSUE = auto()        # Crew legality problem
+
+    # Emergency events (FAA 7110.65 Chapter 10)
+    LOST_COMMS = auto()             # Lost communications - squawk 7600 (10-6)
+    MEDICAL_EMERGENCY = auto()      # Medical emergency - MEDEVAC (10-4)
+    FUEL_EMERGENCY = auto()         # Minimum fuel / emergency fuel
 
     # Crew events
     CREW_CHANGE = auto()            # Crew swap
@@ -216,6 +229,14 @@ class DemoEventScheduler:
         )
 
         self._schedule(
+            DemoEventType.LOW_RVR,
+            scheduled_seconds=98 * 60,  # T+98min
+            phase=EventPhase.WEATHER,
+            description="RVR dropping below CAT I minimums",
+            data={"rvr_ft": 2000, "category": "CAT_I"},
+        )
+
+        self._schedule(
             DemoEventType.GROUND_STOP,
             scheduled_seconds=100 * 60,  # T+100min
             phase=EventPhase.WEATHER,
@@ -224,11 +245,27 @@ class DemoEventScheduler:
         )
 
         self._schedule(
+            DemoEventType.RVR_CAT_II,
+            scheduled_seconds=102 * 60,  # T+102min
+            phase=EventPhase.WEATHER,
+            description="RVR CAT II conditions",
+            data={"rvr_ft": 1500, "category": "CAT_II", "separation_nm": 4.0},
+        )
+
+        self._schedule(
             DemoEventType.DELAY_CASCADING,
             scheduled_seconds=105 * 60,  # T+105min
             phase=EventPhase.WEATHER,
             description="Delays propagating through system",
             data={"average_delay_minutes": 25},
+        )
+
+        self._schedule(
+            DemoEventType.VMC_TO_IMC,
+            scheduled_seconds=108 * 60,  # T+108min
+            phase=EventPhase.WEATHER,
+            description="VMC to IMC transition in progress",
+            data={"ceiling_ft": 500, "visibility_sm": 1.5},
         )
 
         self._schedule(
@@ -275,10 +312,38 @@ class DemoEventScheduler:
         )
 
         self._schedule(
-            DemoEventType.MEDICAL_DIVERT,
+            DemoEventType.LOST_COMMS,
+            scheduled_seconds=150 * 60,  # T+150min
+            phase=EventPhase.IROPS,
+            description="Lost communications - squawk 7600",
+            data={
+                "callsign": "DAL321",
+                "squawk": "7600",
+                "last_altitude": 35000,
+                "last_route": ["MERIT", "J80", "LAX"],
+                "clearance_limit": "LAX",
+            },
+        )
+
+        self._schedule(
+            DemoEventType.MEDICAL_EMERGENCY,
             scheduled_seconds=155 * 60,  # T+155min
             phase=EventPhase.IROPS,
-            description="Medical emergency - divert to EWR",
+            description="Medical emergency - MEDEVAC priority",
+            data={
+                "callsign": "UAL456",
+                "is_medevac": True,
+                "patient_condition": "CRITICAL",
+                "divert_to": "KEWR",
+                "requires_priority": True,
+            },
+        )
+
+        self._schedule(
+            DemoEventType.MEDICAL_DIVERT,
+            scheduled_seconds=158 * 60,  # T+158min
+            phase=EventPhase.IROPS,
+            description="Medical emergency divert in progress",
             data={"callsign": "UAL456", "divert_to": "KEWR"},
         )
 
@@ -310,11 +375,27 @@ class DemoEventScheduler:
         )
 
         self._schedule(
+            DemoEventType.RVR_IMPROVING,
+            scheduled_seconds=188 * 60,  # T+188min
+            phase=EventPhase.RECOVERY,
+            description="RVR improving above CAT I",
+            data={"rvr_ft": 3500, "category": "CAT_I"},
+        )
+
+        self._schedule(
             DemoEventType.VFR_RESTORED,
             scheduled_seconds=190 * 60,  # T+190min
             phase=EventPhase.RECOVERY,
             description="VFR conditions restored",
             data={"ceiling_ft": 4500, "visibility_sm": 8},
+        )
+
+        self._schedule(
+            DemoEventType.IMC_TO_VMC,
+            scheduled_seconds=192 * 60,  # T+192min
+            phase=EventPhase.RECOVERY,
+            description="IMC to VMC transition complete",
+            data={"ceiling_ft": 5000, "visibility_sm": 10},
         )
 
         self._schedule(

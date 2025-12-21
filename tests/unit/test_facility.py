@@ -597,3 +597,77 @@ class TestFactoryFunctions:
         assert "32" in center.sectors  # Sparta High
         assert "56" in center.sectors  # Kennedy High
         assert "17" in center.sectors  # Hampton High
+
+
+# =============================================================================
+# Radar Availability Tests (FAA 7110.65 Chapter 6)
+# =============================================================================
+
+
+class TestRadarAvailability:
+    """Tests for radar availability tracking per FAA 7110.65 Chapter 6."""
+
+    def test_radar_available_by_default(self):
+        """Radar should be available by default."""
+        facility = ATCFacility(identifier="TEST")
+        assert facility.radar_available is True
+        assert facility.is_radar_operational() is True
+        assert facility.radar_failure_time is None
+
+    def test_set_radar_failure(self):
+        """Should mark radar as failed."""
+        facility = ATCFacility(identifier="TEST")
+
+        facility.set_radar_failure()
+
+        assert facility.radar_available is False
+        assert facility.is_radar_operational() is False
+        assert facility.radar_failure_time is not None
+
+    def test_restore_radar(self):
+        """Should restore radar after failure."""
+        facility = ATCFacility(identifier="TEST")
+        facility.set_radar_failure()
+
+        facility.restore_radar()
+
+        assert facility.radar_available is True
+        assert facility.is_radar_operational() is True
+        assert facility.radar_failure_time is None
+
+    def test_radar_failure_time_recorded(self):
+        """Should record time of radar failure."""
+        from datetime import datetime
+
+        facility = ATCFacility(identifier="TEST")
+        before = datetime.now()
+
+        facility.set_radar_failure()
+
+        after = datetime.now()
+        assert facility.radar_failure_time is not None
+        assert before <= facility.radar_failure_time <= after
+
+    def test_tower_radar_tracking(self, jfk_tower):
+        """Tower should track radar availability."""
+        assert jfk_tower.is_radar_operational() is True
+
+        jfk_tower.set_radar_failure()
+        assert jfk_tower.is_radar_operational() is False
+
+        jfk_tower.restore_radar()
+        assert jfk_tower.is_radar_operational() is True
+
+    def test_tracon_radar_tracking(self, n90_tracon):
+        """TRACON should track radar availability."""
+        assert n90_tracon.is_radar_operational() is True
+
+        n90_tracon.set_radar_failure()
+        assert n90_tracon.is_radar_operational() is False
+
+    def test_center_radar_tracking(self, zny_center):
+        """Center should track radar availability."""
+        assert zny_center.is_radar_operational() is True
+
+        zny_center.set_radar_failure()
+        assert zny_center.is_radar_operational() is False

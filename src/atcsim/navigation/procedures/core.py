@@ -280,3 +280,106 @@ class Approach(Procedure):
             ApproachType.ILS_CAT_II,
             ApproachType.ILS_CAT_III,
         )
+
+    @property
+    def is_visual(self) -> bool:
+        """Check if this is a visual approach."""
+        return self.approach_type == ApproachType.VISUAL
+
+
+@dataclass
+class VisualApproach(Approach):
+    """
+    Visual approach per FAA 7110.65 5-4-23.
+
+    A visual approach may be issued when:
+    - Airport is reporting ceiling >= 1000ft and visibility >= 3SM
+    - Pilot has airport or preceding aircraft in sight
+    - ATC provides separation until pilot reports traffic/runway in sight
+
+    Unlike instrument approaches, visual approaches have no published
+    minimums and require the pilot to maintain visual contact.
+    """
+
+    # Visual approach specific requirements
+    ceiling_required_ft: int = 1000  # Minimum ceiling for visual
+    visibility_required_sm: float = 3.0  # Minimum visibility in statute miles
+    requires_runway_in_sight: bool = True  # Pilot must report runway in sight
+    requires_traffic_in_sight: bool = False  # If following traffic
+
+    # Traffic to follow (if applicable)
+    preceding_traffic: Optional[str] = None  # Callsign to follow
+
+    def __post_init__(self):
+        self.procedure_type = ProcedureType.APPROACH
+        self.approach_type = ApproachType.VISUAL
+        # Visual approaches have no decision altitude
+        self.decision_altitude = None
+        self.minimum_descent_altitude = None
+
+    def check_weather_requirements(
+        self,
+        ceiling_ft: int,
+        visibility_sm: float,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Check if weather meets visual approach requirements per 5-4-23.
+
+        Args:
+            ceiling_ft: Reported ceiling in feet
+            visibility_sm: Reported visibility in statute miles
+
+        Returns:
+            Tuple of (meets_requirements, reason_if_not)
+        """
+        if ceiling_ft < self.ceiling_required_ft:
+            return False, f"Ceiling {ceiling_ft}ft below minimum {self.ceiling_required_ft}ft"
+
+        if visibility_sm < self.visibility_required_sm:
+            return False, f"Visibility {visibility_sm}SM below minimum {self.visibility_required_sm}SM"
+
+        return True, None
+
+    @property
+    def is_precision(self) -> bool:
+        """Visual approaches are never precision."""
+        return False
+
+    @property
+    def is_visual(self) -> bool:
+        """Check if this is a visual approach."""
+        return True
+
+
+def create_visual_approach(
+    airport_icao: str,
+    runway: str,
+    ceiling_ft: int = 1000,
+    visibility_sm: float = 3.0,
+    preceding_traffic: Optional[str] = None,
+) -> VisualApproach:
+    """
+    Create a visual approach clearance per FAA 7110.65 5-4-23.
+
+    Args:
+        airport_icao: Airport ICAO code
+        runway: Runway designator
+        ceiling_ft: Current ceiling in feet (for validation)
+        visibility_sm: Current visibility in SM (for validation)
+        preceding_traffic: Callsign of traffic to follow (if applicable)
+
+    Returns:
+        VisualApproach procedure instance
+    """
+    approach = VisualApproach(
+        identifier=f"VISUAL{runway}",
+        name=f"Visual Approach Runway {runway}",
+        airport_icao=airport_icao,
+        runway=runway,
+        ceiling_required_ft=ceiling_ft,
+        visibility_required_sm=visibility_sm,
+        preceding_traffic=preceding_traffic,
+        requires_traffic_in_sight=preceding_traffic is not None,
+    )
+
+    return approach

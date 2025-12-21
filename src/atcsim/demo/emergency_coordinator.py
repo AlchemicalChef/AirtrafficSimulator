@@ -8,6 +8,10 @@ Coordinates ATC response to emergencies including:
 - Communication with affected aircraft
 - Redirecting emergency aircraft towards nearest airport
 - Auto-issuing landing clearances for emergency aircraft
+- Lost communications handling per FAA 7110.65 10-6
+- Medical emergency / MEDEVAC per FAA 7110.65 10-4
+- VMC/IMC transition handling per FAA 7110.65 5-4-9
+- RVR-dependent separation per FAA 7110.65 3-9/3-10
 """
 
 from __future__ import annotations
@@ -19,6 +23,21 @@ from datetime import datetime, timezone
 from typing import TYPE_CHECKING, Optional, Callable
 
 from atcsim.entities.aircraft import FlightPhase
+from atcsim.atc.emergency import (
+    handle_lost_comms,
+    handle_medical_emergency,
+    handle_vmc_to_imc_transition,
+    determine_weather_clearance_type,
+    LostCommsStatus,
+    MedicalEmergencyInfo,
+    WeatherTransitionStatus,
+)
+from atcsim.atc.separation import (
+    get_rvr_dependent_separation,
+    get_rvr_category,
+    RVRCategory,
+    RVRSeparation,
+)
 
 if TYPE_CHECKING:
     from atcsim.entities.aircraft import Aircraft
@@ -172,6 +191,19 @@ class EmergencyCoordinator:
 
     # Pilot agents by callsign for communication (optional)
     pilot_agents: dict[str, "PilotAgent"] = field(default_factory=dict)
+
+    # Lost communications tracking (FAA 7110.65 10-6)
+    lost_comms_aircraft: dict[str, LostCommsStatus] = field(default_factory=dict)
+
+    # Medical emergency tracking (FAA 7110.65 10-4)
+    medical_emergencies: dict[str, MedicalEmergencyInfo] = field(default_factory=dict)
+
+    # Weather transition tracking (FAA 7110.65 5-4-9)
+    weather_transitions: dict[str, WeatherTransitionStatus] = field(default_factory=dict)
+
+    # Current RVR conditions for separation (FAA 7110.65 3-9/3-10)
+    current_rvr_ft: int = 6000  # Default: good visibility
+    current_rvr_separation: Optional[RVRSeparation] = None
 
     def __post_init__(self):
         # Connect to emergency manager if provided
@@ -967,3 +999,289 @@ class EmergencyCoordinator:
     def get_recent_instructions(self, count: int = 10) -> list[ATCInstruction]:
         """Get recent ATC instructions."""
         return self.instructions[-count:]
+
+    # =========================================================================
+    # FAA 7110.65 COMPLIANCE METHODS
+    # =========================================================================
+
+    def handle_lost_communications(
+        self,
+        callsign: str,
+        last_altitude: int,
+        last_route: list[str],
+        clearance_limit: str,
+        sim_time: float,
+        efc_time: Optional[datetime] = None,
+    ) -> LostCommsStatus:
+        """
+        Handle lost communications per FAA 7110.65 10-6.
+
+        When an aircraft squawks 7600 (lost comms), controllers must:
+        1. Attempt contact on all frequencies
+        2. Clear airspace along expected route
+        3. Expect pilot to follow FAR 91.185 (last assigned, expected, filed)
+
+        Args:
+            callsign: Aircraft callsign
+            last_altitude: Last assigned altitude
+            last_route: Last assigned route
+            clearance_limit: Clearance limit (destination or fix)
+            sim_time: Current simulation time
+            efc_time: Expected further clearance time (if in hold)
+
+        Returns:
+            LostCommsStatus with expected routing
+        """
+        status = handle_lost_comms(
+            callsign=callsign,
+            last_altitude=last_altitude,
+            last_route=last_route,
+            clearance_limit=clearance_limit,
+            efc_time=efc_time,
+        )
+
+        # Track the lost comms aircraft
+        self.lost_comms_aircraft[callsign] = status
+
+        # Issue instruction to clear airspace along expected route
+        timestamp = self._format_time(sim_time)
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=(
+                f"LOST COMMUNICATIONS PROCEDURES IN EFFECT. "
+                f"Expecting {callsign} to proceed via {', '.join(status.expected_route)} "
+                f"at {status.expected_altitude}ft per FAR 91.185."
+            ),
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="EMERGENCY",
+        )
+
+        self.instructions.append(instruction)
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.warning(f"Lost comms: {callsign} - expecting route {status.expected_route}")
+        return status
+
+    def handle_medevac_emergency(
+        self,
+        callsign: str,
+        patient_condition: str,
+        patient_count: int,
+        destination_facility: str,
+        sim_time: float,
+    ) -> MedicalEmergencyInfo:
+        """
+        Handle medical emergency / MEDEVAC per FAA 7110.65 10-4.
+
+        Medical emergencies receive priority handling:
+        1. MEDEVAC/LIFEGUARD call signs get priority
+        2. Direct routing to appropriate medical facility
+        3. Coordination with airport emergency services
+
+        Args:
+            callsign: Aircraft callsign
+            patient_condition: Patient condition description
+            patient_count: Number of patients
+            destination_facility: Destination medical facility
+            sim_time: Current simulation time
+
+        Returns:
+            MedicalEmergencyInfo with coordination details
+        """
+        info = handle_medical_emergency(
+            callsign=callsign,
+            patient_condition=patient_condition,
+            patient_count=patient_count,
+            destination_facility=destination_facility,
+        )
+
+        # Track medical emergency
+        self.medical_emergencies[callsign] = info
+
+        # Issue priority handling instruction
+        timestamp = self._format_time(sim_time)
+        priority_text = "MEDEVAC" if info.is_medevac else "LIFEGUARD" if info.is_lifeguard else "MEDICAL PRIORITY"
+
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=(
+                f"{priority_text}, {callsign}, priority handling approved. "
+                f"Direct {destination_facility}. "
+                f"Emergency services notified. "
+                f"Report souls and fuel when able."
+            ),
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="EMERGENCY",
+        )
+
+        self.instructions.append(instruction)
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Medical emergency: {callsign} - {priority_text} to {destination_facility}")
+        return info
+
+    def handle_weather_transition(
+        self,
+        callsign: str,
+        ceiling_ft: int,
+        visibility_sm: float,
+        ifr_capable: bool,
+        ifr_current: bool,
+        in_class_b_c_d_e: bool,
+        is_night: bool,
+        sim_time: float,
+    ) -> WeatherTransitionStatus:
+        """
+        Handle VMC to IMC transition per FAA 7110.65 5-4-9.
+
+        When weather transitions from VMC to IMC:
+        1. VFR aircraft may need assistance
+        2. Special VFR may be required
+        3. IFR clearances should be offered
+
+        Args:
+            callsign: Aircraft callsign
+            ceiling_ft: Current ceiling in feet
+            visibility_sm: Current visibility in statute miles
+            ifr_capable: Whether aircraft is IFR capable
+            ifr_current: Whether pilot is IFR current
+            in_class_b_c_d_e: Whether in controlled airspace
+            is_night: Whether it is nighttime
+            sim_time: Current simulation time
+
+        Returns:
+            WeatherTransitionStatus with recommended clearance type
+        """
+        status = handle_vmc_to_imc_transition(
+            callsign=callsign,
+            ceiling_ft=ceiling_ft,
+            visibility_sm=visibility_sm,
+            ifr_capable=ifr_capable,
+            ifr_current=ifr_current,
+        )
+
+        # Determine recommended clearance type
+        clearance_type = determine_weather_clearance_type(
+            status, in_class_b_c_d_e, is_night
+        )
+
+        # Track weather transition
+        self.weather_transitions[callsign] = status
+
+        # Issue advisory
+        timestamp = self._format_time(sim_time)
+
+        if status.needs_assistance:
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction=(
+                    f"WEATHER ADVISORY: Conditions deteriorating. "
+                    f"Ceiling {ceiling_ft}ft, visibility {visibility_sm}SM. "
+                    f"{clearance_type} recommended. Advise intentions."
+                ),
+                frequency="121.5",
+                timestamp=timestamp,
+                priority="URGENT",
+            )
+        else:
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction=(
+                    f"WEATHER UPDATE: Ceiling {ceiling_ft}ft, visibility {visibility_sm}SM. "
+                    f"Current conditions: {status.current_conditions}."
+                ),
+                frequency="121.5",
+                timestamp=timestamp,
+                priority="NORMAL",
+            )
+
+        self.instructions.append(instruction)
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Weather transition: {callsign} - {status.current_conditions}, recommending {clearance_type}")
+        return status
+
+    def update_rvr_conditions(
+        self,
+        rvr_ft: int,
+        sim_time: float,
+    ) -> RVRSeparation:
+        """
+        Update RVR conditions and separation requirements per FAA 7110.65 3-9/3-10.
+
+        Low visibility operations require increased separation:
+        - CAT I (2400-4000ft): Standard separation
+        - CAT II (1200-2400ft): 4nm arrival, 90s departure
+        - CAT III (<1200ft): 5-6nm arrival, 120-180s departure
+
+        Args:
+            rvr_ft: Current RVR in feet
+            sim_time: Current simulation time
+
+        Returns:
+            RVRSeparation with applicable requirements
+        """
+        self.current_rvr_ft = rvr_ft
+        self.current_rvr_separation = get_rvr_dependent_separation(rvr_ft)
+
+        category = get_rvr_category(rvr_ft)
+
+        # Log RVR change
+        timestamp = self._format_time(sim_time)
+
+        if category in (RVRCategory.CAT_II, RVRCategory.CAT_IIIA, RVRCategory.CAT_IIIB, RVRCategory.CAT_IIIC):
+            logger.warning(
+                f"RVR {rvr_ft}ft ({category.name}): "
+                f"Arrival sep {self.current_rvr_separation.arrival_separation_nm}nm, "
+                f"Departure interval {self.current_rvr_separation.departure_interval_sec}s"
+            )
+        else:
+            logger.info(f"RVR {rvr_ft}ft ({category.name}): Standard separation")
+
+        return self.current_rvr_separation
+
+    def get_current_separation_requirement(
+        self,
+        is_departure: bool = False,
+    ) -> tuple[float, int]:
+        """
+        Get current separation requirement based on RVR.
+
+        Args:
+            is_departure: Whether this is for departure operations
+
+        Returns:
+            Tuple of (separation_nm for arrivals, interval_sec for departures)
+        """
+        if self.current_rvr_separation is None:
+            self.current_rvr_separation = get_rvr_dependent_separation(self.current_rvr_ft)
+
+        return (
+            self.current_rvr_separation.arrival_separation_nm,
+            self.current_rvr_separation.departure_interval_sec,
+        )
+
+    def get_lost_comms_status(self, callsign: str) -> Optional[LostCommsStatus]:
+        """Get lost communications status for an aircraft."""
+        return self.lost_comms_aircraft.get(callsign)
+
+    def get_medical_emergency_info(self, callsign: str) -> Optional[MedicalEmergencyInfo]:
+        """Get medical emergency info for an aircraft."""
+        return self.medical_emergencies.get(callsign)
+
+    def clear_lost_comms(self, callsign: str) -> None:
+        """Clear lost communications status when communications restored."""
+        if callsign in self.lost_comms_aircraft:
+            del self.lost_comms_aircraft[callsign]
+            logger.info(f"Communications restored: {callsign}")
+
+    def clear_medical_emergency(self, callsign: str) -> None:
+        """Clear medical emergency when resolved."""
+        if callsign in self.medical_emergencies:
+            del self.medical_emergencies[callsign]
+            logger.info(f"Medical emergency resolved: {callsign}")

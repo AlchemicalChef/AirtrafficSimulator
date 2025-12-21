@@ -35,12 +35,14 @@ from atcsim.tui.panels import (
     create_validation_panel,
     create_side_panels,
     create_emergency_comms_panel,
+    create_faa_compliance_panel,
     MetricsSnapshot,
     EmergencyComm,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
 from atcsim.demo.emergency_coordinator import EmergencyCoordinator, ATCInstruction
+from atcsim.demo.event_scheduler import DemoEventType
 
 if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
@@ -255,6 +257,7 @@ class ATCSimTUI:
             controllers=self.controllers,
             crew_scheduler=self.crew_scheduler,
             turnaround_manager=self.turnaround_manager,
+            validation=self.validation,
         )
 
     def _format_sim_time(self, elapsed_seconds: float) -> str:
@@ -722,6 +725,12 @@ class ATCSimTUI:
         """
         Check for and log demo events.
 
+        Handles new FAA compliance event types:
+        - RVR conditions (LOW_RVR, RVR_CAT_II, RVR_CAT_III, RVR_IMPROVING)
+        - Lost communications (LOST_COMMS)
+        - Medical emergencies (MEDICAL_EMERGENCY)
+        - Weather transitions (VMC_TO_IMC, IMC_TO_VMC)
+
         Args:
             elapsed_seconds: Current elapsed simulation time
         """
@@ -731,10 +740,148 @@ class ATCSimTUI:
         # Get triggered events
         triggered = self.event_scheduler.check_and_trigger(elapsed_seconds)
         for event in triggered:
+            # Determine severity based on event type
+            severity = "INFO"
+            if "GROUND_STOP" in event.event_type.name:
+                severity = "WARNING"
+            elif event.event_type in (
+                DemoEventType.LOST_COMMS,
+                DemoEventType.MEDICAL_EMERGENCY,
+                DemoEventType.FUEL_EMERGENCY,
+            ):
+                severity = "CRITICAL"
+            elif event.event_type in (
+                DemoEventType.LOW_RVR,
+                DemoEventType.RVR_CAT_II,
+                DemoEventType.RVR_CAT_III,
+                DemoEventType.VMC_TO_IMC,
+            ):
+                severity = "WARNING"
+
+            # Log to event adapter
             self.event_adapter.on_system_event(
                 f"[{event.event_type.name}] {event.description}",
-                severity="WARNING" if "GROUND_STOP" in event.event_type.name else "INFO",
+                severity=severity,
             )
+
+            # Handle specific event types with emergency coordinator
+            self._handle_faa_event(event, elapsed_seconds)
+
+    def _handle_faa_event(self, event: Any, elapsed_seconds: float) -> None:
+        """
+        Handle FAA compliance events by invoking emergency coordinator methods.
+
+        Args:
+            event: Demo event from scheduler
+            elapsed_seconds: Current elapsed simulation time
+        """
+        event_type = event.event_type
+        data = event.data or {}
+
+        # RVR conditions - update separation requirements
+        if event_type in (
+            DemoEventType.LOW_RVR,
+            DemoEventType.RVR_CAT_II,
+            DemoEventType.RVR_CAT_III,
+            DemoEventType.RVR_IMPROVING,
+        ):
+            rvr_ft = data.get("rvr_ft", 6000)
+            rvr_sep = self.emergency_coordinator.update_rvr_conditions(
+                rvr_ft, elapsed_seconds
+            )
+
+            # Record in validation if available
+            if self.validation:
+                self.validation.record_separation_check("RVR", is_violation=False)
+
+            # Add RVR advisory to emergency comms
+            timestamp = self._format_sim_time(elapsed_seconds)
+            category = data.get("category", "STANDARD")
+            self._emergency_comms.append(EmergencyComm(
+                timestamp=timestamp,
+                sender="ATC",
+                callsign="ALL",
+                message=f"ATIS UPDATE: RVR {rvr_ft}ft, {category} operations in effect",
+                frequency="ATIS",
+            ))
+
+        # Lost communications
+        elif event_type == DemoEventType.LOST_COMMS:
+            callsign = data.get("callsign", "UNKNOWN")
+            last_altitude = data.get("last_altitude", 0)
+            last_route = data.get("last_route", [])
+            clearance_limit = data.get("clearance_limit", "")
+
+            self.emergency_coordinator.handle_lost_communications(
+                callsign=callsign,
+                last_altitude=last_altitude,
+                last_route=last_route,
+                clearance_limit=clearance_limit,
+                sim_time=elapsed_seconds,
+            )
+
+            # Record in validation
+            if self.validation:
+                self.validation.record_lost_comms()
+
+        # Medical emergency
+        elif event_type == DemoEventType.MEDICAL_EMERGENCY:
+            callsign = data.get("callsign", "UNKNOWN")
+            patient_condition = data.get("patient_condition", "UNKNOWN")
+            divert_to = data.get("divert_to", "NEAREST")
+
+            self.emergency_coordinator.handle_medevac_emergency(
+                callsign=callsign,
+                patient_condition=patient_condition,
+                patient_count=1,
+                destination_facility=divert_to,
+                sim_time=elapsed_seconds,
+            )
+
+            # Record in validation
+            if self.validation:
+                self.validation.record_medical_emergency()
+
+        # VMC to IMC transition
+        elif event_type == DemoEventType.VMC_TO_IMC:
+            ceiling_ft = data.get("ceiling_ft", 1000)
+            visibility_sm = data.get("visibility_sm", 3.0)
+
+            # Issue advisory to all VFR aircraft
+            timestamp = self._format_sim_time(elapsed_seconds)
+            self._emergency_comms.append(EmergencyComm(
+                timestamp=timestamp,
+                sender="ATC",
+                callsign="ALL VFR",
+                message=(
+                    f"WEATHER ADVISORY: IMC conditions approaching. "
+                    f"Ceiling {ceiling_ft}ft, visibility {visibility_sm}SM. "
+                    f"VFR aircraft advise intentions."
+                ),
+                frequency="121.5",
+            ))
+
+            # Record in validation
+            if self.validation:
+                self.validation.record_weather_transition()
+
+        # IMC to VMC transition
+        elif event_type == DemoEventType.IMC_TO_VMC:
+            ceiling_ft = data.get("ceiling_ft", 5000)
+            visibility_sm = data.get("visibility_sm", 10.0)
+
+            timestamp = self._format_sim_time(elapsed_seconds)
+            self._emergency_comms.append(EmergencyComm(
+                timestamp=timestamp,
+                sender="ATC",
+                callsign="ALL",
+                message=(
+                    f"WEATHER ADVISORY: VMC restored. "
+                    f"Ceiling {ceiling_ft}ft, visibility {visibility_sm}SM. "
+                    f"Visual approaches available."
+                ),
+                frequency="ATIS",
+            ))
 
     async def run(
         self,

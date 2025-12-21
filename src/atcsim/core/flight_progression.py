@@ -510,3 +510,82 @@ class FlightProgressionManager:
             self._phase_start_times[callsign] = 0.0
 
         logger.info(f"{callsign}: Go-around triggered ({reason.name})")
+
+    def check_runway_crossing_clearance(
+        self,
+        callsign: str,
+        crossing_runway: str,
+    ) -> bool:
+        """
+        Check if aircraft has clearance to cross a runway per FAA 7110.65 3-10-9.
+
+        This method should be called before allowing an aircraft to cross
+        an active runway during taxi operations. No aircraft may cross a
+        runway without explicit ATC clearance.
+
+        Args:
+            callsign: Aircraft callsign
+            crossing_runway: Runway designator to cross (e.g., "04L", "31R")
+
+        Returns:
+            True if aircraft has CROSS_RUNWAY clearance, False otherwise
+        """
+        if not self.clearance_manager:
+            if self.require_clearances:
+                logger.warning(
+                    f"{callsign}: Runway crossing blocked - no clearance manager"
+                )
+                return False
+            return True  # Testing/demo mode
+
+        # Check for CROSS_RUNWAY clearance
+        from atcsim.entities.clearance import ClearanceType
+
+        clearance = self.clearance_manager.get_active_by_type(
+            callsign, ClearanceType.CROSS_RUNWAY
+        )
+
+        if clearance is None:
+            logger.debug(
+                f"{callsign}: No runway crossing clearance for {crossing_runway}"
+            )
+            return False
+
+        # Verify the clearance is for this runway
+        rwy = clearance.crossing_runway or clearance.runway
+        if rwy and rwy != crossing_runway:
+            logger.warning(
+                f"{callsign}: Crossing clearance is for {rwy}, not {crossing_runway}"
+            )
+            return False
+
+        return True
+
+    def check_hold_short_required(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> bool:
+        """
+        Check if aircraft must hold short of a runway.
+
+        Per FAA 7110.65 3-10-9, aircraft must hold short unless cleared
+        to cross or enter a runway.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to check
+
+        Returns:
+            True if aircraft must hold short (no crossing/takeoff clearance)
+        """
+        # Check for any clearance that would allow runway entry
+        if self._has_clearance(callsign, "CROSS_RUNWAY"):
+            return False
+        if self._has_clearance(callsign, "TAKEOFF"):
+            return False
+        if self._has_clearance(callsign, "LINE_UP_WAIT"):
+            return False
+
+        # Must hold short
+        return True

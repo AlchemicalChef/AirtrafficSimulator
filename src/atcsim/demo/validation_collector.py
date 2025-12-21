@@ -118,6 +118,84 @@ class SafetyMetrics:
 
 
 @dataclass
+class FAAComplianceMetrics:
+    """
+    FAA 7110.65 compliance metrics tracking.
+
+    Tracks adherence to key regulatory requirements.
+    """
+
+    # Readback validation (FAA 7110.65 2-1-20)
+    readbacks_validated: int = 0
+    readbacks_correct: int = 0
+    readbacks_partial: int = 0
+    readbacks_incorrect: int = 0
+
+    # CRAFT clearance compliance (FAA 7110.65 3-1-2)
+    craft_clearances_issued: int = 0
+    craft_clearances_complete: int = 0
+    craft_clearances_incomplete: int = 0
+
+    # Speed limit compliance (FAR 91.117)
+    speed_validations: int = 0
+    speed_violations: int = 0
+
+    # Separation standards (FAA 7110.65 Chapter 5)
+    separation_checks: int = 0
+    rvsm_violations: int = 0
+    diagonal_separation_checks: int = 0
+    diagonal_separation_violations: int = 0
+
+    # RVR-dependent separation (FAA 7110.65 3-9/3-10)
+    rvr_separation_checks: int = 0
+    rvr_separation_violations: int = 0
+
+    # Emergency procedures (FAA 7110.65 Chapter 10)
+    lost_comms_events: int = 0
+    medical_emergencies: int = 0
+    fuel_emergencies: int = 0
+
+    # Weather transitions (FAA 7110.65 5-4-9)
+    vmc_to_imc_transitions: int = 0
+    special_vfr_clearances: int = 0
+
+    @property
+    def readback_accuracy(self) -> float:
+        """Calculate readback accuracy rate."""
+        if self.readbacks_validated == 0:
+            return 1.0
+        return self.readbacks_correct / self.readbacks_validated
+
+    @property
+    def craft_compliance_rate(self) -> float:
+        """Calculate CRAFT clearance compliance rate."""
+        if self.craft_clearances_issued == 0:
+            return 1.0
+        return self.craft_clearances_complete / self.craft_clearances_issued
+
+    @property
+    def speed_compliance_rate(self) -> float:
+        """Calculate speed limit compliance rate."""
+        if self.speed_validations == 0:
+            return 1.0
+        return (self.speed_validations - self.speed_violations) / self.speed_validations
+
+    @property
+    def overall_compliance_score(self) -> float:
+        """Calculate overall FAA compliance score (0.0 - 1.0)."""
+        scores = [
+            self.readback_accuracy,
+            self.craft_compliance_rate,
+            self.speed_compliance_rate,
+        ]
+        if self.separation_checks > 0:
+            sep_rate = (self.separation_checks - self.rvsm_violations - self.diagonal_separation_violations) / self.separation_checks
+            scores.append(sep_rate)
+
+        return sum(scores) / len(scores) if scores else 1.0
+
+
+@dataclass
 class HumanFactorsMetrics:
     """Human factors tracking across the simulation."""
 
@@ -156,6 +234,7 @@ class ValidationMetrics:
     # Aggregate metrics
     safety: SafetyMetrics = field(default_factory=SafetyMetrics)
     human_factors: HumanFactorsMetrics = field(default_factory=HumanFactorsMetrics)
+    faa_compliance: FAAComplianceMetrics = field(default_factory=FAAComplianceMetrics)
 
     # Hourly summaries
     hourly_aircraft_count: dict[int, int] = field(
@@ -317,6 +396,93 @@ class ValidationCollector:
         self.metrics.hourly_aircraft_count[self._current_hour] = aircraft_count
         self.metrics.hourly_clearances[self._current_hour] += clearances
 
+    # =========================================================================
+    # FAA COMPLIANCE RECORDING METHODS
+    # =========================================================================
+
+    def record_readback(
+        self,
+        is_correct: bool,
+        is_partial: bool = False,
+    ) -> None:
+        """Record a readback validation event (FAA 7110.65 2-1-20)."""
+        fc = self.metrics.faa_compliance
+        fc.readbacks_validated += 1
+        if is_correct:
+            fc.readbacks_correct += 1
+        elif is_partial:
+            fc.readbacks_partial += 1
+        else:
+            fc.readbacks_incorrect += 1
+
+    def record_craft_clearance(
+        self,
+        is_complete: bool,
+    ) -> None:
+        """Record a CRAFT clearance issuance (FAA 7110.65 3-1-2)."""
+        fc = self.metrics.faa_compliance
+        fc.craft_clearances_issued += 1
+        if is_complete:
+            fc.craft_clearances_complete += 1
+        else:
+            fc.craft_clearances_incomplete += 1
+
+    def record_speed_validation(
+        self,
+        is_violation: bool,
+    ) -> None:
+        """Record a speed limit validation (FAR 91.117)."""
+        fc = self.metrics.faa_compliance
+        fc.speed_validations += 1
+        if is_violation:
+            fc.speed_violations += 1
+
+    def record_separation_check(
+        self,
+        check_type: str,
+        is_violation: bool,
+    ) -> None:
+        """
+        Record a separation check.
+
+        Args:
+            check_type: "RVSM", "DIAGONAL", "RVR", or "STANDARD"
+            is_violation: Whether separation was violated
+        """
+        fc = self.metrics.faa_compliance
+        fc.separation_checks += 1
+
+        if check_type == "RVSM" and is_violation:
+            fc.rvsm_violations += 1
+        elif check_type == "DIAGONAL":
+            fc.diagonal_separation_checks += 1
+            if is_violation:
+                fc.diagonal_separation_violations += 1
+        elif check_type == "RVR":
+            fc.rvr_separation_checks += 1
+            if is_violation:
+                fc.rvr_separation_violations += 1
+
+    def record_lost_comms(self) -> None:
+        """Record a lost communications event (FAA 7110.65 10-6)."""
+        self.metrics.faa_compliance.lost_comms_events += 1
+
+    def record_medical_emergency(self) -> None:
+        """Record a medical emergency (FAA 7110.65 10-4)."""
+        self.metrics.faa_compliance.medical_emergencies += 1
+
+    def record_fuel_emergency(self) -> None:
+        """Record a fuel emergency."""
+        self.metrics.faa_compliance.fuel_emergencies += 1
+
+    def record_weather_transition(self) -> None:
+        """Record a VMC to IMC transition (FAA 7110.65 5-4-9)."""
+        self.metrics.faa_compliance.vmc_to_imc_transitions += 1
+
+    def record_special_vfr(self) -> None:
+        """Record a Special VFR clearance (FAA 7110.65 5-4-8)."""
+        self.metrics.faa_compliance.special_vfr_clearances += 1
+
     def get_hourly_summary(self, hour: int) -> dict[str, Any]:
         """Get summary for a specific hour."""
         if hour < 1 or hour > 4:
@@ -410,6 +576,33 @@ class ValidationCollector:
             "human_factors": {
                 "errors_by_fatigue": self.metrics.human_factors.errors_at_fatigue_level,
             },
+            "faa_compliance": {
+                "overall_score": self.metrics.faa_compliance.overall_compliance_score,
+                "readback_accuracy": self.metrics.faa_compliance.readback_accuracy,
+                "craft_compliance": self.metrics.faa_compliance.craft_compliance_rate,
+                "speed_compliance": self.metrics.faa_compliance.speed_compliance_rate,
+                "readbacks": {
+                    "validated": self.metrics.faa_compliance.readbacks_validated,
+                    "correct": self.metrics.faa_compliance.readbacks_correct,
+                    "partial": self.metrics.faa_compliance.readbacks_partial,
+                    "incorrect": self.metrics.faa_compliance.readbacks_incorrect,
+                },
+                "separation": {
+                    "checks": self.metrics.faa_compliance.separation_checks,
+                    "rvsm_violations": self.metrics.faa_compliance.rvsm_violations,
+                    "diagonal_violations": self.metrics.faa_compliance.diagonal_separation_violations,
+                    "rvr_violations": self.metrics.faa_compliance.rvr_separation_violations,
+                },
+                "emergencies": {
+                    "lost_comms": self.metrics.faa_compliance.lost_comms_events,
+                    "medical": self.metrics.faa_compliance.medical_emergencies,
+                    "fuel": self.metrics.faa_compliance.fuel_emergencies,
+                },
+                "weather": {
+                    "vmc_to_imc": self.metrics.faa_compliance.vmc_to_imc_transitions,
+                    "special_vfr": self.metrics.faa_compliance.special_vfr_clearances,
+                },
+            },
             "hourly": {
                 hour: self.get_hourly_summary(hour)
                 for hour in range(1, 5)
@@ -450,6 +643,38 @@ class ValidationCollector:
         for severity, count in summary['safety']['conflicts_by_severity'].items():
             if count > 0:
                 lines.append(f"  {severity}: {count}")
+
+        lines.append("")
+
+        # FAA Compliance section
+        faa = summary.get('faa_compliance', {})
+        lines.extend([
+            "FAA 7110.65 COMPLIANCE",
+            f"  Overall Score: {faa.get('overall_score', 1.0):.1%}",
+            f"  Readback Accuracy: {faa.get('readback_accuracy', 1.0):.1%}",
+            f"  CRAFT Compliance: {faa.get('craft_compliance', 1.0):.1%}",
+            f"  Speed Compliance: {faa.get('speed_compliance', 1.0):.1%}",
+        ])
+
+        sep = faa.get('separation', {})
+        if sep.get('checks', 0) > 0:
+            lines.append(f"  Separation Checks: {sep.get('checks', 0)}")
+            if sep.get('rvsm_violations', 0) > 0:
+                lines.append(f"    RVSM Violations: {sep.get('rvsm_violations', 0)}")
+            if sep.get('diagonal_violations', 0) > 0:
+                lines.append(f"    Diagonal Violations: {sep.get('diagonal_violations', 0)}")
+            if sep.get('rvr_violations', 0) > 0:
+                lines.append(f"    RVR Violations: {sep.get('rvr_violations', 0)}")
+
+        emerg = faa.get('emergencies', {})
+        if any(emerg.values()):
+            lines.append("  Emergencies Handled:")
+            if emerg.get('lost_comms', 0) > 0:
+                lines.append(f"    Lost Comms: {emerg.get('lost_comms', 0)}")
+            if emerg.get('medical', 0) > 0:
+                lines.append(f"    Medical: {emerg.get('medical', 0)}")
+            if emerg.get('fuel', 0) > 0:
+                lines.append(f"    Fuel: {emerg.get('fuel', 0)}")
 
         lines.append("")
         lines.append("=" * 60)

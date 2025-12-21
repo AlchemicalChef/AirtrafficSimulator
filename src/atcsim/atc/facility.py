@@ -597,6 +597,38 @@ class ATCFacility:
     # Status
     status: FacilityStatus = FacilityStatus.OPEN
 
+    # Radar availability per FAA 7110.65 Chapter 6
+    radar_available: bool = True
+    radar_failure_time: Optional[datetime] = None
+
+    def is_radar_operational(self) -> bool:
+        """
+        Check if radar is available for this facility.
+
+        Per FAA 7110.65 Chapter 6, non-radar separation standards
+        apply when radar is unavailable.
+        """
+        return self.radar_available
+
+    def set_radar_failure(self) -> None:
+        """
+        Mark radar as failed.
+
+        Triggers transition to non-radar separation standards.
+        """
+        self.radar_available = False
+        self.radar_failure_time = datetime.now()
+        logger.warning(
+            f"{self.identifier}: RADAR FAILURE - "
+            f"transitioning to non-radar separation"
+        )
+
+    def restore_radar(self) -> None:
+        """Restore radar service."""
+        self.radar_available = True
+        self.radar_failure_time = None
+        logger.info(f"{self.identifier}: Radar service restored")
+
     # Coverage
     primary_airport: Optional[str] = None  # For towers
     airports_served: list[str] = field(default_factory=list)  # For TRACONs

@@ -582,3 +582,320 @@ def create_emergency_handler(
         facility_id=facility_id,
         position_id=position_id,
     )
+
+
+# =============================================================================
+# LOST COMMUNICATIONS (FAA 7110.65 10-6)
+# =============================================================================
+
+
+@dataclass
+class LostCommsStatus:
+    """
+    Status tracking for lost communications per FAA 7110.65 10-6.
+
+    When radio communications are lost (7600 squawk), specific procedures apply:
+    - VFR aircraft: Continue VFR, land at nearest suitable airport
+    - IFR aircraft: Follow 91.185 (FAR) - route, altitude, EFC time
+    """
+
+    callsign: str = ""
+    detected_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    # Last known information
+    last_known_position: Optional[str] = None
+    last_known_altitude: int = 0
+    last_assigned_altitude: int = 0
+    last_assigned_route: list[str] = field(default_factory=list)
+    last_clearance_limit: Optional[str] = None
+
+    # IFR lost comms rules (FAR 91.185)
+    expected_route: list[str] = field(default_factory=list)
+    expected_altitude: int = 0  # Highest of: assigned, expected, or MEA
+    expected_approach_time: Optional[datetime] = None
+
+    # Status
+    is_active: bool = True
+    squawk_observed: str = ""
+    comms_restored_at: Optional[datetime] = None
+
+
+def handle_lost_comms(
+    callsign: str,
+    last_altitude: int,
+    last_route: list[str],
+    clearance_limit: Optional[str],
+    efc_time: Optional[datetime] = None,
+) -> LostCommsStatus:
+    """
+    Handle lost communications per FAA 7110.65 10-6 and FAR 91.185.
+
+    Per FAR 91.185, IFR aircraft with lost comms should:
+    - ROUTE: Assigned, expected, or filed (in that order)
+    - ALTITUDE: Highest of assigned, expected, or MEA for each segment
+    - TIMING: EFC time if in hold, otherwise continue per flight plan
+
+    Args:
+        callsign: Aircraft callsign
+        last_altitude: Last assigned altitude
+        last_route: Last assigned route
+        clearance_limit: Last clearance limit (destination or fix)
+        efc_time: Expected further clearance time if holding
+
+    Returns:
+        LostCommsStatus for tracking
+    """
+    status = LostCommsStatus(
+        callsign=callsign,
+        last_assigned_altitude=last_altitude,
+        last_assigned_route=last_route.copy() if last_route else [],
+        last_clearance_limit=clearance_limit,
+        expected_route=last_route.copy() if last_route else [],
+        expected_altitude=last_altitude,
+        expected_approach_time=efc_time,
+        squawk_observed=SQUAWK_RADIO_FAILURE,
+    )
+
+    return status
+
+
+def predict_lost_comms_position(
+    status: LostCommsStatus,
+    ground_speed_kts: int,
+    minutes_since_lost: float,
+) -> Optional[str]:
+    """
+    Predict position of aircraft with lost comms.
+
+    Based on FAR 91.185, aircraft should continue on assigned route.
+    This helps controllers anticipate traffic conflicts.
+
+    Args:
+        status: LostCommsStatus
+        ground_speed_kts: Estimated ground speed
+        minutes_since_lost: Time since comms were lost
+
+    Returns:
+        Predicted position description or None
+    """
+    if not status.expected_route:
+        return None
+
+    # Calculate distance traveled
+    distance_nm = (ground_speed_kts / 60) * minutes_since_lost
+
+    # Estimate position along route
+    return f"{distance_nm:.0f}nm along route from last position"
+
+
+# =============================================================================
+# MEDICAL EMERGENCY / MEDVAC (FAA 7110.65 10-4)
+# =============================================================================
+
+
+@dataclass
+class MedicalEmergencyInfo:
+    """
+    Medical emergency information per FAA 7110.65 10-4.
+
+    Medical emergencies may require:
+    - Priority handling
+    - Coordination with medical facilities
+    - MEDVAC/lifeguard flight handling
+    """
+
+    callsign: str = ""
+    is_lifeguard: bool = False  # LIFEGUARD callsign prefix
+    is_medevac: bool = False  # MEDEVAC flight
+
+    # Medical information
+    patient_condition: str = ""
+    patient_count: int = 1
+    medical_facility_destination: Optional[str] = None
+
+    # Coordination
+    medical_facility_notified: bool = False
+    ambulance_requested: bool = False
+    ground_transport_eta: Optional[int] = None  # minutes
+
+    # Priority
+    requires_priority_handling: bool = True
+    requested_runway: Optional[str] = None
+
+
+def handle_medical_emergency(
+    callsign: str,
+    patient_condition: str = "medical emergency",
+    patient_count: int = 1,
+    destination_facility: Optional[str] = None,
+) -> MedicalEmergencyInfo:
+    """
+    Handle medical emergency per FAA 7110.65 10-4.
+
+    Medical emergencies (LIFEGUARD/MEDEVAC flights) receive:
+    - Priority handling
+    - Expedited routing
+    - Coordination with destination medical facility
+
+    Args:
+        callsign: Aircraft callsign
+        patient_condition: Description of medical condition
+        patient_count: Number of patients
+        destination_facility: Destination medical facility
+
+    Returns:
+        MedicalEmergencyInfo for tracking
+    """
+    # Check for LIFEGUARD prefix
+    is_lifeguard = callsign.upper().startswith("LIFEGUARD")
+
+    info = MedicalEmergencyInfo(
+        callsign=callsign,
+        is_lifeguard=is_lifeguard,
+        is_medevac=True,
+        patient_condition=patient_condition,
+        patient_count=patient_count,
+        medical_facility_destination=destination_facility,
+        requires_priority_handling=True,
+    )
+
+    return info
+
+
+def generate_medical_coordination_message(info: MedicalEmergencyInfo) -> str:
+    """
+    Generate coordination message for medical emergency.
+
+    Args:
+        info: MedicalEmergencyInfo
+
+    Returns:
+        Coordination message for medical facility
+    """
+    parts = [
+        f"MEDEVAC INBOUND: {info.callsign}",
+        f"PATIENTS: {info.patient_count}",
+        f"CONDITION: {info.patient_condition}",
+    ]
+
+    if info.requested_runway:
+        parts.append(f"EXPECTED RUNWAY: {info.requested_runway}")
+
+    if info.ground_transport_eta:
+        parts.append(f"GROUND TRANSPORT ETA: {info.ground_transport_eta} MIN")
+
+    return " | ".join(parts)
+
+
+# =============================================================================
+# VMC/IMC TRANSITION HANDLING (FAA 7110.65 5-4-9)
+# =============================================================================
+
+
+@dataclass
+class WeatherTransitionStatus:
+    """
+    Weather transition status for VMC/IMC transitions per FAA 7110.65 5-4-9.
+
+    When conditions change from VMC to IMC, VFR aircraft need:
+    - Special VFR clearance (if in Class B/C/D/E surface area)
+    - IFR clearance if capable
+    - Priority handling if in distress
+    """
+
+    callsign: str = ""
+    current_conditions: str = "VMC"  # "VMC" or "IMC"
+    previous_conditions: str = "VMC"
+    transition_time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    # Aircraft capabilities
+    ifr_capable: bool = True
+    ifr_current: bool = True
+
+    # Clearance status
+    has_ifr_clearance: bool = False
+    has_svfr_clearance: bool = False
+    needs_assistance: bool = False
+
+    # Weather info
+    ceiling_ft: int = 0
+    visibility_sm: float = 0.0
+
+
+def handle_vmc_to_imc_transition(
+    callsign: str,
+    ceiling_ft: int,
+    visibility_sm: float,
+    ifr_capable: bool = True,
+    ifr_current: bool = True,
+) -> WeatherTransitionStatus:
+    """
+    Handle VMC to IMC transition per FAA 7110.65 5-4-9.
+
+    When VFR aircraft encounters IMC:
+    - If IFR capable/current: Issue IFR clearance
+    - If not IFR capable: Issue SVFR if eligible, or emergency assistance
+
+    Args:
+        callsign: Aircraft callsign
+        ceiling_ft: Current ceiling in feet
+        visibility_sm: Current visibility in statute miles
+        ifr_capable: Whether aircraft is IFR capable
+        ifr_current: Whether pilot is IFR current
+
+    Returns:
+        WeatherTransitionStatus
+    """
+    # Determine if conditions are IMC
+    # Standard: VFR minimums are 1000ft ceiling, 3SM visibility
+    is_imc = ceiling_ft < 1000 or visibility_sm < 3.0
+
+    status = WeatherTransitionStatus(
+        callsign=callsign,
+        current_conditions="IMC" if is_imc else "VMC",
+        previous_conditions="VMC",
+        ceiling_ft=ceiling_ft,
+        visibility_sm=visibility_sm,
+        ifr_capable=ifr_capable,
+        ifr_current=ifr_current,
+    )
+
+    # Determine if aircraft needs assistance
+    if is_imc and (not ifr_capable or not ifr_current):
+        status.needs_assistance = True
+
+    return status
+
+
+def determine_weather_clearance_type(
+    status: WeatherTransitionStatus,
+    in_class_b_c_d_e: bool = True,
+    is_night: bool = False,
+) -> str:
+    """
+    Determine appropriate clearance type for weather conditions.
+
+    Args:
+        status: WeatherTransitionStatus
+        in_class_b_c_d_e: Whether in controlled airspace
+        is_night: Whether operating at night
+
+    Returns:
+        Recommended clearance type
+    """
+    if status.current_conditions == "VMC":
+        return "VFR"
+
+    # IMC conditions
+    if status.ifr_capable and status.ifr_current:
+        return "IFR"
+
+    # Not IFR capable - check SVFR eligibility
+    # SVFR requires: 1SM visibility, clear of clouds, in controlled airspace
+    if in_class_b_c_d_e and status.visibility_sm >= 1.0:
+        if is_night and not (status.ifr_capable and status.ifr_current):
+            # Night SVFR requires instrument rating
+            return "EMERGENCY_ASSISTANCE"
+        return "SPECIAL_VFR"
+
+    return "EMERGENCY_ASSISTANCE"

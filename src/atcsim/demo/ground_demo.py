@@ -3,6 +3,7 @@ Demo Ground Operations with Crew Integration.
 
 Provides realistic turnaround operations linked to crew scheduling,
 including crew transfer time between aircraft and rotation tracking.
+Includes progressive taxi instructions per FAA 7110.65 3-7-2.
 """
 
 from __future__ import annotations
@@ -13,6 +14,11 @@ from datetime import datetime, timedelta
 from enum import Enum, auto
 from typing import Optional, Any
 from uuid import uuid4
+
+from atcsim.comms.phraseology import (
+    generate_progressive_taxi,
+    generate_progressive_taxi_step,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -26,6 +32,208 @@ SAME_GATE_TRANSFER_MIN = 5       # Crew stays at same gate (same aircraft)
 ADJACENT_GATE_TRANSFER_MIN = 10  # Adjacent gates in same terminal
 SAME_TERMINAL_TRANSFER_MIN = 15  # Different gates, same terminal
 INTER_TERMINAL_TRANSFER_MIN = 30 # Different terminals
+
+
+# =============================================================================
+# Progressive Taxi Routes (FAA 7110.65 3-7-2)
+# =============================================================================
+
+@dataclass
+class TaxiRoute:
+    """A taxi route from gate to runway or vice versa."""
+
+    start: str  # Gate or runway
+    end: str  # Runway or gate
+    taxiways: list[str]  # List of taxiway segments
+    hold_short_points: list[str] = field(default_factory=list)  # Runways to hold short
+    expected_time_min: int = 5  # Expected taxi time
+
+
+# Sample taxi routes for major airports
+TAXI_ROUTES = {
+    # JFK Routes
+    "JFK-B24-04L": TaxiRoute(
+        start="B24",
+        end="04L",
+        taxiways=["B", "M", "A"],
+        hold_short_points=["31R"],
+        expected_time_min=8,
+    ),
+    "JFK-B28-13L": TaxiRoute(
+        start="B28",
+        end="13L",
+        taxiways=["B", "A", "K"],
+        hold_short_points=[],
+        expected_time_min=6,
+    ),
+    "JFK-B32-22L": TaxiRoute(
+        start="B32",
+        end="22L",
+        taxiways=["B", "N", "P"],
+        hold_short_points=["13R"],
+        expected_time_min=7,
+    ),
+    "JFK-04L-B20": TaxiRoute(
+        start="04L",
+        end="B20",
+        taxiways=["A", "M", "B"],
+        hold_short_points=[],
+        expected_time_min=7,
+    ),
+    # EWR Routes
+    "EWR-C71-04L": TaxiRoute(
+        start="C71",
+        end="04L",
+        taxiways=["T", "W", "A"],
+        hold_short_points=["11"],
+        expected_time_min=10,
+    ),
+    "EWR-C85-22R": TaxiRoute(
+        start="C85",
+        end="22R",
+        taxiways=["T", "Z", "H"],
+        hold_short_points=["22L"],
+        expected_time_min=8,
+    ),
+    # LGA Routes
+    "LGA-B12-04": TaxiRoute(
+        start="B12",
+        end="04",
+        taxiways=["A", "B"],
+        hold_short_points=[],
+        expected_time_min=5,
+    ),
+    "LGA-B18-13": TaxiRoute(
+        start="B18",
+        end="13",
+        taxiways=["A", "E", "D"],
+        hold_short_points=["22"],
+        expected_time_min=6,
+    ),
+    # Generic fallback route
+    "DEFAULT": TaxiRoute(
+        start="GATE",
+        end="RUNWAY",
+        taxiways=["A", "B"],
+        hold_short_points=[],
+        expected_time_min=5,
+    ),
+}
+
+
+def get_taxi_route(gate: str, runway: str) -> TaxiRoute:
+    """
+    Get the taxi route from gate to runway.
+
+    Args:
+        gate: Gate designation
+        runway: Runway designation
+
+    Returns:
+        TaxiRoute for the given gate-runway pair
+    """
+    # Extract airport code from gate (e.g., "JFK-B24" -> "JFK")
+    airport = gate.split("-")[0] if "-" in gate else "JFK"
+    gate_num = gate.split("-")[-1] if "-" in gate else gate
+
+    # Look up specific route
+    route_key = f"{airport}-{gate_num}-{runway}"
+    if route_key in TAXI_ROUTES:
+        return TAXI_ROUTES[route_key]
+
+    # Return default route
+    default = TAXI_ROUTES["DEFAULT"]
+    return TaxiRoute(
+        start=gate,
+        end=runway,
+        taxiways=default.taxiways,
+        hold_short_points=default.hold_short_points,
+        expected_time_min=default.expected_time_min,
+    )
+
+
+@dataclass
+class ProgressiveTaxiState:
+    """
+    Tracks progressive taxi instruction state per FAA 7110.65 3-7-2.
+
+    Progressive taxi is used when:
+    - Pilot is unfamiliar with airport
+    - Complex taxi route
+    - Low visibility operations
+    - Controller request
+    """
+
+    callsign: str = ""
+    route: Optional[TaxiRoute] = None
+    current_step: int = 0
+    instructions_issued: list[str] = field(default_factory=list)
+    is_complete: bool = False
+
+    @property
+    def current_taxiway(self) -> Optional[str]:
+        """Get current taxiway segment."""
+        if self.route and self.current_step < len(self.route.taxiways):
+            return self.route.taxiways[self.current_step]
+        return None
+
+    @property
+    def next_taxiway(self) -> Optional[str]:
+        """Get next taxiway segment."""
+        if self.route and self.current_step + 1 < len(self.route.taxiways):
+            return self.route.taxiways[self.current_step + 1]
+        return None
+
+    def advance(self) -> Optional[str]:
+        """
+        Advance to next taxiway and return progressive instruction.
+
+        Returns:
+            Next progressive taxi instruction or None if complete
+        """
+        if not self.route or self.is_complete:
+            return None
+
+        self.current_step += 1
+
+        if self.current_step >= len(self.route.taxiways):
+            self.is_complete = True
+            # Final instruction to runway
+            instruction = generate_progressive_taxi_step(
+                callsign=self.callsign,
+                step_number=self.current_step,
+                instruction=f"continue to runway {self.route.end}",
+                is_final=True,
+            )
+        else:
+            # Next taxiway instruction
+            next_tw = self.route.taxiways[self.current_step]
+            instruction = generate_progressive_taxi_step(
+                callsign=self.callsign,
+                step_number=self.current_step,
+                instruction=f"turn right taxiway {next_tw}",
+                is_final=False,
+            )
+
+        self.instructions_issued.append(instruction)
+        return instruction
+
+    def get_full_clearance(self) -> str:
+        """Get full progressive taxi clearance."""
+        if not self.route:
+            return ""
+
+        hold_short_str = ""
+        if self.route.hold_short_points:
+            hold_short_str = f", hold short runway {', '.join(self.route.hold_short_points)}"
+
+        return generate_progressive_taxi(
+            self.callsign,
+            [
+                f"taxi via {tw}"
+                for tw in self.route.taxiways
+            ] + [f"to runway {self.route.end}{hold_short_str}"],
+        )
 
 
 class GateProximity(Enum):
@@ -382,6 +590,7 @@ class DemoTurnaroundManager:
 
     Creates realistic aircraft rotations with crew assignments
     and tracks turnaround progress throughout the demo.
+    Includes progressive taxi instructions per FAA 7110.65 3-7-2.
     """
 
     def __init__(
@@ -401,10 +610,14 @@ class DemoTurnaroundManager:
         self.turnarounds: dict[str, TurnaroundWithCrew] = {}  # By gate
         self.completed_turnarounds: list[TurnaroundWithCrew] = []
 
+        # Progressive taxi tracking (FAA 7110.65 3-7-2)
+        self.progressive_taxi_states: dict[str, ProgressiveTaxiState] = {}
+
         # Metrics
         self._turnarounds_started = 0
         self._turnarounds_completed = 0
         self._total_delay_minutes = 0
+        self._progressive_taxi_count = 0
 
     def create_demo_turnarounds(self, aircraft_list: list) -> None:
         """
@@ -562,7 +775,92 @@ class DemoTurnaroundManager:
             "started": self._turnarounds_started,
             "completed": self._turnarounds_completed,
             "average_delay_min": avg_delay,
+            "progressive_taxi_count": self._progressive_taxi_count,
+            "active_progressive_taxi": len(self.progressive_taxi_states),
         }
+
+    # =========================================================================
+    # PROGRESSIVE TAXI (FAA 7110.65 3-7-2)
+    # =========================================================================
+
+    def start_progressive_taxi(
+        self,
+        callsign: str,
+        gate: str,
+        runway: str,
+    ) -> ProgressiveTaxiState:
+        """
+        Start progressive taxi instructions for an aircraft per FAA 7110.65 3-7-2.
+
+        Progressive taxi is used when:
+        - Pilot is unfamiliar with airport
+        - Complex taxi route
+        - Low visibility operations
+        - Controller request
+
+        Args:
+            callsign: Aircraft callsign
+            gate: Departure gate
+            runway: Departure runway
+
+        Returns:
+            ProgressiveTaxiState for tracking progress
+        """
+        route = get_taxi_route(gate, runway)
+
+        state = ProgressiveTaxiState(
+            callsign=callsign,
+            route=route,
+            current_step=0,
+        )
+
+        # Generate initial clearance
+        initial_clearance = state.get_full_clearance()
+        state.instructions_issued.append(initial_clearance)
+
+        self.progressive_taxi_states[callsign] = state
+        self._progressive_taxi_count += 1
+
+        logger.info(
+            f"Progressive taxi started: {callsign} from {gate} to runway {runway}"
+        )
+
+        return state
+
+    def advance_progressive_taxi(self, callsign: str) -> Optional[str]:
+        """
+        Advance progressive taxi to next instruction.
+
+        Call this when aircraft reaches a taxi waypoint.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Next instruction or None if complete
+        """
+        state = self.progressive_taxi_states.get(callsign)
+        if not state:
+            return None
+
+        instruction = state.advance()
+
+        if state.is_complete:
+            del self.progressive_taxi_states[callsign]
+            logger.info(f"Progressive taxi complete: {callsign}")
+
+        return instruction
+
+    def get_progressive_taxi_state(
+        self,
+        callsign: str,
+    ) -> Optional[ProgressiveTaxiState]:
+        """Get progressive taxi state for an aircraft."""
+        return self.progressive_taxi_states.get(callsign)
+
+    def is_on_progressive_taxi(self, callsign: str) -> bool:
+        """Check if aircraft is currently on progressive taxi."""
+        return callsign in self.progressive_taxi_states
 
 
 # =============================================================================

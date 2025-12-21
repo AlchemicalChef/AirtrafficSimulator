@@ -588,3 +588,359 @@ def create_atis_from_manual(
         notams=notams or [],
         remarks=remarks or [],
     )
+
+
+# =============================================================================
+# D-ATIS FUNCTIONALITY (FAA 7110.65 2-9-6)
+# =============================================================================
+
+
+@dataclass
+class DATISInfo:
+    """
+    Digital ATIS (D-ATIS) information per FAA 7110.65 2-9-6.
+
+    D-ATIS provides ATIS information via datalink, reducing radio congestion.
+    Aircraft with ACARS/FANS capability can receive D-ATIS automatically.
+    """
+
+    airport_icao: str = ""
+    information_letter: str = ""
+    text_content: str = ""
+
+    # D-ATIS specific
+    d_atis_code: str = ""  # Unique identifier for this D-ATIS
+    acars_address: str = ""  # ACARS uplink address
+    telephone_number: str = ""  # Telephone access number
+
+    # Availability
+    is_available: bool = True
+    last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+
+    # Metadata
+    frequency_mhz: Optional[float] = None  # Voice ATIS frequency for backup
+    service_provider: str = ""  # D-ATIS service provider
+
+
+def create_d_atis(
+    atis_info: "ATISInformation",
+    acars_address: str = "",
+    telephone_number: str = "",
+) -> DATISInfo:
+    """
+    Create D-ATIS from voice ATIS per FAA 7110.65 2-9-6.
+
+    Args:
+        atis_info: Source ATISInformation
+        acars_address: ACARS uplink address
+        telephone_number: Telephone access number
+
+    Returns:
+        DATISInfo for datalink transmission
+    """
+    # Generate text content (abbreviated for datalink)
+    text_parts = [
+        f"{atis_info.airport_icao} ATIS {atis_info.information_letter}",
+        f"WND {atis_info.wind_direction:03d}/{atis_info.wind_speed:02d}",
+        f"VIS {atis_info.visibility_sm:.1f}SM",
+    ]
+
+    if atis_info.ceiling_ft:
+        text_parts.append(f"CIG {atis_info.ceiling_ft}")
+
+    text_parts.extend([
+        f"TMP {atis_info.temperature_c:.0f}/{atis_info.dewpoint_c:.0f}",
+        f"ALT {atis_info.altimeter_inhg:.2f}",
+    ])
+
+    if atis_info.configuration.arrival_runways:
+        text_parts.append(f"ARR RWY {','.join(atis_info.configuration.arrival_runways)}")
+    if atis_info.configuration.departure_runways:
+        text_parts.append(f"DEP RWY {','.join(atis_info.configuration.departure_runways)}")
+
+    return DATISInfo(
+        airport_icao=atis_info.airport_icao,
+        information_letter=atis_info.information_letter,
+        text_content=" ".join(text_parts),
+        d_atis_code=f"{atis_info.airport_icao}{atis_info.information_letter}",
+        acars_address=acars_address,
+        telephone_number=telephone_number,
+    )
+
+
+# =============================================================================
+# NOTAM PRIORITY SORTING (FAA 7110.65 2-9-4)
+# =============================================================================
+
+
+class NOTAMPriority(Enum):
+    """NOTAM priority levels for ATIS inclusion."""
+
+    CRITICAL = 1  # Runway closures, ILS OTS, safety-critical
+    HIGH = 2  # Taxiway closures, lighting issues
+    MEDIUM = 3  # Construction, temporary restrictions
+    LOW = 4  # Informational, long-term notices
+
+
+@dataclass
+class PrioritizedNOTAM:
+    """NOTAM with priority for ATIS sorting."""
+
+    notam_id: str = ""
+    text: str = ""
+    priority: NOTAMPriority = NOTAMPriority.MEDIUM
+    is_safety_critical: bool = False
+    expires_at: Optional[datetime] = None
+
+
+def prioritize_notams(
+    notams: list[str],
+    max_notams: int = 10,
+) -> list[PrioritizedNOTAM]:
+    """
+    Prioritize NOTAMs for ATIS inclusion per FAA 7110.65 2-9-4.
+
+    Priority order:
+    1. Runway/taxiway closures
+    2. Navigation aid outages
+    3. Lighting system issues
+    4. Other operational impacts
+    5. Informational notices
+
+    Args:
+        notams: List of NOTAM text strings
+        max_notams: Maximum NOTAMs to include
+
+    Returns:
+        Sorted list of PrioritizedNOTAMs
+    """
+    prioritized = []
+
+    for i, notam_text in enumerate(notams):
+        notam = PrioritizedNOTAM(
+            notam_id=f"N{i+1:04d}",
+            text=notam_text,
+        )
+
+        text_upper = notam_text.upper()
+
+        # Critical priority - runway/ILS closures
+        if any(kw in text_upper for kw in ["RWY CLSD", "RUNWAY CLOSED", "ILS OTS", "GS OTS"]):
+            notam.priority = NOTAMPriority.CRITICAL
+            notam.is_safety_critical = True
+
+        # High priority - taxiway closures, lighting
+        elif any(kw in text_upper for kw in ["TWY CLSD", "TAXIWAY CLOSED", "LGTS OTS", "RWY LGTS"]):
+            notam.priority = NOTAMPriority.HIGH
+
+        # Medium priority - VOR/NDB issues, construction
+        elif any(kw in text_upper for kw in ["VOR OTS", "NDB OTS", "CONST", "CONSTRUCTION"]):
+            notam.priority = NOTAMPriority.MEDIUM
+
+        # Low priority - informational
+        else:
+            notam.priority = NOTAMPriority.LOW
+
+        prioritized.append(notam)
+
+    # Sort by priority (lower number = higher priority)
+    prioritized.sort(key=lambda n: n.priority.value)
+
+    # Return top max_notams
+    return prioritized[:max_notams]
+
+
+def format_notams_for_atis(
+    prioritized_notams: list[PrioritizedNOTAM],
+) -> list[str]:
+    """
+    Format prioritized NOTAMs for ATIS broadcast.
+
+    Args:
+        prioritized_notams: Sorted list of prioritized NOTAMs
+
+    Returns:
+        List of formatted NOTAM strings for ATIS
+    """
+    return [n.text for n in prioritized_notams]
+
+
+# =============================================================================
+# APPROACH MINIMUMS (FAA 7110.65 5-4-18)
+# =============================================================================
+
+
+@dataclass
+class ApproachMinimums:
+    """
+    Approach minimums per FAA 7110.65 5-4-18.
+
+    Each approach type has specific ceiling and visibility requirements.
+    """
+
+    approach_type: "ApproachType"
+    runway: str = ""
+
+    # Decision altitude/height (for precision approaches)
+    decision_altitude_ft: Optional[int] = None  # DA/DH in feet MSL/AGL
+
+    # Minimum descent altitude (for non-precision approaches)
+    minimum_descent_altitude_ft: Optional[int] = None  # MDA in feet MSL
+
+    # Visibility requirements
+    visibility_sm: float = 0.5  # Statute miles
+    rvr_ft: Optional[int] = None  # Runway Visual Range in feet
+
+    # Category (I, II, III)
+    category: str = "I"
+
+    # HAT (Height Above Touchdown)
+    hat_ft: Optional[int] = None
+
+
+# Standard approach minimums by type
+STANDARD_APPROACH_MINIMUMS = {
+    "ILS_CAT_I": ApproachMinimums(
+        approach_type=ApproachType.ILS,
+        decision_altitude_ft=200,
+        visibility_sm=0.5,
+        rvr_ft=2400,
+        category="I",
+        hat_ft=200,
+    ),
+    "ILS_CAT_II": ApproachMinimums(
+        approach_type=ApproachType.ILS,
+        decision_altitude_ft=100,
+        visibility_sm=0.25,
+        rvr_ft=1200,
+        category="II",
+        hat_ft=100,
+    ),
+    "ILS_CAT_IIIA": ApproachMinimums(
+        approach_type=ApproachType.ILS,
+        decision_altitude_ft=0,
+        visibility_sm=0.0,
+        rvr_ft=700,
+        category="IIIA",
+        hat_ft=0,
+    ),
+    "ILS_CAT_IIIB": ApproachMinimums(
+        approach_type=ApproachType.ILS,
+        decision_altitude_ft=0,
+        visibility_sm=0.0,
+        rvr_ft=150,
+        category="IIIB",
+        hat_ft=0,
+    ),
+    "LOC": ApproachMinimums(
+        approach_type=ApproachType.LOC,
+        minimum_descent_altitude_ft=500,
+        visibility_sm=1.0,
+        rvr_ft=5000,
+    ),
+    "VOR": ApproachMinimums(
+        approach_type=ApproachType.VOR,
+        minimum_descent_altitude_ft=600,
+        visibility_sm=1.0,
+    ),
+    "RNAV_GPS_LPV": ApproachMinimums(
+        approach_type=ApproachType.RNAV,
+        decision_altitude_ft=200,
+        visibility_sm=0.5,
+        rvr_ft=2400,
+    ),
+    "RNAV_GPS_LNAV_VNAV": ApproachMinimums(
+        approach_type=ApproachType.RNAV,
+        decision_altitude_ft=250,
+        visibility_sm=0.75,
+    ),
+    "RNAV_GPS_LNAV": ApproachMinimums(
+        approach_type=ApproachType.RNAV,
+        minimum_descent_altitude_ft=400,
+        visibility_sm=1.0,
+    ),
+    "VISUAL": ApproachMinimums(
+        approach_type=ApproachType.VISUAL,
+        minimum_descent_altitude_ft=0,
+        visibility_sm=3.0,  # Must have runway in sight
+    ),
+}
+
+
+def check_approach_minimums(
+    approach_type: str,
+    ceiling_ft: int,
+    visibility_sm: float,
+    rvr_ft: Optional[int] = None,
+) -> tuple[bool, Optional[str]]:
+    """
+    Check if weather meets approach minimums per FAA 7110.65 5-4-18.
+
+    Args:
+        approach_type: Type of approach (e.g., "ILS_CAT_I", "VOR")
+        ceiling_ft: Reported ceiling in feet
+        visibility_sm: Reported visibility in statute miles
+        rvr_ft: Runway visual range in feet (if available)
+
+    Returns:
+        Tuple of (meets_minimums, reason_if_not)
+    """
+    minimums = STANDARD_APPROACH_MINIMUMS.get(approach_type)
+    if not minimums:
+        return True, None  # Unknown approach type, allow
+
+    # Check ceiling against DA/MDA
+    required_ceiling = (
+        minimums.decision_altitude_ft or
+        minimums.minimum_descent_altitude_ft or
+        0
+    )
+    if ceiling_ft < required_ceiling:
+        return False, (
+            f"Ceiling {ceiling_ft}ft below {approach_type} minimum "
+            f"{required_ceiling}ft"
+        )
+
+    # Check visibility
+    # RVR takes precedence if available
+    if rvr_ft is not None and minimums.rvr_ft is not None:
+        if rvr_ft < minimums.rvr_ft:
+            return False, (
+                f"RVR {rvr_ft}ft below {approach_type} minimum "
+                f"{minimums.rvr_ft}ft"
+            )
+    elif visibility_sm < minimums.visibility_sm:
+        return False, (
+            f"Visibility {visibility_sm}SM below {approach_type} minimum "
+            f"{minimums.visibility_sm}SM"
+        )
+
+    return True, None
+
+
+def get_available_approaches(
+    ceiling_ft: int,
+    visibility_sm: float,
+    rvr_ft: Optional[int] = None,
+) -> list[str]:
+    """
+    Get list of approaches available given current weather.
+
+    Args:
+        ceiling_ft: Current ceiling in feet
+        visibility_sm: Current visibility in statute miles
+        rvr_ft: Current RVR in feet (if available)
+
+    Returns:
+        List of available approach types
+    """
+    available = []
+
+    for approach_type in STANDARD_APPROACH_MINIMUMS:
+        meets, _ = check_approach_minimums(
+            approach_type, ceiling_ft, visibility_sm, rvr_ft
+        )
+        if meets:
+            available.append(approach_type)
+
+    return available

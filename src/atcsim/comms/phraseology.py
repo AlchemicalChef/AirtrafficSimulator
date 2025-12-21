@@ -638,3 +638,488 @@ class Phraseology:
         builder.add(f"{sender} radio check on {format_frequency(frequency)}")
 
         return builder.build()
+
+    @staticmethod
+    def radar_contact(
+        controller: str,
+        pilot: str,
+        frequency: str,
+        position: str = "",
+    ) -> Transmission:
+        """
+        Create a radar contact transmission per FAA 7110.65 2-1-18.
+
+        Args:
+            controller: Controller position ID
+            pilot: Aircraft callsign
+            frequency: Communication frequency
+            position: Optional position description (e.g., "20 miles northwest of JFK")
+
+        Returns:
+            Radar contact transmission
+        """
+        builder = TransmissionBuilder()
+        builder.set_parties(controller, pilot, frequency)
+        builder.set_type(TransmissionType.ACKNOWLEDGMENT)
+
+        builder.address()
+        if position:
+            builder.add(f"radar contact {position}")
+        else:
+            builder.add("radar contact")
+
+        return builder.build()
+
+    @staticmethod
+    def handoff(
+        controller: str,
+        pilot: str,
+        frequency: str,
+        new_facility: str,
+        new_frequency: str,
+    ) -> Transmission:
+        """
+        Create a handoff instruction per FAA 7110.65 2-1-17.
+
+        Args:
+            controller: Current controller position ID
+            pilot: Aircraft callsign
+            frequency: Current communication frequency
+            new_facility: Receiving facility name
+            new_frequency: New frequency to contact
+
+        Returns:
+            Handoff transmission
+        """
+        builder = TransmissionBuilder()
+        builder.set_parties(controller, pilot, frequency)
+        builder.set_type(TransmissionType.FREQUENCY)
+
+        builder.address()
+        builder.add(f"contact {new_facility} {format_frequency(new_frequency)}")
+
+        return builder.build()
+
+
+def generate_position_report(
+    callsign: str,
+    position: str,
+    altitude_ft: int,
+    heading: int,
+    next_fix: str,
+    time_utc: Optional[str] = None,
+    ground_speed: Optional[int] = None,
+) -> str:
+    """
+    Generate FAA-compliant position report per 7110.65 2-4-11.
+
+    Position reports are required in non-radar environments or when
+    requested by ATC. Format: [callsign] [position] [time] [altitude]
+    [heading] [next fix] [ETA if applicable].
+
+    Args:
+        callsign: Aircraft callsign
+        position: Current position (fix name or description)
+        altitude_ft: Current altitude in feet
+        heading: Current heading in degrees
+        next_fix: Next fix on route
+        time_utc: Optional UTC time at position (e.g., "1234")
+        ground_speed: Optional ground speed in knots
+
+    Returns:
+        Formatted position report string
+    """
+    parts = [callsign, position]
+
+    if time_utc:
+        parts.append(f"at {time_utc}")
+
+    parts.append(format_altitude(altitude_ft))
+    parts.append(f"heading {format_heading(heading)}")
+    parts.append(f"next {next_fix}")
+
+    if ground_speed:
+        parts.append(f"ground speed {ground_speed}")
+
+    return " ".join(parts)
+
+
+def generate_radar_contact_message(
+    callsign: str,
+    position: str = "",
+) -> str:
+    """
+    Generate radar contact message per FAA 7110.65 2-1-18.
+
+    Args:
+        callsign: Aircraft callsign
+        position: Optional position description
+
+    Returns:
+        Formatted radar contact message
+    """
+    if position:
+        return f"{callsign} radar contact {position}"
+    return f"{callsign} radar contact"
+
+
+def generate_handoff_message(
+    callsign: str,
+    facility: str,
+    frequency: str,
+) -> str:
+    """
+    Generate handoff instruction per FAA 7110.65 2-1-17.
+
+    Args:
+        callsign: Aircraft callsign
+        facility: Receiving facility name
+        frequency: Frequency to contact
+
+    Returns:
+        Formatted handoff instruction
+    """
+    return f"{callsign} contact {facility} {format_frequency(frequency)}"
+
+
+# =============================================================================
+# READBACK VALIDATION (FAA 7110.65 2-1-20)
+# =============================================================================
+
+
+@dataclass
+class ReadbackValidation:
+    """
+    Validates pilot readbacks per FAA 7110.65 2-1-20.
+
+    Required readback elements:
+    - Altitude assignments
+    - Heading assignments
+    - Speed assignments
+    - Runway assignments (takeoff/landing clearances)
+    - Hold short instructions
+    - Frequency changes
+    - Transponder codes
+    """
+
+    is_valid: bool = True
+    missing_elements: list[str] = field(default_factory=list)
+    incorrect_elements: list[str] = field(default_factory=list)
+    partial_readback: bool = False
+
+
+def validate_readback(
+    clearance_content: dict[str, Any],
+    readback_content: dict[str, Any],
+) -> ReadbackValidation:
+    """
+    Validate pilot readback against issued clearance per FAA 7110.65 2-1-20.
+
+    Per FAA regulations, pilots must read back:
+    - Altitude assignments (climb/descend/maintain)
+    - Heading assignments
+    - Speed assignments
+    - Runway assignments in takeoff/landing clearances
+    - Hold short instructions (critical for runway safety)
+    - Transponder codes
+    - Frequency changes
+
+    Args:
+        clearance_content: Dictionary of clearance elements
+        readback_content: Dictionary of readback elements
+
+    Returns:
+        ReadbackValidation result
+    """
+    result = ReadbackValidation()
+
+    # Check altitude readback
+    if "altitude" in clearance_content:
+        if "altitude" not in readback_content:
+            result.missing_elements.append("altitude")
+        elif readback_content["altitude"] != clearance_content["altitude"]:
+            result.incorrect_elements.append(
+                f"altitude: expected {clearance_content['altitude']}, "
+                f"heard {readback_content['altitude']}"
+            )
+
+    # Check heading readback
+    if "heading" in clearance_content:
+        if "heading" not in readback_content:
+            result.missing_elements.append("heading")
+        elif readback_content["heading"] != clearance_content["heading"]:
+            result.incorrect_elements.append(
+                f"heading: expected {clearance_content['heading']}, "
+                f"heard {readback_content['heading']}"
+            )
+
+    # Check speed readback
+    if "speed" in clearance_content:
+        if "speed" not in readback_content:
+            result.missing_elements.append("speed")
+        elif readback_content["speed"] != clearance_content["speed"]:
+            result.incorrect_elements.append(
+                f"speed: expected {clearance_content['speed']}, "
+                f"heard {readback_content['speed']}"
+            )
+
+    # Check runway readback (critical for takeoff/landing)
+    if "runway" in clearance_content:
+        if "runway" not in readback_content:
+            result.missing_elements.append("runway")
+        elif readback_content["runway"] != clearance_content["runway"]:
+            result.incorrect_elements.append(
+                f"runway: expected {clearance_content['runway']}, "
+                f"heard {readback_content['runway']}"
+            )
+
+    # Check hold short readback (CRITICAL - runway incursion prevention)
+    if "hold_short" in clearance_content:
+        if "hold_short" not in readback_content:
+            result.missing_elements.append("hold short instruction (CRITICAL)")
+        elif readback_content["hold_short"] != clearance_content["hold_short"]:
+            result.incorrect_elements.append(
+                f"hold short: expected {clearance_content['hold_short']}, "
+                f"heard {readback_content['hold_short']}"
+            )
+
+    # Check squawk readback
+    if "squawk" in clearance_content:
+        if "squawk" not in readback_content:
+            result.missing_elements.append("squawk code")
+        elif readback_content["squawk"] != clearance_content["squawk"]:
+            result.incorrect_elements.append(
+                f"squawk: expected {clearance_content['squawk']}, "
+                f"heard {readback_content['squawk']}"
+            )
+
+    # Check frequency readback
+    if "frequency" in clearance_content:
+        if "frequency" not in readback_content:
+            result.missing_elements.append("frequency")
+        elif readback_content["frequency"] != clearance_content["frequency"]:
+            result.incorrect_elements.append(
+                f"frequency: expected {clearance_content['frequency']}, "
+                f"heard {readback_content['frequency']}"
+            )
+
+    # Determine overall validity
+    result.is_valid = (
+        len(result.missing_elements) == 0 and
+        len(result.incorrect_elements) == 0
+    )
+
+    # Check for partial readback (missing some but not all elements)
+    if result.missing_elements and not result.incorrect_elements:
+        result.partial_readback = True
+
+    return result
+
+
+# =============================================================================
+# PROGRESSIVE TAXI INSTRUCTIONS (FAA 7110.65 3-7-2)
+# =============================================================================
+
+
+def generate_progressive_taxi(
+    callsign: str,
+    instructions: list[str],
+) -> str:
+    """
+    Generate progressive taxi instructions per FAA 7110.65 3-7-2.
+
+    Progressive taxi is used when:
+    - Visibility is low
+    - Pilot is unfamiliar with airport
+    - Complex taxi route
+    - Pilot requests progressive taxi
+
+    Each instruction should be acknowledged before the next is given.
+
+    Args:
+        callsign: Aircraft callsign
+        instructions: List of step-by-step taxi instructions
+
+    Returns:
+        First instruction in progressive taxi sequence
+    """
+    if not instructions:
+        return f"{callsign} hold position"
+
+    first_instruction = instructions[0]
+    remaining = len(instructions) - 1
+
+    if remaining > 0:
+        return (
+            f"{callsign} progressive taxi instructions, "
+            f"{first_instruction}, advise when complete"
+        )
+    return f"{callsign} {first_instruction}"
+
+
+def generate_progressive_taxi_step(
+    callsign: str,
+    step_number: int,
+    instruction: str,
+    is_final: bool = False,
+) -> str:
+    """
+    Generate a single step of progressive taxi.
+
+    Args:
+        callsign: Aircraft callsign
+        step_number: Current step number
+        instruction: The taxi instruction
+        is_final: Whether this is the final step
+
+    Returns:
+        Formatted progressive taxi step
+    """
+    if is_final:
+        return f"{callsign} {instruction}"
+    return f"{callsign} {instruction}, advise when complete"
+
+
+# =============================================================================
+# TRANSITION ALTITUDE (FAA 7110.65 3-2-4)
+# =============================================================================
+
+
+# Standard US transition altitude
+TRANSITION_ALTITUDE_FT = 18000
+TRANSITION_LEVEL = 180  # FL180
+
+
+def format_altitude_with_transition(altitude_ft: int) -> str:
+    """
+    Format altitude respecting transition altitude per FAA 7110.65 3-2-4.
+
+    Below transition altitude (18,000ft in US): Report in feet MSL
+    At or above transition altitude: Report as flight level
+
+    Args:
+        altitude_ft: Altitude in feet
+
+    Returns:
+        Properly formatted altitude string
+    """
+    if altitude_ft >= TRANSITION_ALTITUDE_FT:
+        fl = altitude_ft // 100
+        return f"flight level {fl}"
+    else:
+        return format_altitude(altitude_ft)
+
+
+def altitude_to_flight_level(altitude_ft: int) -> Optional[int]:
+    """
+    Convert altitude to flight level if at or above transition altitude.
+
+    Args:
+        altitude_ft: Altitude in feet
+
+    Returns:
+        Flight level number or None if below transition altitude
+    """
+    if altitude_ft >= TRANSITION_ALTITUDE_FT:
+        return altitude_ft // 100
+    return None
+
+
+def flight_level_to_altitude(flight_level: int) -> int:
+    """
+    Convert flight level to altitude in feet.
+
+    Args:
+        flight_level: Flight level (e.g., 350 for FL350)
+
+    Returns:
+        Altitude in feet
+    """
+    return flight_level * 100
+
+
+# =============================================================================
+# RADAR IDENTIFICATION (FAA 7110.65 5-3-1/2)
+# =============================================================================
+
+
+@dataclass
+class RadarIdentification:
+    """
+    Radar identification status per FAA 7110.65 5-3.
+
+    Aircraft must be radar identified before radar separation
+    can be applied. Identification methods include:
+    - Squawk/ident
+    - Position correlation
+    - Mode C altitude verification
+    """
+
+    is_identified: bool = False
+    identification_method: str = ""
+    position_verified: bool = False
+    altitude_verified: bool = False
+    squawk_verified: bool = False
+
+
+def verify_radar_identification(
+    assigned_squawk: str,
+    observed_squawk: str,
+    assigned_altitude: int,
+    observed_altitude: int,
+    altitude_tolerance_ft: int = 300,
+) -> RadarIdentification:
+    """
+    Verify radar identification per FAA 7110.65 5-3-1.
+
+    Args:
+        assigned_squawk: Assigned transponder code
+        observed_squawk: Observed transponder code on radar
+        assigned_altitude: Assigned altitude in feet
+        observed_altitude: Mode C altitude in feet
+        altitude_tolerance_ft: Acceptable altitude deviation
+
+    Returns:
+        RadarIdentification status
+    """
+    result = RadarIdentification()
+
+    # Verify squawk code
+    result.squawk_verified = assigned_squawk == observed_squawk
+
+    # Verify altitude (within tolerance for Mode C)
+    altitude_deviation = abs(assigned_altitude - observed_altitude)
+    result.altitude_verified = altitude_deviation <= altitude_tolerance_ft
+
+    # Identification requires both squawk and altitude verification
+    if result.squawk_verified and result.altitude_verified:
+        result.is_identified = True
+        result.identification_method = "squawk and Mode C verification"
+    elif result.squawk_verified:
+        result.is_identified = True
+        result.identification_method = "squawk verification only"
+        result.altitude_verified = False
+
+    return result
+
+
+def generate_radar_identification_message(
+    callsign: str,
+    position: str,
+    altitude: int,
+) -> str:
+    """
+    Generate radar identification message per FAA 7110.65 5-3-1.
+
+    Args:
+        callsign: Aircraft callsign
+        position: Position description
+        altitude: Observed altitude
+
+    Returns:
+        Radar identification message
+    """
+    return (
+        f"{callsign} radar contact {position} "
+        f"{format_altitude(altitude)}"
+    )
