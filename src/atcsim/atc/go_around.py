@@ -33,6 +33,221 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 
+# =============================================================================
+# WIND SHEAR ALERT SYSTEM (FAA 7110.65 3-1-8b)
+# =============================================================================
+
+
+@dataclass
+class WindShearAlert:
+    """
+    Wind shear alert per FAA 7110.65 3-1-8(b).
+
+    Controllers must issue wind shear alerts when:
+    - Pilot reports wind shear on approach/departure
+    - LLWAS (Low-Level Wind Shear Alert System) detects wind shear
+    - TDWR (Terminal Doppler Weather Radar) detects microburst
+    """
+
+    alert_type: str  # "MICROBURST", "WIND_SHEAR", "LLWAS", "PIREP"
+    runway: str
+    location: str  # "DEPARTURE", "ARRIVAL", "ALL RUNWAYS"
+    gain_loss_kts: int  # Gain/loss in knots (e.g., -20 = 20kt loss)
+    altitude_ft: int  # Altitude of event
+    issued_time: float  # Simulation time when issued
+    expires_time: float  # When alert expires
+    source: str = ""  # LLWAS, TDWR, or pilot callsign for PIREP
+
+    @property
+    def is_microburst(self) -> bool:
+        """Check if this is a microburst alert (most severe)."""
+        return self.alert_type == "MICROBURST" or abs(self.gain_loss_kts) >= 30
+
+    def to_phraseology(self) -> str:
+        """Generate ATC phraseology for wind shear alert."""
+        if self.is_microburst:
+            return (
+                f"MICROBURST ALERT, {self.location}, "
+                f"{abs(self.gain_loss_kts)} KNOT {'LOSS' if self.gain_loss_kts < 0 else 'GAIN'} "
+                f"AT {self.altitude_ft} FEET"
+            )
+        return (
+            f"WIND SHEAR ALERT, {self.location}, "
+            f"{abs(self.gain_loss_kts)} KNOT {'LOSS' if self.gain_loss_kts < 0 else 'GAIN'}"
+        )
+
+
+@dataclass
+class WindShearDetector:
+    """
+    Wind shear detection system per FAA 7110.65 3-1-8(b).
+
+    Integrates LLWAS, TDWR, and pilot reports.
+    """
+
+    airport: str
+
+    # Active alerts by runway
+    active_alerts: dict[str, list[WindShearAlert]] = field(default_factory=dict)
+
+    # Alert duration (seconds) - alerts expire after this time
+    alert_duration: float = 600.0  # 10 minutes
+
+    # Thresholds per FAA/airline standards
+    MICROBURST_THRESHOLD_KTS: int = 30  # >=30kt = microburst
+    SIGNIFICANT_SHEAR_THRESHOLD_KTS: int = 15  # >=15kt = significant
+
+    def add_llwas_alert(
+        self,
+        runway: str,
+        gain_loss_kts: int,
+        altitude_ft: int,
+        sim_time: float,
+    ) -> WindShearAlert:
+        """Add LLWAS-detected wind shear alert."""
+        alert_type = "MICROBURST" if abs(gain_loss_kts) >= self.MICROBURST_THRESHOLD_KTS else "LLWAS"
+        location = f"RUNWAY {runway}" if runway else "ALL RUNWAYS"
+
+        alert = WindShearAlert(
+            alert_type=alert_type,
+            runway=runway,
+            location=location,
+            gain_loss_kts=gain_loss_kts,
+            altitude_ft=altitude_ft,
+            issued_time=sim_time,
+            expires_time=sim_time + self.alert_duration,
+            source="LLWAS",
+        )
+
+        self._add_alert(runway, alert)
+        logger.warning(f"LLWAS ALERT: {alert.to_phraseology()}")
+        return alert
+
+    def add_tdwr_alert(
+        self,
+        runway: str,
+        gain_loss_kts: int,
+        altitude_ft: int,
+        sim_time: float,
+    ) -> WindShearAlert:
+        """Add TDWR-detected microburst/wind shear alert."""
+        alert_type = "MICROBURST" if abs(gain_loss_kts) >= self.MICROBURST_THRESHOLD_KTS else "WIND_SHEAR"
+        location = f"RUNWAY {runway} APPROACH" if runway else "TERMINAL AREA"
+
+        alert = WindShearAlert(
+            alert_type=alert_type,
+            runway=runway,
+            location=location,
+            gain_loss_kts=gain_loss_kts,
+            altitude_ft=altitude_ft,
+            issued_time=sim_time,
+            expires_time=sim_time + self.alert_duration,
+            source="TDWR",
+        )
+
+        self._add_alert(runway, alert)
+        logger.warning(f"TDWR ALERT: {alert.to_phraseology()}")
+        return alert
+
+    def add_pirep(
+        self,
+        runway: str,
+        gain_loss_kts: int,
+        altitude_ft: int,
+        reporting_callsign: str,
+        sim_time: float,
+    ) -> WindShearAlert:
+        """Add pilot-reported wind shear."""
+        alert = WindShearAlert(
+            alert_type="PIREP",
+            runway=runway,
+            location=f"RUNWAY {runway}",
+            gain_loss_kts=gain_loss_kts,
+            altitude_ft=altitude_ft,
+            issued_time=sim_time,
+            expires_time=sim_time + self.alert_duration,
+            source=reporting_callsign,
+        )
+
+        self._add_alert(runway, alert)
+        logger.info(f"PIREP from {reporting_callsign}: {alert.to_phraseology()}")
+        return alert
+
+    def _add_alert(self, runway: str, alert: WindShearAlert) -> None:
+        """Add alert to active alerts."""
+        if runway not in self.active_alerts:
+            self.active_alerts[runway] = []
+        self.active_alerts[runway].append(alert)
+
+    def get_alerts_for_runway(
+        self,
+        runway: str,
+        sim_time: float,
+    ) -> list[WindShearAlert]:
+        """Get active alerts for a runway, removing expired ones."""
+        if runway not in self.active_alerts:
+            return []
+
+        # Filter out expired alerts
+        active = [a for a in self.active_alerts[runway] if a.expires_time > sim_time]
+        self.active_alerts[runway] = active
+        return active
+
+    def has_active_alert(
+        self,
+        runway: str,
+        sim_time: float,
+    ) -> bool:
+        """Check if runway has any active wind shear alerts."""
+        return len(self.get_alerts_for_runway(runway, sim_time)) > 0
+
+    def has_microburst(
+        self,
+        runway: str,
+        sim_time: float,
+    ) -> bool:
+        """Check if runway has active microburst alert."""
+        alerts = self.get_alerts_for_runway(runway, sim_time)
+        return any(a.is_microburst for a in alerts)
+
+    def check_go_around_required(
+        self,
+        runway: str,
+        sim_time: float,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Check if wind shear conditions require go-around.
+
+        Per FAA 7110.65 3-1-8(b), controllers must issue alerts.
+        Go-around is mandatory for microburst or significant shear.
+
+        Returns:
+            (go_around_required, reason)
+        """
+        alerts = self.get_alerts_for_runway(runway, sim_time)
+        if not alerts:
+            return False, None
+
+        # Microburst = mandatory go-around
+        microburst_alerts = [a for a in alerts if a.is_microburst]
+        if microburst_alerts:
+            worst = max(microburst_alerts, key=lambda a: abs(a.gain_loss_kts))
+            return True, f"MICROBURST {abs(worst.gain_loss_kts)}kt loss"
+
+        # Significant shear (>=15kt) = recommend go-around
+        significant = [a for a in alerts if abs(a.gain_loss_kts) >= self.SIGNIFICANT_SHEAR_THRESHOLD_KTS]
+        if significant:
+            worst = max(significant, key=lambda a: abs(a.gain_loss_kts))
+            return True, f"Wind shear {abs(worst.gain_loss_kts)}kt loss"
+
+        return False, None
+
+    def clear_alerts(self, runway: str) -> None:
+        """Clear all alerts for a runway."""
+        if runway in self.active_alerts:
+            self.active_alerts[runway] = []
+
+
 class GoAroundReason(Enum):
     """
     Valid reasons for go-around (FAA 7110.65 compliant).

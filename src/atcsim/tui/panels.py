@@ -576,17 +576,19 @@ def create_side_panels(
     crew_scheduler: Optional["CrewScheduler"] = None,
     turnaround_manager: Optional["DemoTurnaroundManager"] = None,
     validation: Optional[Any] = None,
+    runway_ops: Optional[RunwayOpsData] = None,
 ) -> Layout:
     """
     Create the combined side panels layout.
 
-    Stacks controller, crew, ground ops, and FAA compliance panels vertically.
+    Stacks controller, crew, ground ops, FAA compliance, and runway ops panels.
 
     Args:
         controllers: List of controller agents
         crew_scheduler: Optional crew scheduler
         turnaround_manager: Optional turnaround manager
         validation: Optional validation collector for FAA compliance
+        runway_ops: Optional runway operations data
 
     Returns:
         Rich Layout containing all side panels
@@ -598,6 +600,7 @@ def create_side_panels(
         Layout(create_controller_panel(controllers), name="controllers", size=7),
         Layout(create_crew_panel(crew_scheduler), name="crew", size=4),
         Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=10),
+        Layout(create_runway_ops_panel(runway_ops), name="runway_ops", size=12),
         Layout(create_faa_compliance_panel(validation), name="faa", size=10),
     )
 
@@ -714,6 +717,189 @@ def create_faa_compliance_panel(validation: Optional[Any] = None) -> Panel:
         text,
         title="FAA 7110.65 Compliance",
         border_style="blue",
+        padding=(0, 1),
+    )
+
+
+# =============================================================================
+# RUNWAY OPERATIONS PANEL (FAA 7110.65 Takeoff/Landing Compliance)
+# =============================================================================
+
+
+@dataclass
+class RunwayOpsData:
+    """Data for runway operations panel."""
+
+    # Runway occupancy (3-10-3)
+    occupied_runways: list[tuple[str, str, float]] = None  # (runway, callsign, seconds)
+    extended_alerts: int = 0
+
+    # LUAW tracking (3-9-4)
+    active_luaw: list[tuple[str, str, str, float]] = None  # (runway, callsign, status, remaining)
+    luaw_compliance_rate: float = 100.0
+
+    # Wake turbulence on final (7-4-4)
+    aircraft_on_final: list[tuple[str, str, float]] = None  # (runway, callsign, distance_nm)
+    wake_advisories: int = 0
+    wake_violations: int = 0
+
+    # Immediate takeoff (3-9-5)
+    pending_immediates: list[tuple[str, str, float]] = None  # (callsign, runway, remaining_sec)
+    immediate_compliance_rate: float = 100.0
+
+    # Simultaneous ops (3-10-4)
+    active_simul_ops: int = 0
+    simul_safety_rate: float = 100.0
+
+    # Pattern work (3-10-8)
+    active_patterns: list[tuple[str, str, str]] = None  # (callsign, runway, type)
+
+    # RRS (3-10-6)
+    active_rrs: int = 0
+    rrs_safety_rate: float = 100.0
+
+    # Wind shear (3-1-8b)
+    active_wind_shear_alerts: list[tuple[str, str, int]] = None  # (runway, type, gain_loss_kts)
+
+    def __post_init__(self):
+        if self.occupied_runways is None:
+            self.occupied_runways = []
+        if self.active_luaw is None:
+            self.active_luaw = []
+        if self.aircraft_on_final is None:
+            self.aircraft_on_final = []
+        if self.pending_immediates is None:
+            self.pending_immediates = []
+        if self.active_patterns is None:
+            self.active_patterns = []
+        if self.active_wind_shear_alerts is None:
+            self.active_wind_shear_alerts = []
+
+
+def create_runway_ops_panel(
+    runway_data: Optional[RunwayOpsData] = None,
+) -> Panel:
+    """
+    Create the runway operations panel showing FAA 7110.65 compliance.
+
+    Displays real-time status of:
+    - Runway occupancy tracking (3-10-3)
+    - LUAW 90-second limits (3-9-4)
+    - Wake turbulence on final (7-4-4)
+    - Immediate takeoff instructions (3-9-5)
+    - Simultaneous operations (3-10-4)
+    - Pattern work (3-10-8)
+    - Reduced runway separation (3-10-6)
+    - Wind shear alerts (3-1-8b)
+
+    Args:
+        runway_data: Optional RunwayOpsData with current status
+
+    Returns:
+        Rich Panel with runway operations status
+    """
+    text = Text()
+
+    if runway_data is None:
+        runway_data = RunwayOpsData()
+
+    # Wind Shear Alerts (highest priority)
+    if runway_data.active_wind_shear_alerts:
+        text.append("⚠ WIND SHEAR\n", style="bold red blink")
+        for runway, alert_type, gain_loss in runway_data.active_wind_shear_alerts[:2]:
+            text.append(f"  {runway}: ", style="red")
+            text.append(f"{alert_type} ", style="bold red")
+            text.append(f"±{gain_loss}kt\n", style="red")
+        text.append("─" * 28 + "\n", style="dim")
+
+    # Runway Occupancy (3-10-3)
+    if runway_data.occupied_runways:
+        text.append("Runway Occupancy ", style="bold cyan")
+        if runway_data.extended_alerts > 0:
+            text.append(f"({runway_data.extended_alerts} extended)", style="red")
+        text.append("\n")
+        for runway, callsign, seconds in runway_data.occupied_runways[:3]:
+            sec_style = "green" if seconds < 60 else "yellow" if seconds < 90 else "red"
+            text.append(f"  {runway}: ", style="cyan")
+            text.append(f"{callsign} ", style="white")
+            text.append(f"{seconds:.0f}s\n", style=sec_style)
+    else:
+        text.append("Runways: ", style="bold cyan")
+        text.append("Clear\n", style="green")
+
+    # LUAW Status (3-9-4)
+    if runway_data.active_luaw:
+        text.append("LUAW ", style="bold yellow")
+        luaw_color = "green" if runway_data.luaw_compliance_rate >= 95 else "yellow" if runway_data.luaw_compliance_rate >= 80 else "red"
+        text.append(f"({runway_data.luaw_compliance_rate:.0f}%)\n", style=luaw_color)
+        for runway, callsign, status, remaining in runway_data.active_luaw[:2]:
+            status_style = "green" if status == "NORMAL" else "yellow" if status == "WARNING" else "red"
+            text.append(f"  {runway}: ", style="yellow")
+            text.append(f"{callsign} ", style="white")
+            text.append(f"[{status}] ", style=status_style)
+            text.append(f"{remaining:.0f}s\n", style="dim")
+
+    # Immediate Takeoff (3-9-5)
+    if runway_data.pending_immediates:
+        text.append("IMMEDIATE ", style="bold magenta")
+        imm_color = "green" if runway_data.immediate_compliance_rate >= 95 else "yellow"
+        text.append(f"({runway_data.immediate_compliance_rate:.0f}%)\n", style=imm_color)
+        for callsign, runway, remaining in runway_data.pending_immediates[:2]:
+            rem_style = "green" if remaining > 10 else "yellow" if remaining > 5 else "red"
+            text.append(f"  {runway}: ", style="magenta")
+            text.append(f"{callsign} ", style="white")
+            text.append(f"{remaining:.0f}s left\n", style=rem_style)
+
+    # Wake on Final (7-4-4)
+    if runway_data.aircraft_on_final:
+        text.append("Final Approach ", style="bold blue")
+        text.append(f"({len(runway_data.aircraft_on_final)})\n", style="dim")
+        if runway_data.wake_violations > 0:
+            text.append(f"  ⚠ {runway_data.wake_violations} wake violations\n", style="red")
+        if runway_data.wake_advisories > 0:
+            text.append(f"  {runway_data.wake_advisories} advisories issued\n", style="dim")
+
+    # Simultaneous Operations (3-10-4)
+    if runway_data.active_simul_ops > 0:
+        sim_color = "green" if runway_data.simul_safety_rate >= 99 else "yellow" if runway_data.simul_safety_rate >= 95 else "red"
+        text.append("Simul Ops: ", style="bold")
+        text.append(f"{runway_data.active_simul_ops} ", style="cyan")
+        text.append(f"({runway_data.simul_safety_rate:.0f}% safe)\n", style=sim_color)
+
+    # Pattern Work (3-10-8)
+    if runway_data.active_patterns:
+        text.append("Pattern: ", style="bold")
+        for callsign, runway, pattern_type in runway_data.active_patterns[:2]:
+            abbrev = {"TOUCH_AND_GO": "T&G", "STOP_AND_GO": "S&G", "LOW_APPROACH": "LA", "OPTION": "OPT"}
+            text.append(f"{callsign} ", style="white")
+            text.append(f"{abbrev.get(pattern_type, pattern_type[:3])} ", style="dim")
+        text.append("\n")
+
+    # RRS (3-10-6)
+    if runway_data.active_rrs > 0:
+        rrs_color = "green" if runway_data.rrs_safety_rate >= 99 else "yellow"
+        text.append("RRS Active: ", style="bold")
+        text.append(f"{runway_data.active_rrs} ", style=rrs_color)
+        text.append(f"({runway_data.rrs_safety_rate:.0f}%)\n", style="dim")
+
+    # If nothing is happening, show idle status
+    if not any([
+        runway_data.occupied_runways,
+        runway_data.active_luaw,
+        runway_data.pending_immediates,
+        runway_data.aircraft_on_final,
+        runway_data.active_simul_ops,
+        runway_data.active_patterns,
+        runway_data.active_rrs,
+        runway_data.active_wind_shear_alerts,
+    ]):
+        text.append("All systems nominal\n", style="dim green")
+        text.append("Monitoring active\n", style="dim")
+
+    return Panel(
+        text,
+        title="Runway Ops (7110.65)",
+        border_style="cyan",
         padding=(0, 1),
     )
 

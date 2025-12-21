@@ -36,8 +36,10 @@ from atcsim.tui.panels import (
     create_side_panels,
     create_emergency_comms_panel,
     create_faa_compliance_panel,
+    create_runway_ops_panel,
     MetricsSnapshot,
     EmergencyComm,
+    RunwayOpsData,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
@@ -151,6 +153,199 @@ class ATCSimTUI:
         self.emergency_coordinator.connect_emergency_manager(self.emergency_manager)
         self.emergency_coordinator.on_instruction = self._on_atc_instruction
 
+        # FAA 7110.65 runway operations trackers
+        self._init_runway_ops_trackers()
+
+    def _init_runway_ops_trackers(self) -> None:
+        """Initialize FAA 7110.65 runway operations trackers."""
+        from atcsim.atc.sequencing import (
+            RunwayOccupancyTracker,
+            LUAWTracker,
+            ImmediateTakeoffTracker,
+            SimultaneousOperationsLogger,
+            ReducedRunwaySeparationTracker,
+            PatternWorkTracker,
+        )
+        from atcsim.atc.separation import WakeFinalApproachMonitor
+        from atcsim.atc.go_around import WindShearDetector
+
+        # Runway occupancy tracking (3-10-3)
+        self._occupancy_tracker = RunwayOccupancyTracker(airport="N90")
+
+        # LUAW 90-second limit (3-9-4)
+        self._luaw_tracker = LUAWTracker(airport="N90")
+
+        # Immediate takeoff (3-9-5)
+        self._immediate_tracker = ImmediateTakeoffTracker(airport="N90")
+
+        # Simultaneous operations logging (3-10-4)
+        self._simul_ops_logger = SimultaneousOperationsLogger(airport="N90")
+
+        # Reduced runway separation (3-10-6)
+        self._rrs_tracker = ReducedRunwaySeparationTracker(airport="N90")
+
+        # Pattern work (3-10-8)
+        self._pattern_tracker = PatternWorkTracker(airport="N90")
+
+        # Wake turbulence on final (7-4-4)
+        self._wake_monitors: dict[str, WakeFinalApproachMonitor] = {}
+
+        # Wind shear detector (3-1-8b)
+        self._wind_shear_detector = WindShearDetector(airport="N90")
+
+    def _collect_runway_ops_data(self) -> RunwayOpsData:
+        """Collect current runway operations data for display."""
+        data = RunwayOpsData()
+
+        # Runway occupancy
+        for runway, occ in self._occupancy_tracker.active_occupancies.items():
+            data.occupied_runways.append((
+                runway,
+                occ.callsign,
+                occ.occupancy_seconds,
+            ))
+        data.extended_alerts = len(self._occupancy_tracker.extended_alerts)
+
+        # LUAW status
+        for runway, status in self._luaw_tracker.active_luaw.items():
+            data.active_luaw.append((
+                runway,
+                status.callsign,
+                status.get_status(),
+                status.time_remaining,
+            ))
+        data.luaw_compliance_rate = self._luaw_tracker.get_compliance_rate()
+
+        # Immediate takeoff
+        for callsign, status in self._immediate_tracker.active_instructions.items():
+            data.pending_immediates.append((
+                callsign,
+                status.runway,
+                status.time_remaining,
+            ))
+        data.immediate_compliance_rate = self._immediate_tracker.get_compliance_rate()
+
+        # Wake turbulence on final
+        for runway, monitor in self._wake_monitors.items():
+            for cs, (ac, dist) in monitor.aircraft_on_final.items():
+                data.aircraft_on_final.append((runway, cs, dist))
+            data.wake_advisories += len(monitor.advisories_issued)
+            data.wake_violations += len(monitor.violations)
+
+        # Simultaneous operations
+        stats = self._simul_ops_logger.get_statistics()
+        data.active_simul_ops = stats.get("total_operations", 0)
+        data.simul_safety_rate = stats.get("overall_safety_rate", 100.0)
+
+        # Pattern work
+        for runway, ops in self._pattern_tracker.active_operations.items():
+            for op in ops:
+                data.active_patterns.append((
+                    op.callsign,
+                    runway,
+                    op.operation_type.name,
+                ))
+
+        # RRS
+        rrs_stats = self._rrs_tracker.get_statistics()
+        data.active_rrs = rrs_stats.get("active_rrs", 0)
+        data.rrs_safety_rate = rrs_stats.get("safety_rate", 100.0)
+
+        # Wind shear alerts
+        for runway, alerts in self._wind_shear_detector.active_alerts.items():
+            for alert in alerts:
+                data.active_wind_shear_alerts.append((
+                    alert.runway,
+                    alert.alert_type,
+                    alert.gain_loss_kts,
+                ))
+
+        return data
+
+    def _update_runway_ops_trackers(self, elapsed_seconds: float) -> None:
+        """
+        Update runway operations trackers based on current aircraft state.
+
+        Tracks aircraft on runways, final approach, and patterns to
+        populate the runway ops panel with live data.
+
+        Args:
+            elapsed_seconds: Current elapsed simulation time
+        """
+        from atcsim.entities.aircraft import FlightPhase
+        from atcsim.atc.sequencing import OperationType
+        from atcsim.atc.separation import WakeFinalApproachMonitor
+
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Track aircraft phases and update trackers
+        for aircraft in aircraft_list:
+            callsign = aircraft.callsign
+            phase = aircraft.phase
+
+            # Determine runway from destination or position
+            runway = "13L"  # Default, would be extracted from clearance in production
+
+            # Runway occupancy - track landing roll and takeoff roll
+            if phase == FlightPhase.LANDING_ROLL:
+                if not self._occupancy_tracker.is_runway_occupied(runway):
+                    self._occupancy_tracker.start_occupancy(
+                        callsign, runway, OperationType.ARRIVAL, aircraft.category
+                    )
+            elif phase == FlightPhase.TAKEOFF_ROLL:
+                if not self._occupancy_tracker.is_runway_occupied(runway):
+                    self._occupancy_tracker.start_occupancy(
+                        callsign, runway, OperationType.DEPARTURE, aircraft.category
+                    )
+            elif phase == FlightPhase.TAXI_IN:
+                # Aircraft cleared runway after landing
+                if self._occupancy_tracker.get_occupying_aircraft(runway) == callsign:
+                    self._occupancy_tracker.end_occupancy(runway)
+            elif phase == FlightPhase.INITIAL_CLIMB:
+                # Aircraft airborne after takeoff
+                if self._occupancy_tracker.get_occupying_aircraft(runway) == callsign:
+                    self._occupancy_tracker.end_occupancy(runway)
+
+            # Wake turbulence on final - track aircraft on final approach
+            if phase == FlightPhase.FINAL_APPROACH:
+                if runway not in self._wake_monitors:
+                    self._wake_monitors[runway] = WakeFinalApproachMonitor(runway=runway)
+
+                monitor = self._wake_monitors[runway]
+
+                # Calculate distance to threshold (simplified)
+                altitude = aircraft.state.position.altitude_msl
+                # Assume 3-degree glideslope, ~318ft per nm
+                distance_to_threshold = altitude / 318.0
+
+                if callsign not in monitor.aircraft_on_final:
+                    monitor.add_aircraft_on_final(aircraft, distance_to_threshold)
+                else:
+                    monitor.update_position(callsign, aircraft, distance_to_threshold)
+
+            elif phase == FlightPhase.LANDING_ROLL:
+                # Remove from final approach monitoring
+                for monitor in self._wake_monitors.values():
+                    monitor.remove_aircraft(callsign)
+
+            # LUAW - track aircraft holding short (would be based on clearance in production)
+            if phase == FlightPhase.HOLDING_SHORT:
+                if not self._luaw_tracker.is_luaw_active(runway):
+                    # Check if there's traffic that would require LUAW
+                    # For demo, just track if aircraft is holding
+                    pass  # Would issue LUAW based on traffic situation
+
+            # Clear LUAW when takeoff roll begins
+            if phase == FlightPhase.TAKEOFF_ROLL:
+                if self._luaw_tracker.get_luaw_aircraft(runway) == callsign:
+                    self._luaw_tracker.clear_for_takeoff(runway, callsign)
+
+        # Check for LUAW expirations
+        self._luaw_tracker.check_all_luaw()
+
+        # Check for immediate takeoff non-compliance
+        self._immediate_tracker.check_pending_immediates()
+
     def _get_phase_name(self) -> str:
         """Get the current simulation phase name."""
         if self.event_scheduler:
@@ -258,6 +453,7 @@ class ATCSimTUI:
             crew_scheduler=self.crew_scheduler,
             turnaround_manager=self.turnaround_manager,
             validation=self.validation,
+            runway_ops=self._collect_runway_ops_data(),
         )
 
     def _format_sim_time(self, elapsed_seconds: float) -> str:
@@ -1002,6 +1198,9 @@ class ATCSimTUI:
 
                 # Update simulation manager (flight progression, conflicts, pilot requests)
                 self.sim_manager.update(elapsed)
+
+                # Update FAA 7110.65 runway operations trackers
+                self._update_runway_ops_trackers(elapsed)
 
                 # Update dynamic emergency system (random emergencies, state progression)
                 aircraft_list = self.engine.get_all_aircraft()

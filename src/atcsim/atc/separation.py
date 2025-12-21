@@ -1670,3 +1670,312 @@ def validate_rvr_separation(
             )
 
     return True, None
+
+
+# =============================================================================
+# WAKE TURBULENCE VALIDATION ON FINAL (FAA 7110.65 7-4-4)
+# =============================================================================
+
+
+@dataclass
+class WakeTurbulenceFinalValidation:
+    """
+    Wake turbulence validation result for final approach per FAA 7110.65 7-4-4.
+
+    Validates that wake turbulence separation is properly maintained
+    during the final approach phase where wake effects are most critical.
+    """
+
+    leading_callsign: str
+    trailing_callsign: str
+    leading_category: AircraftCategory
+    trailing_category: AircraftCategory
+
+    # Separation values
+    current_separation_nm: float
+    required_separation_nm: float
+    separation_adequate: bool
+
+    # Position information
+    leading_distance_to_threshold_nm: float
+    trailing_distance_to_threshold_nm: float
+
+    # Wake hazard assessment
+    wake_hazard_level: str  # "NONE", "CAUTION", "WARNING", "CRITICAL"
+    altitude_differential_ft: float
+    on_same_glidepath: bool
+
+    # Timing
+    time_to_threshold_sec: Optional[float]
+    estimated_compression_nm: Optional[float]
+
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class WakeFinalApproachMonitor:
+    """
+    Monitor wake turbulence separation on final approach per FAA 7110.65 7-4-4.
+
+    Per 7-4-4: Wake turbulence cautionary advisories shall be given to
+    all aircraft when a larger aircraft is operating on final approach.
+
+    This monitor tracks aircraft on final and validates wake separation
+    requirements are maintained throughout the approach.
+    """
+
+    runway: str
+    threshold_position: Optional[Position3D] = None
+
+    # Aircraft on final (callsign -> distance to threshold nm)
+    aircraft_on_final: dict[str, tuple[Aircraft, float]] = field(default_factory=dict)
+
+    # Wake advisories issued
+    advisories_issued: list[tuple[str, str, str]] = field(default_factory=list)
+    # (trailing_callsign, leading_callsign, advisory_text)
+
+    # Violation history
+    violations: list[WakeTurbulenceFinalValidation] = field(default_factory=list)
+
+    # Configuration
+    FINAL_APPROACH_DISTANCE_NM: float = 10.0  # Consider on final within 10nm
+    COMPRESSION_WARNING_NM: float = 1.0  # Warn if separation < required + 1nm
+    ALTITUDE_TOLERANCE_FT: float = 500.0  # Same glidepath if within 500ft
+
+    def add_aircraft_on_final(
+        self,
+        aircraft: Aircraft,
+        distance_to_threshold_nm: float,
+    ) -> None:
+        """
+        Add aircraft to final approach monitoring.
+
+        Args:
+            aircraft: Aircraft on final
+            distance_to_threshold_nm: Distance to runway threshold
+        """
+        if distance_to_threshold_nm <= self.FINAL_APPROACH_DISTANCE_NM:
+            self.aircraft_on_final[aircraft.callsign] = (aircraft, distance_to_threshold_nm)
+            logger.debug(
+                f"Monitoring {aircraft.callsign} ({aircraft.category.name}) "
+                f"on final {self.runway} at {distance_to_threshold_nm:.1f}nm"
+            )
+
+    def remove_aircraft(self, callsign: str) -> None:
+        """Remove aircraft from final approach monitoring (landed or go-around)."""
+        self.aircraft_on_final.pop(callsign, None)
+
+    def update_position(
+        self,
+        callsign: str,
+        aircraft: Aircraft,
+        distance_to_threshold_nm: float,
+    ) -> None:
+        """Update aircraft position on final."""
+        if callsign in self.aircraft_on_final:
+            self.aircraft_on_final[callsign] = (aircraft, distance_to_threshold_nm)
+
+    def validate_wake_separation(
+        self,
+        trailing_callsign: str,
+        leading_callsign: str,
+    ) -> WakeTurbulenceFinalValidation:
+        """
+        Validate wake turbulence separation between two aircraft on final.
+
+        Per FAA 7110.65 7-4-4, wake turbulence separation must be maintained
+        for aircraft following larger aircraft on the same approach path.
+
+        Args:
+            trailing_callsign: Trailing aircraft callsign
+            leading_callsign: Leading aircraft callsign
+
+        Returns:
+            WakeTurbulenceFinalValidation with detailed assessment
+        """
+        if trailing_callsign not in self.aircraft_on_final:
+            raise ValueError(f"Aircraft {trailing_callsign} not on final")
+        if leading_callsign not in self.aircraft_on_final:
+            raise ValueError(f"Aircraft {leading_callsign} not on final")
+
+        trailing_ac, trailing_dist = self.aircraft_on_final[trailing_callsign]
+        leading_ac, leading_dist = self.aircraft_on_final[leading_callsign]
+
+        # Calculate current separation
+        current_separation = trailing_dist - leading_dist
+
+        # Get required wake turbulence separation
+        required_separation = get_wake_separation(leading_ac, trailing_ac)
+
+        # Use minimum radar separation if no specific wake requirement
+        if required_separation == 0.0:
+            required_separation = 3.0  # Terminal MRS
+
+        separation_adequate = current_separation >= required_separation
+
+        # Altitude differential
+        alt_diff = abs(
+            trailing_ac.state.position.altitude_msl -
+            leading_ac.state.position.altitude_msl
+        )
+
+        # Check if on same glidepath
+        on_same_glidepath = alt_diff <= self.ALTITUDE_TOLERANCE_FT
+
+        # Assess wake hazard level
+        hazard_level = "NONE"
+        notes = []
+
+        if not separation_adequate:
+            hazard_level = "CRITICAL"
+            notes.append(f"Separation violation: {current_separation:.2f}nm < {required_separation:.1f}nm required")
+        elif current_separation < required_separation + self.COMPRESSION_WARNING_NM:
+            hazard_level = "WARNING"
+            notes.append("Separation compression - approaching minimum")
+        elif leading_ac.category in (AircraftCategory.SUPER, AircraftCategory.HEAVY):
+            hazard_level = "CAUTION"
+            notes.append(f"Caution - following {leading_ac.category.name}")
+
+        # Additional wake caution if trailing is below leading on approach
+        if trailing_ac.state.position.altitude_msl < leading_ac.state.position.altitude_msl:
+            if on_same_glidepath:
+                notes.append("Trailing below leading on same glidepath - wake descent expected")
+                if hazard_level == "NONE":
+                    hazard_level = "CAUTION"
+
+        # Calculate time to threshold for trailing
+        time_to_threshold = None
+        if trailing_ac.state.ground_speed > 0:
+            time_to_threshold = (trailing_dist / trailing_ac.state.ground_speed) * 3600  # seconds
+
+        # Estimate compression (if trailing faster)
+        compression = None
+        if trailing_ac.state.ground_speed > leading_ac.state.ground_speed:
+            closure_rate = trailing_ac.state.ground_speed - leading_ac.state.ground_speed
+            # How much separation will be lost by the time trailing reaches threshold
+            time_for_trailing = trailing_dist / trailing_ac.state.ground_speed  # hours
+            separation_loss = closure_rate * time_for_trailing
+            compression = current_separation - separation_loss
+            if compression < required_separation:
+                notes.append(f"Compression predicted: {compression:.2f}nm at threshold")
+                if hazard_level in ("NONE", "CAUTION"):
+                    hazard_level = "WARNING"
+
+        validation = WakeTurbulenceFinalValidation(
+            leading_callsign=leading_callsign,
+            trailing_callsign=trailing_callsign,
+            leading_category=leading_ac.category,
+            trailing_category=trailing_ac.category,
+            current_separation_nm=current_separation,
+            required_separation_nm=required_separation,
+            separation_adequate=separation_adequate,
+            leading_distance_to_threshold_nm=leading_dist,
+            trailing_distance_to_threshold_nm=trailing_dist,
+            wake_hazard_level=hazard_level,
+            altitude_differential_ft=alt_diff,
+            on_same_glidepath=on_same_glidepath,
+            time_to_threshold_sec=time_to_threshold,
+            estimated_compression_nm=compression,
+            notes=notes,
+        )
+
+        # Record violations
+        if not separation_adequate:
+            self.violations.append(validation)
+            logger.warning(
+                f"WAKE SEPARATION VIOLATION: {trailing_callsign} "
+                f"{current_separation:.2f}nm behind {leading_callsign} "
+                f"(required: {required_separation:.1f}nm)"
+            )
+
+        return validation
+
+    def check_all_wake_separations(self) -> list[WakeTurbulenceFinalValidation]:
+        """
+        Check wake separation for all aircraft pairs on final.
+
+        Returns:
+            List of validations for any pairs with inadequate separation or warnings
+        """
+        results = []
+
+        # Sort by distance to threshold (closest first = leader)
+        sorted_aircraft = sorted(
+            self.aircraft_on_final.items(),
+            key=lambda x: x[1][1]  # Sort by distance
+        )
+
+        # Check each trailing/leading pair
+        for i in range(1, len(sorted_aircraft)):
+            trailing_callsign = sorted_aircraft[i][0]
+            leading_callsign = sorted_aircraft[i - 1][0]
+
+            validation = self.validate_wake_separation(
+                trailing_callsign, leading_callsign
+            )
+
+            if validation.wake_hazard_level != "NONE":
+                results.append(validation)
+
+        return results
+
+    def get_wake_advisory(
+        self,
+        trailing_callsign: str,
+        leading_callsign: str,
+    ) -> Optional[str]:
+        """
+        Generate wake turbulence advisory per FAA 7110.65 7-4-4.
+
+        Args:
+            trailing_callsign: Trailing aircraft callsign
+            leading_callsign: Leading aircraft callsign
+
+        Returns:
+            Advisory string or None if not needed
+        """
+        if trailing_callsign not in self.aircraft_on_final:
+            return None
+        if leading_callsign not in self.aircraft_on_final:
+            return None
+
+        leading_ac, leading_dist = self.aircraft_on_final[leading_callsign]
+        trailing_ac, trailing_dist = self.aircraft_on_final[trailing_callsign]
+
+        # Per 7-4-4: Issue caution for Super or Heavy
+        if leading_ac.category in (AircraftCategory.SUPER, AircraftCategory.HEAVY):
+            aircraft_type = leading_ac.category.name.lower()
+            advisory = (
+                f"Caution wake turbulence, {aircraft_type} "
+                f"{leading_callsign} preceding"
+            )
+
+            # Record advisory
+            self.advisories_issued.append(
+                (trailing_callsign, leading_callsign, advisory)
+            )
+
+            return advisory
+
+        # Per 7-4-4: Issue caution for B757 (special case - large but significant wake)
+        # B757 is typically classified as LARGE but requires special consideration
+        # We'd need aircraft type info to check this - for now, just Super/Heavy
+
+        return None
+
+    def get_statistics(self) -> dict:
+        """Get wake monitoring statistics."""
+        return {
+            "runway": self.runway,
+            "aircraft_on_final": len(self.aircraft_on_final),
+            "advisories_issued": len(self.advisories_issued),
+            "violations_count": len(self.violations),
+            "current_aircraft": [
+                {
+                    "callsign": cs,
+                    "category": ac.category.name,
+                    "distance_nm": dist,
+                }
+                for cs, (ac, dist) in self.aircraft_on_final.items()
+            ],
+        }

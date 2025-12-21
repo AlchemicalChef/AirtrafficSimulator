@@ -160,6 +160,1035 @@ class OperationType(Enum):
 
 
 @dataclass
+class RunwayOccupancy:
+    """
+    Track runway occupancy per FAA 7110.65 3-10-3.
+
+    Monitors when aircraft enter and exit the runway to ensure
+    safe separation and detect extended occupancy situations.
+    """
+
+    callsign: str
+    runway: str
+    operation_type: OperationType
+    entry_time: datetime
+    exit_time: Optional[datetime] = None
+    category: Optional[AircraftCategory] = None
+
+    # Expected occupancy times (seconds)
+    EXPECTED_LANDING_ROLL_SEC: float = 45.0  # Average landing roll
+    EXPECTED_TAKEOFF_ROLL_SEC: float = 30.0  # Average takeoff roll
+    EXTENDED_OCCUPANCY_THRESHOLD: float = 90.0  # Alert if > 90 seconds
+
+    @property
+    def occupancy_seconds(self) -> float:
+        """Calculate occupancy duration in seconds."""
+        if self.exit_time:
+            return (self.exit_time - self.entry_time).total_seconds()
+        # If still on runway, calculate current occupancy
+        return (datetime.now(timezone.utc) - self.entry_time).total_seconds()
+
+    @property
+    def is_extended(self) -> bool:
+        """Check if occupancy exceeds threshold."""
+        return self.occupancy_seconds > self.EXTENDED_OCCUPANCY_THRESHOLD
+
+    @property
+    def is_complete(self) -> bool:
+        """Check if aircraft has exited runway."""
+        return self.exit_time is not None
+
+    def get_expected_occupancy(self) -> float:
+        """Get expected occupancy time based on operation type."""
+        if self.operation_type == OperationType.ARRIVAL:
+            return self.EXPECTED_LANDING_ROLL_SEC
+        return self.EXPECTED_TAKEOFF_ROLL_SEC
+
+
+@dataclass
+class RunwayOccupancyTracker:
+    """
+    Track runway occupancy for all runways per FAA 7110.65 3-10-3.
+
+    Provides real-time occupancy status and historical data
+    for separation calculations and safety monitoring.
+    """
+
+    airport: str
+
+    # Current occupancy by runway
+    active_occupancies: dict[str, RunwayOccupancy] = field(default_factory=dict)
+
+    # Historical occupancy records (last N records per runway)
+    history: dict[str, list[RunwayOccupancy]] = field(default_factory=dict)
+    max_history_per_runway: int = 50
+
+    # Extended occupancy alerts
+    extended_alerts: list[tuple[str, str, float]] = field(default_factory=list)
+
+    def start_occupancy(
+        self,
+        callsign: str,
+        runway: str,
+        operation_type: OperationType,
+        category: Optional[AircraftCategory] = None,
+        entry_time: Optional[datetime] = None,
+    ) -> RunwayOccupancy:
+        """
+        Record aircraft entering runway.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            operation_type: ARRIVAL (landing) or DEPARTURE (takeoff)
+            category: Aircraft wake category
+            entry_time: Entry time (defaults to now)
+
+        Returns:
+            RunwayOccupancy record
+        """
+        if entry_time is None:
+            entry_time = datetime.now(timezone.utc)
+
+        occupancy = RunwayOccupancy(
+            callsign=callsign,
+            runway=runway,
+            operation_type=operation_type,
+            entry_time=entry_time,
+            category=category,
+        )
+
+        self.active_occupancies[runway] = occupancy
+
+        logger.debug(
+            f"{callsign} entered runway {runway} "
+            f"({operation_type.name}) at {entry_time.strftime('%H:%M:%S')}Z"
+        )
+
+        return occupancy
+
+    def end_occupancy(
+        self,
+        runway: str,
+        exit_time: Optional[datetime] = None,
+    ) -> Optional[RunwayOccupancy]:
+        """
+        Record aircraft exiting runway.
+
+        Args:
+            runway: Runway identifier
+            exit_time: Exit time (defaults to now)
+
+        Returns:
+            Completed RunwayOccupancy record or None if no active occupancy
+        """
+        occupancy = self.active_occupancies.pop(runway, None)
+        if not occupancy:
+            return None
+
+        if exit_time is None:
+            exit_time = datetime.now(timezone.utc)
+
+        occupancy.exit_time = exit_time
+
+        # Add to history
+        if runway not in self.history:
+            self.history[runway] = []
+        self.history[runway].append(occupancy)
+
+        # Trim history
+        if len(self.history[runway]) > self.max_history_per_runway:
+            self.history[runway] = self.history[runway][-self.max_history_per_runway:]
+
+        # Check for extended occupancy alert
+        if occupancy.is_extended:
+            self.extended_alerts.append(
+                (occupancy.callsign, runway, occupancy.occupancy_seconds)
+            )
+            logger.warning(
+                f"Extended runway occupancy: {occupancy.callsign} on {runway} "
+                f"for {occupancy.occupancy_seconds:.1f}s"
+            )
+
+        logger.debug(
+            f"{occupancy.callsign} cleared runway {runway} after "
+            f"{occupancy.occupancy_seconds:.1f}s"
+        )
+
+        return occupancy
+
+    def is_runway_occupied(self, runway: str) -> bool:
+        """Check if runway is currently occupied."""
+        return runway in self.active_occupancies
+
+    def get_current_occupancy(self, runway: str) -> Optional[RunwayOccupancy]:
+        """Get current occupancy for a runway."""
+        return self.active_occupancies.get(runway)
+
+    def get_occupying_aircraft(self, runway: str) -> Optional[str]:
+        """Get callsign of aircraft currently on runway."""
+        occupancy = self.active_occupancies.get(runway)
+        return occupancy.callsign if occupancy else None
+
+    def check_extended_occupancy(self, runway: str) -> Optional[tuple[str, float]]:
+        """
+        Check if current occupancy is extended.
+
+        Returns:
+            Tuple of (callsign, seconds) if extended, None otherwise
+        """
+        occupancy = self.active_occupancies.get(runway)
+        if not occupancy:
+            return None
+
+        if occupancy.is_extended:
+            return (occupancy.callsign, occupancy.occupancy_seconds)
+        return None
+
+    def get_average_occupancy(
+        self,
+        runway: str,
+        operation_type: Optional[OperationType] = None,
+    ) -> Optional[float]:
+        """
+        Get average occupancy time for a runway.
+
+        Args:
+            runway: Runway identifier
+            operation_type: Filter by operation type (optional)
+
+        Returns:
+            Average occupancy in seconds or None if no data
+        """
+        records = self.history.get(runway, [])
+        if not records:
+            return None
+
+        if operation_type:
+            records = [r for r in records if r.operation_type == operation_type]
+
+        if not records:
+            return None
+
+        total = sum(r.occupancy_seconds for r in records if r.is_complete)
+        count = sum(1 for r in records if r.is_complete)
+
+        return total / count if count > 0 else None
+
+    def get_statistics(self) -> dict:
+        """Get runway occupancy statistics."""
+        stats = {
+            "airport": self.airport,
+            "active_occupancies": len(self.active_occupancies),
+            "occupied_runways": list(self.active_occupancies.keys()),
+            "extended_alerts_count": len(self.extended_alerts),
+            "by_runway": {},
+        }
+
+        for runway in self.active_occupancies:
+            occ = self.active_occupancies[runway]
+            stats["by_runway"][runway] = {
+                "callsign": occ.callsign,
+                "operation": occ.operation_type.name,
+                "duration_sec": occ.occupancy_seconds,
+                "is_extended": occ.is_extended,
+            }
+
+        return stats
+
+    def clear_extended_alerts(self) -> list[tuple[str, str, float]]:
+        """Clear and return all extended occupancy alerts."""
+        alerts = self.extended_alerts
+        self.extended_alerts = []
+        return alerts
+
+
+@dataclass
+class LUAWStatus:
+    """
+    Line Up And Wait (LUAW) status per FAA 7110.65 3-9-4.
+
+    Tracks aircraft instructed to line up and wait on the runway,
+    enforcing the 90-second time limit for traffic separation.
+    """
+
+    callsign: str
+    runway: str
+    luaw_time: datetime
+    traffic_callsign: Optional[str] = None  # Traffic they're waiting for
+    traffic_position: Optional[str] = None  # "short final", "rolling", etc.
+
+    # FAA 7110.65 3-9-4 limit
+    MAX_LUAW_SECONDS: float = 90.0
+
+    # Warning thresholds
+    WARNING_THRESHOLD_SEC: float = 60.0  # Warn at 60 seconds
+    CRITICAL_THRESHOLD_SEC: float = 80.0  # Critical at 80 seconds
+
+    @property
+    def wait_time_seconds(self) -> float:
+        """Calculate current wait time in seconds."""
+        return (datetime.now(timezone.utc) - self.luaw_time).total_seconds()
+
+    @property
+    def is_expired(self) -> bool:
+        """Check if LUAW time limit exceeded per 7110.65 3-9-4."""
+        return self.wait_time_seconds > self.MAX_LUAW_SECONDS
+
+    @property
+    def time_remaining(self) -> float:
+        """Get seconds remaining before limit."""
+        return max(0, self.MAX_LUAW_SECONDS - self.wait_time_seconds)
+
+    def get_status(self) -> str:
+        """Get current LUAW status level."""
+        wait = self.wait_time_seconds
+        if wait > self.MAX_LUAW_SECONDS:
+            return "EXPIRED"
+        elif wait > self.CRITICAL_THRESHOLD_SEC:
+            return "CRITICAL"
+        elif wait > self.WARNING_THRESHOLD_SEC:
+            return "WARNING"
+        return "NORMAL"
+
+
+@dataclass
+class LUAWTracker:
+    """
+    Track Line Up And Wait operations per FAA 7110.65 3-9-4.
+
+    Ensures LUAW instructions comply with the 90-second time limit
+    and provides alerts for expiring/expired LUAW situations.
+    """
+
+    airport: str
+
+    # Active LUAW by runway
+    active_luaw: dict[str, LUAWStatus] = field(default_factory=dict)
+
+    # Historical LUAW records
+    history: list[tuple[str, str, float, bool]] = field(default_factory=list)
+    # (callsign, runway, wait_seconds, was_expired)
+
+    # Alert callbacks (optional)
+    on_warning: Optional[Callable[[LUAWStatus], None]] = None
+    on_critical: Optional[Callable[[LUAWStatus], None]] = None
+    on_expired: Optional[Callable[[LUAWStatus], None]] = None
+
+    def issue_luaw(
+        self,
+        callsign: str,
+        runway: str,
+        traffic_callsign: Optional[str] = None,
+        traffic_position: Optional[str] = None,
+        luaw_time: Optional[datetime] = None,
+    ) -> LUAWStatus:
+        """
+        Issue Line Up And Wait instruction.
+
+        Per FAA 7110.65 3-9-4, LUAW may be used when:
+        - Traffic is cleared to land, touch and go, stop and go, option, or
+          has landed and will be clear of runway before departure point
+        - Traffic is on short final
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            traffic_callsign: Traffic the aircraft is waiting behind
+            traffic_position: Position of traffic ("short final", "landing", etc.)
+            luaw_time: Time of LUAW instruction (defaults to now)
+
+        Returns:
+            LUAWStatus record
+        """
+        if luaw_time is None:
+            luaw_time = datetime.now(timezone.utc)
+
+        status = LUAWStatus(
+            callsign=callsign,
+            runway=runway,
+            luaw_time=luaw_time,
+            traffic_callsign=traffic_callsign,
+            traffic_position=traffic_position,
+        )
+
+        self.active_luaw[runway] = status
+
+        traffic_info = ""
+        if traffic_callsign:
+            traffic_info = f", traffic {traffic_callsign}"
+            if traffic_position:
+                traffic_info += f" {traffic_position}"
+
+        logger.info(
+            f"LUAW issued: {callsign} runway {runway}{traffic_info}"
+        )
+
+        return status
+
+    def clear_for_takeoff(
+        self,
+        runway: str,
+        callsign: Optional[str] = None,
+    ) -> Optional[tuple[str, float, bool]]:
+        """
+        Clear aircraft for takeoff (ends LUAW).
+
+        Args:
+            runway: Runway identifier
+            callsign: Aircraft callsign (for verification)
+
+        Returns:
+            Tuple of (callsign, wait_seconds, was_expired) or None
+        """
+        status = self.active_luaw.pop(runway, None)
+        if not status:
+            return None
+
+        # Verify callsign if provided
+        if callsign and status.callsign != callsign:
+            logger.warning(
+                f"LUAW callsign mismatch: expected {status.callsign}, "
+                f"got {callsign}"
+            )
+
+        wait_time = status.wait_time_seconds
+        was_expired = status.is_expired
+
+        # Record in history
+        self.history.append((status.callsign, runway, wait_time, was_expired))
+
+        if was_expired:
+            logger.warning(
+                f"LUAW EXPIRED: {status.callsign} waited {wait_time:.1f}s "
+                f"on runway {runway} (limit: {status.MAX_LUAW_SECONDS}s)"
+            )
+        else:
+            logger.debug(
+                f"LUAW cleared: {status.callsign} waited {wait_time:.1f}s "
+                f"on runway {runway}"
+            )
+
+        return (status.callsign, wait_time, was_expired)
+
+    def cancel_luaw(self, runway: str) -> Optional[LUAWStatus]:
+        """
+        Cancel LUAW (aircraft exits runway without takeoff).
+
+        Args:
+            runway: Runway identifier
+
+        Returns:
+            Cancelled LUAWStatus or None
+        """
+        status = self.active_luaw.pop(runway, None)
+        if status:
+            logger.info(
+                f"LUAW cancelled: {status.callsign} exited runway {runway}"
+            )
+        return status
+
+    def check_all_luaw(self) -> list[tuple[str, LUAWStatus, str]]:
+        """
+        Check all active LUAW for warnings/expirations.
+
+        Returns:
+            List of (runway, status, alert_level) for any alerts
+        """
+        alerts = []
+
+        for runway, status in list(self.active_luaw.items()):
+            level = status.get_status()
+
+            if level == "EXPIRED":
+                alerts.append((runway, status, "EXPIRED"))
+                if self.on_expired:
+                    self.on_expired(status)
+                logger.error(
+                    f"LUAW EXPIRED: {status.callsign} runway {runway} "
+                    f"({status.wait_time_seconds:.0f}s)"
+                )
+
+            elif level == "CRITICAL":
+                alerts.append((runway, status, "CRITICAL"))
+                if self.on_critical:
+                    self.on_critical(status)
+                logger.warning(
+                    f"LUAW CRITICAL: {status.callsign} runway {runway} "
+                    f"({status.time_remaining:.0f}s remaining)"
+                )
+
+            elif level == "WARNING":
+                alerts.append((runway, status, "WARNING"))
+                if self.on_warning:
+                    self.on_warning(status)
+
+        return alerts
+
+    def get_luaw_status(self, runway: str) -> Optional[LUAWStatus]:
+        """Get LUAW status for a runway."""
+        return self.active_luaw.get(runway)
+
+    def is_luaw_active(self, runway: str) -> bool:
+        """Check if LUAW is active on a runway."""
+        return runway in self.active_luaw
+
+    def get_luaw_aircraft(self, runway: str) -> Optional[str]:
+        """Get callsign of aircraft in LUAW on runway."""
+        status = self.active_luaw.get(runway)
+        return status.callsign if status else None
+
+    def get_compliance_rate(self) -> float:
+        """Get LUAW compliance rate (% within time limit)."""
+        if not self.history:
+            return 100.0
+
+        compliant = sum(1 for _, _, _, expired in self.history if not expired)
+        return (compliant / len(self.history)) * 100.0
+
+    def get_statistics(self) -> dict:
+        """Get LUAW statistics."""
+        active_count = len(self.active_luaw)
+        total_ops = len(self.history)
+        expired_count = sum(1 for _, _, _, expired in self.history if expired)
+
+        avg_wait = 0.0
+        if self.history:
+            avg_wait = sum(wait for _, _, wait, _ in self.history) / len(self.history)
+
+        return {
+            "airport": self.airport,
+            "active_luaw": active_count,
+            "total_operations": total_ops,
+            "expired_count": expired_count,
+            "compliance_rate": self.get_compliance_rate(),
+            "average_wait_seconds": avg_wait,
+            "active_runways": {
+                rwy: {
+                    "callsign": s.callsign,
+                    "wait_seconds": s.wait_time_seconds,
+                    "status": s.get_status(),
+                    "time_remaining": s.time_remaining,
+                }
+                for rwy, s in self.active_luaw.items()
+            },
+        }
+
+
+@dataclass
+class ImmediateTakeoffStatus:
+    """
+    Immediate takeoff instruction status per FAA 7110.65 3-9-5.
+
+    Tracks aircraft given immediate takeoff instructions when
+    traffic separation requires expedited departure.
+    """
+
+    callsign: str
+    runway: str
+    issued_time: datetime
+    reason: str  # "TRAFFIC", "FLOW", "WAKE", etc.
+    traffic_callsign: Optional[str] = None  # Traffic requiring immediate
+    traffic_distance_nm: Optional[float] = None  # Distance of traffic
+    max_delay_sec: float = 15.0  # Must be rolling within 15 seconds
+
+    @property
+    def elapsed_seconds(self) -> float:
+        """Calculate time since instruction issued."""
+        return (datetime.now(timezone.utc) - self.issued_time).total_seconds()
+
+    @property
+    def is_compliant(self) -> bool:
+        """Check if aircraft responded within time limit."""
+        return self.elapsed_seconds <= self.max_delay_sec
+
+    @property
+    def time_remaining(self) -> float:
+        """Get seconds remaining to comply."""
+        return max(0, self.max_delay_sec - self.elapsed_seconds)
+
+
+@dataclass
+class ImmediateTakeoffTracker:
+    """
+    Track immediate takeoff instructions per FAA 7110.65 3-9-5.
+
+    Per 3-9-5: When intersection or delayed takeoffs will delay other
+    traffic, controllers may instruct aircraft to take off immediately.
+    Aircraft must begin takeoff roll within the specified time.
+    """
+
+    airport: str
+
+    # Active immediate takeoff instructions
+    active_instructions: dict[str, ImmediateTakeoffStatus] = field(default_factory=dict)
+
+    # Historical records (callsign, runway, elapsed_sec, complied)
+    history: list[tuple[str, str, float, bool]] = field(default_factory=list)
+
+    def issue_immediate_takeoff(
+        self,
+        callsign: str,
+        runway: str,
+        reason: str = "TRAFFIC",
+        traffic_callsign: Optional[str] = None,
+        traffic_distance_nm: Optional[float] = None,
+        issued_time: Optional[datetime] = None,
+    ) -> ImmediateTakeoffStatus:
+        """
+        Issue immediate takeoff instruction per 7110.65 3-9-5.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure runway
+            reason: Reason for immediate ("TRAFFIC", "FLOW", "WAKE")
+            traffic_callsign: Conflicting traffic callsign
+            traffic_distance_nm: Distance of conflicting traffic
+            issued_time: Time of instruction (defaults to now)
+
+        Returns:
+            ImmediateTakeoffStatus record
+        """
+        if issued_time is None:
+            issued_time = datetime.now(timezone.utc)
+
+        status = ImmediateTakeoffStatus(
+            callsign=callsign,
+            runway=runway,
+            issued_time=issued_time,
+            reason=reason,
+            traffic_callsign=traffic_callsign,
+            traffic_distance_nm=traffic_distance_nm,
+        )
+
+        self.active_instructions[callsign] = status
+
+        traffic_info = ""
+        if traffic_callsign:
+            traffic_info = f" ({traffic_callsign}"
+            if traffic_distance_nm:
+                traffic_info += f" at {traffic_distance_nm:.1f}nm"
+            traffic_info += ")"
+
+        logger.info(
+            f"IMMEDIATE TAKEOFF issued: {callsign} runway {runway}{traffic_info}"
+        )
+
+        return status
+
+    def confirm_takeoff_roll(
+        self,
+        callsign: str,
+    ) -> Optional[tuple[float, bool]]:
+        """
+        Confirm aircraft has begun takeoff roll.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Tuple of (elapsed_seconds, complied) or None if not tracked
+        """
+        status = self.active_instructions.pop(callsign, None)
+        if not status:
+            return None
+
+        elapsed = status.elapsed_seconds
+        complied = status.is_compliant
+
+        # Record in history
+        self.history.append((callsign, status.runway, elapsed, complied))
+
+        if not complied:
+            logger.warning(
+                f"IMMEDIATE TAKEOFF non-compliance: {callsign} took "
+                f"{elapsed:.1f}s (limit: {status.max_delay_sec}s)"
+            )
+        else:
+            logger.debug(
+                f"IMMEDIATE TAKEOFF complied: {callsign} rolling in {elapsed:.1f}s"
+            )
+
+        return (elapsed, complied)
+
+    def cancel_immediate(self, callsign: str) -> Optional[ImmediateTakeoffStatus]:
+        """
+        Cancel immediate takeoff instruction.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Cancelled status or None
+        """
+        status = self.active_instructions.pop(callsign, None)
+        if status:
+            logger.info(f"IMMEDIATE TAKEOFF cancelled: {callsign}")
+        return status
+
+    def check_pending_immediates(self) -> list[tuple[str, ImmediateTakeoffStatus, str]]:
+        """
+        Check all pending immediate takeoffs for compliance.
+
+        Returns:
+            List of (callsign, status, alert_level) for any non-compliant
+        """
+        alerts = []
+
+        for callsign, status in list(self.active_instructions.items()):
+            if not status.is_compliant:
+                alerts.append((callsign, status, "NON_COMPLIANT"))
+                logger.warning(
+                    f"IMMEDIATE TAKEOFF overdue: {callsign} "
+                    f"({status.elapsed_seconds:.0f}s elapsed)"
+                )
+            elif status.time_remaining < 5:
+                alerts.append((callsign, status, "URGENT"))
+
+        return alerts
+
+    def get_compliance_rate(self) -> float:
+        """Get immediate takeoff compliance rate."""
+        if not self.history:
+            return 100.0
+
+        complied = sum(1 for _, _, _, c in self.history if c)
+        return (complied / len(self.history)) * 100.0
+
+    def get_statistics(self) -> dict:
+        """Get immediate takeoff statistics."""
+        return {
+            "airport": self.airport,
+            "active_instructions": len(self.active_instructions),
+            "total_issued": len(self.history),
+            "compliance_rate": self.get_compliance_rate(),
+            "average_response_sec": (
+                sum(e for _, _, e, _ in self.history) / len(self.history)
+                if self.history else 0.0
+            ),
+            "active": {
+                cs: {
+                    "runway": s.runway,
+                    "reason": s.reason,
+                    "elapsed_sec": s.elapsed_seconds,
+                    "compliant": s.is_compliant,
+                }
+                for cs, s in self.active_instructions.items()
+            },
+        }
+
+    def generate_phraseology(
+        self,
+        callsign: str,
+        runway: str,
+        traffic_callsign: Optional[str] = None,
+        traffic_position: Optional[str] = None,
+    ) -> str:
+        """
+        Generate immediate takeoff phraseology per FAA 7110.65.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure runway
+            traffic_callsign: Conflicting traffic (optional)
+            traffic_position: Traffic position description
+
+        Returns:
+            Phraseology string
+        """
+        phraseology = f"{callsign}, runway {runway}, cleared for immediate takeoff"
+
+        if traffic_callsign:
+            traffic_info = traffic_callsign
+            if traffic_position:
+                traffic_info += f" {traffic_position}"
+            phraseology += f", traffic {traffic_info}"
+
+        return phraseology
+
+
+class AnticipatedSeparationType(Enum):
+    """Type of anticipated separation clearance per FAA 7110.65 5-8-3."""
+
+    CLIMB = auto()  # Anticipated climb clearance
+    DESCEND = auto()  # Anticipated descent clearance
+    TURN = auto()  # Anticipated turn clearance
+    SPEED = auto()  # Anticipated speed change
+    DIRECT = auto()  # Anticipated direct routing
+
+
+@dataclass
+class AnticipatedSeparationClearance:
+    """
+    Anticipated separation clearance per FAA 7110.65 5-8-3.
+
+    Controllers may issue clearances in anticipation of separation
+    being achieved, which improves efficiency while maintaining safety.
+    """
+
+    callsign: str
+    clearance_type: AnticipatedSeparationType
+    issued_time: datetime
+
+    # Clearance details
+    target_altitude: Optional[int] = None  # For climb/descend
+    target_heading: Optional[float] = None  # For turns
+    target_speed: Optional[int] = None  # For speed changes
+    target_fix: Optional[str] = None  # For direct routing
+
+    # Separation conditions
+    separation_aircraft: Optional[str] = None  # Aircraft providing separation
+    separation_method: str = "VERTICAL"  # "VERTICAL", "LATERAL", "DIVERGING"
+    expected_separation_time_sec: float = 0.0  # When separation expected
+
+    # Status tracking
+    clearance_activated: bool = False
+    activation_time: Optional[datetime] = None
+
+    # Traffic advisory
+    traffic_position: Optional[str] = None  # "10 o'clock, 15 miles"
+    traffic_altitude: Optional[str] = None  # "descending through FL350"
+
+    def get_phraseology(self) -> str:
+        """Generate clearance phraseology per 7110.65."""
+        parts = [self.callsign]
+
+        if self.clearance_type == AnticipatedSeparationType.CLIMB:
+            parts.append(f"climb and maintain {self.target_altitude}")
+        elif self.clearance_type == AnticipatedSeparationType.DESCEND:
+            parts.append(f"descend and maintain {self.target_altitude}")
+        elif self.clearance_type == AnticipatedSeparationType.TURN:
+            direction = "left" if self.target_heading < 180 else "right"
+            parts.append(f"turn {direction} heading {self.target_heading:.0f}")
+        elif self.clearance_type == AnticipatedSeparationType.SPEED:
+            parts.append(f"maintain {self.target_speed} knots")
+        elif self.clearance_type == AnticipatedSeparationType.DIRECT:
+            parts.append(f"proceed direct {self.target_fix}")
+
+        # Add traffic advisory if provided
+        if self.traffic_position:
+            traffic_info = f"traffic {self.traffic_position}"
+            if self.traffic_altitude:
+                traffic_info += f", {self.traffic_altitude}"
+            parts.append(traffic_info)
+
+        return ", ".join(parts)
+
+
+@dataclass
+class AnticipatedSeparationTracker:
+    """
+    Track anticipated separation clearances per FAA 7110.65 5-8-3.
+
+    Monitors clearances issued in anticipation of separation and
+    ensures separation is achieved as expected.
+    """
+
+    # Active anticipated clearances
+    active_clearances: dict[str, AnticipatedSeparationClearance] = field(default_factory=dict)
+
+    # Completed clearances (for statistics)
+    completed_clearances: list[AnticipatedSeparationClearance] = field(default_factory=list)
+
+    # Failed clearances (separation not achieved)
+    failed_clearances: list[tuple[AnticipatedSeparationClearance, str]] = field(default_factory=list)
+
+    def issue_anticipated_clearance(
+        self,
+        callsign: str,
+        clearance_type: AnticipatedSeparationType,
+        target_altitude: Optional[int] = None,
+        target_heading: Optional[float] = None,
+        target_speed: Optional[int] = None,
+        target_fix: Optional[str] = None,
+        separation_aircraft: Optional[str] = None,
+        separation_method: str = "VERTICAL",
+        expected_separation_sec: float = 60.0,
+        traffic_position: Optional[str] = None,
+        traffic_altitude: Optional[str] = None,
+    ) -> AnticipatedSeparationClearance:
+        """
+        Issue anticipated separation clearance per 7110.65 5-8-3.
+
+        Args:
+            callsign: Aircraft callsign
+            clearance_type: Type of clearance
+            target_altitude: Target altitude for climb/descend
+            target_heading: Target heading for turns
+            target_speed: Target speed
+            target_fix: Target fix for direct routing
+            separation_aircraft: Aircraft providing separation
+            separation_method: How separation will be achieved
+            expected_separation_sec: When separation is expected
+            traffic_position: Traffic position for advisory
+            traffic_altitude: Traffic altitude for advisory
+
+        Returns:
+            AnticipatedSeparationClearance record
+        """
+        clearance = AnticipatedSeparationClearance(
+            callsign=callsign,
+            clearance_type=clearance_type,
+            issued_time=datetime.now(timezone.utc),
+            target_altitude=target_altitude,
+            target_heading=target_heading,
+            target_speed=target_speed,
+            target_fix=target_fix,
+            separation_aircraft=separation_aircraft,
+            separation_method=separation_method,
+            expected_separation_time_sec=expected_separation_sec,
+            traffic_position=traffic_position,
+            traffic_altitude=traffic_altitude,
+        )
+
+        self.active_clearances[callsign] = clearance
+
+        logger.info(
+            f"Anticipated separation clearance issued: {clearance.get_phraseology()}"
+        )
+
+        return clearance
+
+    def confirm_separation_achieved(
+        self,
+        callsign: str,
+    ) -> Optional[AnticipatedSeparationClearance]:
+        """
+        Confirm separation has been achieved for an anticipated clearance.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Completed clearance or None if not found
+        """
+        clearance = self.active_clearances.pop(callsign, None)
+        if not clearance:
+            return None
+
+        clearance.clearance_activated = True
+        clearance.activation_time = datetime.now(timezone.utc)
+
+        self.completed_clearances.append(clearance)
+
+        elapsed = (clearance.activation_time - clearance.issued_time).total_seconds()
+        logger.info(
+            f"Anticipated separation achieved: {callsign} "
+            f"({clearance.separation_method}) in {elapsed:.0f}s"
+        )
+
+        return clearance
+
+    def report_separation_failure(
+        self,
+        callsign: str,
+        reason: str,
+    ) -> Optional[AnticipatedSeparationClearance]:
+        """
+        Report that anticipated separation was not achieved.
+
+        Args:
+            callsign: Aircraft callsign
+            reason: Reason separation failed
+
+        Returns:
+            Failed clearance or None if not found
+        """
+        clearance = self.active_clearances.pop(callsign, None)
+        if not clearance:
+            return None
+
+        self.failed_clearances.append((clearance, reason))
+
+        logger.warning(
+            f"Anticipated separation FAILED: {callsign} - {reason}"
+        )
+
+        return clearance
+
+    def cancel_clearance(self, callsign: str) -> Optional[AnticipatedSeparationClearance]:
+        """
+        Cancel an anticipated clearance.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Cancelled clearance or None
+        """
+        clearance = self.active_clearances.pop(callsign, None)
+        if clearance:
+            logger.info(f"Anticipated clearance cancelled: {callsign}")
+        return clearance
+
+    def get_pending_clearances(self) -> list[AnticipatedSeparationClearance]:
+        """Get all pending anticipated clearances."""
+        return list(self.active_clearances.values())
+
+    def get_overdue_clearances(
+        self,
+        threshold_sec: float = 120.0,
+    ) -> list[AnticipatedSeparationClearance]:
+        """
+        Get clearances where separation is overdue.
+
+        Args:
+            threshold_sec: Seconds past expected time to consider overdue
+
+        Returns:
+            List of overdue clearances
+        """
+        now = datetime.now(timezone.utc)
+        overdue = []
+
+        for clearance in self.active_clearances.values():
+            elapsed = (now - clearance.issued_time).total_seconds()
+            expected = clearance.expected_separation_time_sec
+
+            if elapsed > expected + threshold_sec:
+                overdue.append(clearance)
+                logger.warning(
+                    f"Anticipated separation overdue: {clearance.callsign} "
+                    f"(expected at {expected}s, now at {elapsed:.0f}s)"
+                )
+
+        return overdue
+
+    def get_statistics(self) -> dict:
+        """Get anticipated separation statistics."""
+        total_completed = len(self.completed_clearances)
+        total_failed = len(self.failed_clearances)
+        total = total_completed + total_failed
+
+        success_rate = (total_completed / total * 100.0) if total > 0 else 100.0
+
+        avg_time = 0.0
+        if self.completed_clearances:
+            times = [
+                (c.activation_time - c.issued_time).total_seconds()
+                for c in self.completed_clearances
+                if c.activation_time
+            ]
+            if times:
+                avg_time = sum(times) / len(times)
+
+        return {
+            "active_clearances": len(self.active_clearances),
+            "completed_clearances": total_completed,
+            "failed_clearances": total_failed,
+            "success_rate": success_rate,
+            "average_separation_time_sec": avg_time,
+            "by_type": {
+                t.name: sum(
+                    1 for c in self.completed_clearances
+                    if c.clearance_type == t
+                )
+                for t in AnticipatedSeparationType
+            },
+        }
+
+
+@dataclass
 class RunwayOperation:
     """
     Record of a runway operation for departure-arrival coordination.
@@ -417,6 +1446,764 @@ INTERSECTING_RUNWAYS_KLGA = {
     "13": {"04", "22", "31"},
     "31": {"04", "22", "13"},
 }
+
+
+# =============================================================================
+# SIMULTANEOUS OPERATIONS LOGGING (FAA 7110.65 3-10-4)
+# =============================================================================
+
+
+class SimultaneousOperationType(Enum):
+    """Type of simultaneous runway operation per 7110.65 3-10-4."""
+
+    PARALLEL_APPROACH = auto()  # Simultaneous approaches to parallel runways
+    PARALLEL_DEPARTURE = auto()  # Simultaneous departures from parallel runways
+    CONVERGING_APPROACH = auto()  # Approaches to converging runways
+    INTERSECTING_OPS = auto()  # Operations on intersecting runways
+    MIXED_MODE = auto()  # Arrivals and departures on same runway
+
+
+@dataclass
+class SimultaneousOperation:
+    """
+    Record of a simultaneous runway operation per FAA 7110.65 3-10-4.
+
+    Logs details of simultaneous operations for compliance tracking
+    and safety analysis.
+    """
+
+    operation_id: str
+    operation_type: SimultaneousOperationType
+    timestamp: datetime
+
+    # Runway information
+    runway1: str
+    runway2: Optional[str] = None  # Second runway for parallel ops
+
+    # Aircraft information
+    aircraft1_callsign: str = ""
+    aircraft2_callsign: str = ""
+    aircraft1_type: Optional[OperationType] = None  # ARRIVAL/DEPARTURE
+    aircraft2_type: Optional[OperationType] = None
+
+    # Separation at initiation
+    lateral_separation_nm: float = 0.0
+    vertical_separation_ft: float = 0.0
+    diagonal_separation_nm: float = 0.0  # For parallel approaches
+
+    # Conditions
+    runway_spacing_ft: float = 0.0  # For parallel runways
+    weather_conditions: str = ""  # VMC/IMC
+    rvr_ft: int = 6000
+
+    # Outcome
+    completed_safely: bool = True
+    notes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class SimultaneousOperationsLogger:
+    """
+    Log and track simultaneous runway operations per FAA 7110.65 3-10-4.
+
+    Provides compliance tracking for:
+    - Simultaneous parallel approaches (dependent and independent)
+    - Simultaneous parallel departures
+    - Converging runway operations
+    - Mixed-mode operations
+    """
+
+    airport: str
+
+    # Operation logs
+    operations: list[SimultaneousOperation] = field(default_factory=list)
+    max_history: int = 500
+
+    # Configuration
+    parallel_runway_pairs: dict[str, str] = field(default_factory=dict)
+    # Maps runway to its parallel (e.g., "04L": "04R")
+
+    # Alert callbacks
+    on_simultaneous_start: Optional[Callable[[SimultaneousOperation], None]] = None
+    on_simultaneous_end: Optional[Callable[[SimultaneousOperation], None]] = None
+
+    # Operation counter for IDs
+    _operation_counter: int = 0
+
+    def log_parallel_approach(
+        self,
+        runway1: str,
+        runway2: str,
+        aircraft1_callsign: str,
+        aircraft2_callsign: str,
+        runway_spacing_ft: float,
+        diagonal_separation_nm: float,
+        weather: str = "VMC",
+    ) -> SimultaneousOperation:
+        """
+        Log simultaneous parallel approach per 7110.65 3-10-4.
+
+        Args:
+            runway1: First runway
+            runway2: Second parallel runway
+            aircraft1_callsign: Aircraft on runway1
+            aircraft2_callsign: Aircraft on runway2
+            runway_spacing_ft: Runway centerline spacing
+            diagonal_separation_nm: Current diagonal separation
+            weather: Weather conditions (VMC/IMC)
+
+        Returns:
+            SimultaneousOperation record
+        """
+        self._operation_counter += 1
+
+        op = SimultaneousOperation(
+            operation_id=f"PAR-{self._operation_counter:05d}",
+            operation_type=SimultaneousOperationType.PARALLEL_APPROACH,
+            timestamp=datetime.now(timezone.utc),
+            runway1=runway1,
+            runway2=runway2,
+            aircraft1_callsign=aircraft1_callsign,
+            aircraft2_callsign=aircraft2_callsign,
+            aircraft1_type=OperationType.ARRIVAL,
+            aircraft2_type=OperationType.ARRIVAL,
+            runway_spacing_ft=runway_spacing_ft,
+            diagonal_separation_nm=diagonal_separation_nm,
+            weather_conditions=weather,
+        )
+
+        # Determine if independent or dependent based on spacing
+        if runway_spacing_ft >= 4300:
+            op.notes.append("Independent parallel approaches authorized")
+        elif runway_spacing_ft >= 2500:
+            op.notes.append("Dependent parallel approaches - stagger required")
+        else:
+            op.notes.append("Close parallels - single runway separation applies")
+
+        self._record_operation(op)
+        return op
+
+    def log_parallel_departure(
+        self,
+        runway1: str,
+        runway2: str,
+        aircraft1_callsign: str,
+        aircraft2_callsign: str,
+        runway_spacing_ft: float,
+        divergence_angle: float = 15.0,
+    ) -> SimultaneousOperation:
+        """
+        Log simultaneous parallel departure per 7110.65 3-10-4.
+
+        Args:
+            runway1: First runway
+            runway2: Second parallel runway
+            aircraft1_callsign: Aircraft on runway1
+            aircraft2_callsign: Aircraft on runway2
+            runway_spacing_ft: Runway centerline spacing
+            divergence_angle: Departure divergence angle
+
+        Returns:
+            SimultaneousOperation record
+        """
+        self._operation_counter += 1
+
+        op = SimultaneousOperation(
+            operation_id=f"PDEP-{self._operation_counter:05d}",
+            operation_type=SimultaneousOperationType.PARALLEL_DEPARTURE,
+            timestamp=datetime.now(timezone.utc),
+            runway1=runway1,
+            runway2=runway2,
+            aircraft1_callsign=aircraft1_callsign,
+            aircraft2_callsign=aircraft2_callsign,
+            aircraft1_type=OperationType.DEPARTURE,
+            aircraft2_type=OperationType.DEPARTURE,
+            runway_spacing_ft=runway_spacing_ft,
+        )
+
+        if divergence_angle >= 15:
+            op.notes.append(f"Diverging departures ({divergence_angle:.0f}°)")
+        else:
+            op.notes.append("Parallel departures - monitor for NMAC")
+
+        self._record_operation(op)
+        return op
+
+    def log_mixed_mode_operation(
+        self,
+        runway: str,
+        arrival_callsign: str,
+        departure_callsign: str,
+        interval_sec: float,
+    ) -> SimultaneousOperation:
+        """
+        Log mixed-mode (arrival + departure) operation per 7110.65 3-10-4.
+
+        Args:
+            runway: Runway identifier
+            arrival_callsign: Arriving aircraft
+            departure_callsign: Departing aircraft
+            interval_sec: Interval between operations
+
+        Returns:
+            SimultaneousOperation record
+        """
+        self._operation_counter += 1
+
+        op = SimultaneousOperation(
+            operation_id=f"MIX-{self._operation_counter:05d}",
+            operation_type=SimultaneousOperationType.MIXED_MODE,
+            timestamp=datetime.now(timezone.utc),
+            runway1=runway,
+            aircraft1_callsign=arrival_callsign,
+            aircraft2_callsign=departure_callsign,
+            aircraft1_type=OperationType.ARRIVAL,
+            aircraft2_type=OperationType.DEPARTURE,
+        )
+
+        op.notes.append(f"Mixed mode interval: {interval_sec:.0f}s")
+
+        self._record_operation(op)
+        return op
+
+    def log_intersecting_operation(
+        self,
+        runway1: str,
+        runway2: str,
+        aircraft1_callsign: str,
+        aircraft2_callsign: str,
+        op1_type: OperationType,
+        op2_type: OperationType,
+    ) -> SimultaneousOperation:
+        """
+        Log operation on intersecting runways per 7110.65 3-10-4.
+
+        Args:
+            runway1: First runway
+            runway2: Intersecting runway
+            aircraft1_callsign: Aircraft on runway1
+            aircraft2_callsign: Aircraft on runway2
+            op1_type: Operation type on runway1
+            op2_type: Operation type on runway2
+
+        Returns:
+            SimultaneousOperation record
+        """
+        self._operation_counter += 1
+
+        op = SimultaneousOperation(
+            operation_id=f"INT-{self._operation_counter:05d}",
+            operation_type=SimultaneousOperationType.INTERSECTING_OPS,
+            timestamp=datetime.now(timezone.utc),
+            runway1=runway1,
+            runway2=runway2,
+            aircraft1_callsign=aircraft1_callsign,
+            aircraft2_callsign=aircraft2_callsign,
+            aircraft1_type=op1_type,
+            aircraft2_type=op2_type,
+        )
+
+        op.notes.append(f"{runway1}/{runway2} intersection")
+
+        self._record_operation(op)
+        return op
+
+    def complete_operation(
+        self,
+        operation_id: str,
+        completed_safely: bool = True,
+        notes: Optional[list[str]] = None,
+    ) -> Optional[SimultaneousOperation]:
+        """
+        Mark a simultaneous operation as complete.
+
+        Args:
+            operation_id: Operation ID to complete
+            completed_safely: Whether operation completed safely
+            notes: Additional notes
+
+        Returns:
+            Updated operation or None if not found
+        """
+        for op in reversed(self.operations):
+            if op.operation_id == operation_id:
+                op.completed_safely = completed_safely
+                if notes:
+                    op.notes.extend(notes)
+
+                if self.on_simultaneous_end:
+                    self.on_simultaneous_end(op)
+
+                if not completed_safely:
+                    logger.warning(
+                        f"Simultaneous operation {operation_id} completed "
+                        f"with safety concern"
+                    )
+
+                return op
+        return None
+
+    def _record_operation(self, op: SimultaneousOperation) -> None:
+        """Record operation and maintain history."""
+        self.operations.append(op)
+
+        if len(self.operations) > self.max_history:
+            self.operations = self.operations[-self.max_history:]
+
+        if self.on_simultaneous_start:
+            self.on_simultaneous_start(op)
+
+        logger.info(
+            f"Simultaneous operation logged: {op.operation_id} "
+            f"({op.operation_type.name})"
+        )
+
+    def get_operations_by_type(
+        self,
+        op_type: SimultaneousOperationType,
+    ) -> list[SimultaneousOperation]:
+        """Get operations of a specific type."""
+        return [op for op in self.operations if op.operation_type == op_type]
+
+    def get_recent_operations(
+        self,
+        count: int = 10,
+    ) -> list[SimultaneousOperation]:
+        """Get most recent operations."""
+        return self.operations[-count:]
+
+    def get_statistics(self) -> dict:
+        """Get simultaneous operations statistics."""
+        by_type = {}
+        for op_type in SimultaneousOperationType:
+            ops = self.get_operations_by_type(op_type)
+            safe_count = sum(1 for op in ops if op.completed_safely)
+            by_type[op_type.name] = {
+                "count": len(ops),
+                "safe": safe_count,
+                "safety_rate": (safe_count / len(ops) * 100) if ops else 100.0,
+            }
+
+        total = len(self.operations)
+        safe_total = sum(1 for op in self.operations if op.completed_safely)
+
+        return {
+            "airport": self.airport,
+            "total_operations": total,
+            "safe_operations": safe_total,
+            "overall_safety_rate": (safe_total / total * 100) if total else 100.0,
+            "by_type": by_type,
+        }
+
+
+# =============================================================================
+# REDUCED RUNWAY SEPARATION (FAA 7110.65 3-10-6)
+# =============================================================================
+
+
+@dataclass
+class ReducedRunwaySeparationCriteria:
+    """
+    Reduced runway separation (RRS) criteria per FAA 7110.65 3-10-6.
+
+    RRS allows reduced separation between arriving aircraft when
+    specific criteria are met (e.g., dry runway, certain aircraft types).
+    """
+
+    # Runway conditions
+    runway_dry: bool = True
+    runway_length_ft: int = 10000
+    braking_action: str = "GOOD"  # GOOD, FAIR, POOR, NIL
+
+    # Aircraft criteria
+    leading_category: Optional[AircraftCategory] = None
+    trailing_category: Optional[AircraftCategory] = None
+    leading_type: str = ""  # Specific type if needed (e.g., B737)
+    trailing_type: str = ""
+
+    # Spacing
+    standard_separation_nm: float = 6.0  # Normal same-runway separation
+    reduced_separation_nm: float = 4.0  # RRS separation
+
+    @property
+    def can_apply_rrs(self) -> bool:
+        """Check if RRS can be applied based on criteria."""
+        # Must have dry runway with good braking
+        if not self.runway_dry or self.braking_action not in ("GOOD", "FAIR"):
+            return False
+
+        # Super/Heavy leading cannot use RRS
+        if self.leading_category in (AircraftCategory.SUPER, AircraftCategory.HEAVY):
+            return False
+
+        return True
+
+
+@dataclass
+class ReducedRunwaySeparationTracker:
+    """
+    Track reduced runway separation (RRS) applications per FAA 7110.65 3-10-6.
+    """
+
+    airport: str
+
+    # RRS applications (callsign -> criteria applied)
+    active_rrs: dict[str, ReducedRunwaySeparationCriteria] = field(default_factory=dict)
+
+    # History (callsign, runway, applied_separation, was_safe)
+    history: list[tuple[str, str, float, bool]] = field(default_factory=list)
+
+    def check_rrs_eligible(
+        self,
+        runway: str,
+        leading_aircraft: Aircraft,
+        trailing_aircraft: Aircraft,
+        runway_dry: bool = True,
+        braking_action: str = "GOOD",
+    ) -> tuple[bool, float, list[str]]:
+        """
+        Check if reduced runway separation can be applied.
+
+        Args:
+            runway: Runway identifier
+            leading_aircraft: Aircraft in front
+            trailing_aircraft: Aircraft following
+            runway_dry: Whether runway is dry
+            braking_action: Current braking action report
+
+        Returns:
+            Tuple of (can_apply, recommended_separation, notes)
+        """
+        notes = []
+
+        # Standard separation
+        standard_sep = 6.0  # 6000ft = ~1nm for same runway
+
+        # Check basic criteria
+        if not runway_dry:
+            notes.append("RRS not available - wet runway")
+            return False, standard_sep, notes
+
+        if braking_action in ("POOR", "NIL"):
+            notes.append(f"RRS not available - braking action {braking_action}")
+            return False, standard_sep, notes
+
+        # Check aircraft categories
+        if leading_aircraft.category in (AircraftCategory.SUPER, AircraftCategory.HEAVY):
+            notes.append(f"RRS not available - {leading_aircraft.category.name} leading")
+            return False, standard_sep, notes
+
+        # RRS can be applied
+        reduced_sep = 4.0  # Reduced separation
+        notes.append(f"RRS eligible: {reduced_sep:.1f}nm separation")
+
+        return True, reduced_sep, notes
+
+    def apply_rrs(
+        self,
+        callsign: str,
+        runway: str,
+        separation_nm: float,
+        criteria: ReducedRunwaySeparationCriteria,
+    ) -> None:
+        """
+        Record application of reduced runway separation.
+
+        Args:
+            callsign: Trailing aircraft callsign
+            runway: Runway identifier
+            separation_nm: Applied separation
+            criteria: RRS criteria used
+        """
+        self.active_rrs[callsign] = criteria
+
+        logger.info(
+            f"RRS applied: {callsign} on {runway} with {separation_nm:.1f}nm separation"
+        )
+
+    def complete_rrs(
+        self,
+        callsign: str,
+        runway: str,
+        was_safe: bool = True,
+    ) -> Optional[ReducedRunwaySeparationCriteria]:
+        """
+        Complete RRS tracking for an aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            was_safe: Whether operation completed safely
+
+        Returns:
+            Criteria that were applied or None
+        """
+        criteria = self.active_rrs.pop(callsign, None)
+        if criteria:
+            self.history.append((
+                callsign,
+                runway,
+                criteria.reduced_separation_nm,
+                was_safe,
+            ))
+
+            if not was_safe:
+                logger.warning(f"RRS safety concern: {callsign} on {runway}")
+
+        return criteria
+
+    def get_statistics(self) -> dict:
+        """Get RRS statistics."""
+        total = len(self.history)
+        safe = sum(1 for _, _, _, s in self.history if s)
+
+        return {
+            "airport": self.airport,
+            "active_rrs": len(self.active_rrs),
+            "total_applications": total,
+            "safe_operations": safe,
+            "safety_rate": (safe / total * 100) if total else 100.0,
+        }
+
+
+# =============================================================================
+# TOUCH-AND-GO / STOP-AND-GO HANDLING (FAA 7110.65 3-10-8)
+# =============================================================================
+
+
+class PatternOperationType(Enum):
+    """Type of pattern work per FAA 7110.65 3-10-8."""
+
+    TOUCH_AND_GO = auto()  # Landing and immediate takeoff
+    STOP_AND_GO = auto()  # Full stop then takeoff on same runway
+    LOW_APPROACH = auto()  # Low approach without landing
+    OPTION = auto()  # Pilot's choice of above
+
+
+@dataclass
+class PatternOperation:
+    """
+    Pattern work operation per FAA 7110.65 3-10-8.
+    """
+
+    callsign: str
+    runway: str
+    operation_type: PatternOperationType
+    entry_time: datetime
+    exit_time: Optional[datetime] = None
+
+    # Runway occupancy tracking
+    touch_time: Optional[datetime] = None  # When wheels touched
+    go_time: Optional[datetime] = None  # When takeoff roll started
+
+    # Separation
+    preceding_callsign: Optional[str] = None
+    following_callsign: Optional[str] = None
+
+    @property
+    def runway_time_seconds(self) -> Optional[float]:
+        """Calculate runway occupancy time."""
+        if self.touch_time and self.go_time:
+            return (self.go_time - self.touch_time).total_seconds()
+        return None
+
+
+@dataclass
+class PatternWorkTracker:
+    """
+    Track touch-and-go, stop-and-go, and option operations per FAA 7110.65 3-10-8.
+
+    These operations require special separation considerations as the
+    aircraft will remain on or near the runway for an extended period.
+    """
+
+    airport: str
+
+    # Active pattern operations by runway
+    active_operations: dict[str, list[PatternOperation]] = field(default_factory=dict)
+
+    # Completed operations
+    completed_operations: list[PatternOperation] = field(default_factory=list)
+
+    # Expected runway times by operation type (seconds)
+    EXPECTED_TOUCH_GO_SEC: float = 20.0  # Touch and go runway time
+    EXPECTED_STOP_GO_SEC: float = 45.0  # Stop and go runway time
+    EXPECTED_OPTION_SEC: float = 30.0  # Average for option
+
+    def start_pattern_operation(
+        self,
+        callsign: str,
+        runway: str,
+        operation_type: PatternOperationType,
+        preceding_callsign: Optional[str] = None,
+    ) -> PatternOperation:
+        """
+        Start tracking a pattern operation.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            operation_type: Type of pattern work
+            preceding_callsign: Aircraft ahead in pattern
+
+        Returns:
+            PatternOperation record
+        """
+        op = PatternOperation(
+            callsign=callsign,
+            runway=runway,
+            operation_type=operation_type,
+            entry_time=datetime.now(timezone.utc),
+            preceding_callsign=preceding_callsign,
+        )
+
+        if runway not in self.active_operations:
+            self.active_operations[runway] = []
+        self.active_operations[runway].append(op)
+
+        logger.info(
+            f"Pattern operation started: {callsign} {operation_type.name} "
+            f"runway {runway}"
+        )
+
+        return op
+
+    def record_touch(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> Optional[PatternOperation]:
+        """
+        Record aircraft touching down.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+
+        Returns:
+            Updated operation or None
+        """
+        op = self._find_active_operation(callsign, runway)
+        if op:
+            op.touch_time = datetime.now(timezone.utc)
+            logger.debug(f"{callsign} touched down on {runway}")
+        return op
+
+    def record_go(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> Optional[PatternOperation]:
+        """
+        Record aircraft beginning takeoff roll (go).
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+
+        Returns:
+            Updated operation or None
+        """
+        op = self._find_active_operation(callsign, runway)
+        if op:
+            op.go_time = datetime.now(timezone.utc)
+            logger.debug(f"{callsign} beginning go on {runway}")
+        return op
+
+    def complete_pattern_operation(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> Optional[PatternOperation]:
+        """
+        Complete a pattern operation (aircraft airborne).
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+
+        Returns:
+            Completed operation or None
+        """
+        op = self._find_active_operation(callsign, runway)
+        if not op:
+            return None
+
+        op.exit_time = datetime.now(timezone.utc)
+
+        # Remove from active
+        if runway in self.active_operations:
+            self.active_operations[runway] = [
+                o for o in self.active_operations[runway]
+                if o.callsign != callsign
+            ]
+
+        self.completed_operations.append(op)
+
+        runway_time = op.runway_time_seconds
+        logger.info(
+            f"Pattern operation complete: {callsign} {op.operation_type.name} "
+            f"runway {runway}"
+            + (f" ({runway_time:.1f}s on runway)" if runway_time else "")
+        )
+
+        return op
+
+    def _find_active_operation(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> Optional[PatternOperation]:
+        """Find an active pattern operation."""
+        ops = self.active_operations.get(runway, [])
+        for op in ops:
+            if op.callsign == callsign:
+                return op
+        return None
+
+    def get_expected_runway_time(
+        self,
+        operation_type: PatternOperationType,
+    ) -> float:
+        """Get expected runway time for an operation type."""
+        if operation_type == PatternOperationType.TOUCH_AND_GO:
+            return self.EXPECTED_TOUCH_GO_SEC
+        elif operation_type == PatternOperationType.STOP_AND_GO:
+            return self.EXPECTED_STOP_GO_SEC
+        else:
+            return self.EXPECTED_OPTION_SEC
+
+    def get_active_on_runway(self, runway: str) -> list[PatternOperation]:
+        """Get all active pattern operations on a runway."""
+        return self.active_operations.get(runway, [])
+
+    def get_statistics(self) -> dict:
+        """Get pattern work statistics."""
+        total = len(self.completed_operations)
+        by_type = {}
+
+        for op_type in PatternOperationType:
+            ops = [
+                op for op in self.completed_operations
+                if op.operation_type == op_type
+            ]
+            times = [
+                op.runway_time_seconds for op in ops
+                if op.runway_time_seconds is not None
+            ]
+            by_type[op_type.name] = {
+                "count": len(ops),
+                "avg_runway_time": (sum(times) / len(times)) if times else 0.0,
+            }
+
+        return {
+            "airport": self.airport,
+            "total_operations": total,
+            "active_operations": sum(
+                len(ops) for ops in self.active_operations.values()
+            ),
+            "by_type": by_type,
+        }
 
 
 @dataclass
