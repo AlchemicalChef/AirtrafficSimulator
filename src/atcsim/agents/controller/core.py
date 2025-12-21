@@ -57,11 +57,18 @@ from atcsim.agents.controller.request import (
 from atcsim.agents.controller.clearance import ClearanceManager, ControllerAction
 from atcsim.agents.controller.conflict import ConflictHandler
 from atcsim.agents.controller.phraseology import ControllerPhraseologyGenerator
+from atcsim.agents.controller.emergency import (
+    ControllerEmergencyHandler,
+    ControllerEmergencyPhase,
+    EmergencyTrafficAction,
+)
 
 if TYPE_CHECKING:
     from atcsim.atc.safety_alerts import SafetyAlert
     from atcsim.atc.workload_monitor import WorkloadMonitor
     from atcsim.llm import LocalLLMClient
+    from atcsim.entities.aircraft import Aircraft
+    from atcsim.entities.clearance import ClearanceDelivery
 
 
 logger = logging.getLogger(__name__)
@@ -195,8 +202,17 @@ class ControllerAgent(Agent[ControllerState]):
             llm_client=llm_client,
         )
 
+        # Emergency handler
+        self._emergency_handler = ControllerEmergencyHandler(
+            position_id=position_id,
+            facility=facility,
+        )
+
         # LLM client
         self.llm_client = llm_client
+
+        # Clearance delivery reference (set externally)
+        self._clearance_delivery: Optional["ClearanceDelivery"] = None
 
         # Equipment status
         self.equipment_degraded = False
@@ -210,6 +226,7 @@ class ControllerAgent(Agent[ControllerState]):
         self._pending_handoffs: List[tuple[str, str]] = []
         self._pending_readbacks: List[tuple[str, bool]] = []
         self._pending_sequence_updates: List[tuple[str, Any]] = []
+        self._pending_emergencies: List[tuple["Aircraft", Optional[str]]] = []
 
         # Initialize workload
         self._update_workload()
@@ -767,6 +784,234 @@ class ControllerAgent(Agent[ControllerState]):
             f"{from_controller}"
         )
         return True
+
+    # =========================================================================
+    # EMERGENCY HANDLING
+    # =========================================================================
+
+    def set_clearance_delivery(self, cd: "ClearanceDelivery") -> None:
+        """Set the clearance delivery system for issuing clearances."""
+        self._clearance_delivery = cd
+        self._emergency_handler.set_clearance_delivery(cd)
+
+    def detect_emergency(
+        self,
+        aircraft: "Aircraft",
+        declaration_text: Optional[str] = None,
+    ) -> Optional[str]:
+        """
+        Detect and process an emergency from an aircraft.
+
+        Follows FAA 7110.65 Chapter 10 procedures:
+        1. Acknowledge the emergency
+        2. Obtain necessary information
+        3. Provide assistance
+
+        Args:
+            aircraft: The aircraft with emergency
+            declaration_text: Optional pilot's radio transmission
+
+        Returns:
+            ATC acknowledgment text
+        """
+        self.state = ControllerState.EMERGENCY
+
+        response = self._emergency_handler.detect_emergency(
+            aircraft, declaration_text
+        )
+
+        if response:
+            return response.response_text
+
+        return None
+
+    def queue_emergency(
+        self,
+        aircraft: "Aircraft",
+        declaration_text: Optional[str] = None,
+    ) -> None:
+        """Queue an emergency for processing in the next step cycle."""
+        self._pending_emergencies.append((aircraft, declaration_text))
+
+    def request_souls_fuel(self, callsign: str) -> str:
+        """
+        Request souls and fuel information from pilot.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Radio transmission text
+        """
+        return self._emergency_handler.request_souls_fuel(callsign)
+
+    def update_souls_fuel(
+        self,
+        callsign: str,
+        souls: int,
+        fuel_minutes: Optional[float] = None,
+        fuel_lbs: Optional[float] = None,
+    ) -> None:
+        """
+        Update emergency record with souls/fuel information.
+
+        Args:
+            callsign: Aircraft callsign
+            souls: Souls on board
+            fuel_minutes: Fuel remaining in minutes
+            fuel_lbs: Fuel remaining in pounds
+        """
+        self._emergency_handler.update_souls_fuel(
+            callsign, souls, fuel_minutes, fuel_lbs
+        )
+
+    def provide_emergency_vectors(
+        self,
+        callsign: str,
+        heading: int,
+        altitude: int,
+        airport: str,
+        runway: str,
+    ) -> str:
+        """
+        Provide vectors to emergency aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            heading: Heading to fly
+            altitude: Altitude to maintain
+            airport: Destination airport
+            runway: Expected runway
+
+        Returns:
+            Radio transmission text
+        """
+        return self._emergency_handler.provide_vectors(
+            callsign, heading, altitude, airport, runway
+        )
+
+    def issue_emergency_approach_clearance(
+        self,
+        callsign: str,
+        approach: str,
+        runway: str,
+    ) -> tuple[str, Optional[Clearance]]:
+        """
+        Issue approach clearance to emergency aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            approach: Approach type (e.g., "ILS", "VISUAL")
+            runway: Runway identifier
+
+        Returns:
+            (transmission_text, clearance) tuple
+        """
+        self.state = ControllerState.EMERGENCY
+        transmission, clearance = self._emergency_handler.issue_approach_clearance(
+            callsign, approach, runway
+        )
+        return transmission, clearance
+
+    def issue_emergency_landing_clearance(
+        self,
+        callsign: str,
+        runway: str,
+        wind: str = "calm",
+    ) -> tuple[str, Optional[Clearance]]:
+        """
+        Issue landing clearance to emergency aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            wind: Wind information
+
+        Returns:
+            (transmission_text, clearance) tuple
+        """
+        transmission, clearance = self._emergency_handler.issue_landing_clearance(
+            callsign, runway, wind
+        )
+        return transmission, clearance
+
+    def issue_priority_clearances(self, callsign: str, runway: str) -> None:
+        """
+        Issue both APPROACH and LAND clearances for emergency aircraft.
+
+        This bypasses normal sequencing for priority handling.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+        """
+        self._emergency_handler.issue_priority_clearances(callsign, runway)
+
+    def divert_traffic(
+        self,
+        callsign: str,
+        reason: str,
+        heading: Optional[int] = None,
+        hold_fix: Optional[str] = None,
+    ) -> str:
+        """
+        Divert traffic to clear path for emergency aircraft.
+
+        Args:
+            callsign: Aircraft to divert
+            reason: Reason for diversion
+            heading: New heading
+            hold_fix: Fix to hold at
+
+        Returns:
+            Radio transmission text
+        """
+        return self._emergency_handler.divert_traffic(
+            callsign, reason, heading, hold_fix
+        )
+
+    def issue_ground_stop(self, airport: str, reason: str) -> str:
+        """
+        Issue ground stop for an airport.
+
+        Args:
+            airport: Airport identifier
+            reason: Reason for ground stop
+
+        Returns:
+            Notification text
+        """
+        return self._emergency_handler.issue_ground_stop(airport, reason)
+
+    def resolve_emergency(
+        self,
+        callsign: str,
+        notes: str = "Aircraft landed safely",
+    ) -> None:
+        """
+        Resolve an emergency after aircraft lands.
+
+        Args:
+            callsign: Aircraft callsign
+            notes: Resolution notes
+        """
+        self._emergency_handler.resolve_emergency(callsign, notes)
+        self.state = ControllerState.MONITORING
+
+    @property
+    def has_active_emergency(self) -> bool:
+        """Check if there's an active emergency."""
+        return self._emergency_handler.has_active_emergency()
+
+    @property
+    def emergency_phase(self) -> ControllerEmergencyPhase:
+        """Get current emergency phase."""
+        return self._emergency_handler.phase
+
+    @property
+    def ground_stop_active(self) -> bool:
+        """Check if ground stop is active."""
+        return self._emergency_handler.ground_stop_active
 
     # =========================================================================
     # UTILITY METHODS

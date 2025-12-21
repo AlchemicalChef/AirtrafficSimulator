@@ -64,10 +64,19 @@ from atcsim.agents.pilot.tcas import TCASResponder, TCASResponse
 from atcsim.agents.pilot.weather import WeatherAssessor
 from atcsim.agents.pilot.approach import ApproachHandler
 from atcsim.agents.pilot.phraseology import PhraseologyGenerator
+from atcsim.agents.pilot.emergency import (
+    PilotEmergencyHandler,
+    EmergencyDeclaration,
+    ATCEmergencyInstruction,
+    EmergencyPhase,
+    EmergencyType as PilotEmergencyType,
+    EmergencySeverity as PilotEmergencySeverity,
+)
 
 if TYPE_CHECKING:
     from atcsim.data.weather_transitions import WeatherState
     from atcsim.llm import LocalLLMClient
+    from atcsim.entities.aircraft import Aircraft
 
 
 logger = logging.getLogger(__name__)
@@ -212,6 +221,11 @@ class PilotAgent(Agent[PilotState]):
             llm_client=llm_client,
         )
 
+        # Emergency handler
+        self._emergency_handler = PilotEmergencyHandler(
+            callsign=callsign,
+        )
+
         # LLM state
         self.llm_client = llm_client
         self.last_explanation = ""
@@ -223,6 +237,10 @@ class PilotAgent(Agent[PilotState]):
         self._pending_clearances: List[Clearance] = []
         self._pending_tcas_alerts: List[tuple[TCASAlertType, str]] = []
         self._pending_weather: Optional["WeatherState"] = None
+        self._pending_emergency_instructions: List[ATCEmergencyInstruction] = []
+
+        # Aircraft reference (for emergency state updates)
+        self._aircraft: Optional["Aircraft"] = None
 
     # =========================================================================
     # PROPERTY ACCESSORS (with sync to handlers)
@@ -789,6 +807,126 @@ class PilotAgent(Agent[PilotState]):
             localizer_deviation,
             configured,
         )
+
+    # =========================================================================
+    # EMERGENCY HANDLING
+    # =========================================================================
+
+    def set_aircraft(self, aircraft: "Aircraft") -> None:
+        """Set the aircraft reference for emergency state updates."""
+        self._aircraft = aircraft
+        self._emergency_handler.aircraft = aircraft
+
+    def declare_emergency(
+        self,
+        emergency_type: PilotEmergencyType,
+        severity: PilotEmergencySeverity,
+        nature: str = "",
+        intentions: str = "",
+    ) -> EmergencyDeclaration:
+        """
+        Declare an emergency to ATC.
+
+        This initiates the emergency communication protocol:
+        1. Squawk 7700
+        2. Transmit MAYDAY/PAN PAN
+        3. Request priority handling
+
+        Args:
+            emergency_type: Type of emergency
+            severity: MAYDAY or PAN_PAN
+            nature: Description of the emergency
+            intentions: Pilot intentions (e.g., "land at nearest airport")
+
+        Returns:
+            EmergencyDeclaration with all details
+        """
+        self.pilot_state = PilotState.EMERGENCY
+        return self._emergency_handler.declare_emergency(
+            emergency_type=emergency_type,
+            severity=severity,
+            nature=nature,
+            intentions=intentions,
+        )
+
+    def receive_emergency_ack(self, response_text: str) -> None:
+        """
+        Process ATC acknowledgment of emergency.
+
+        Args:
+            response_text: ATC response text
+        """
+        self._emergency_handler.receive_atc_acknowledgment(response_text)
+
+    def provide_souls_fuel(self, souls: int, fuel_minutes: float) -> str:
+        """
+        Provide souls and fuel information to ATC.
+
+        Args:
+            souls: Number of persons on board
+            fuel_minutes: Fuel remaining in minutes
+
+        Returns:
+            Radio transmission text
+        """
+        return self._emergency_handler.provide_souls_fuel(souls, fuel_minutes)
+
+    def receive_emergency_instruction(
+        self,
+        instruction: ATCEmergencyInstruction,
+    ) -> str:
+        """
+        Receive and comply with ATC emergency instruction.
+
+        Args:
+            instruction: The instruction from ATC
+
+        Returns:
+            Pilot readback text
+        """
+        return self._emergency_handler.receive_instruction(instruction)
+
+    def queue_emergency_instruction(
+        self,
+        instruction: ATCEmergencyInstruction,
+    ) -> None:
+        """Queue an emergency instruction for processing in the next step cycle."""
+        self._pending_emergency_instructions.append(instruction)
+
+    def notify_landing(self) -> None:
+        """Notify that the aircraft has landed (resolves emergency)."""
+        self._emergency_handler.notify_landing()
+        if self.pilot_state == PilotState.EMERGENCY:
+            self.pilot_state = PilotState.IDLE
+
+    def cancel_emergency(self, reason: str = "") -> str:
+        """
+        Cancel the emergency (situation resolved).
+
+        Args:
+            reason: Reason for cancellation
+
+        Returns:
+            Radio transmission text
+        """
+        transmission = self._emergency_handler.cancel_emergency(reason)
+        self.pilot_state = PilotState.IDLE
+        return transmission
+
+    @property
+    def has_active_emergency(self) -> bool:
+        """Check if there's an active emergency."""
+        return self._emergency_handler.has_active_emergency()
+
+    @property
+    def emergency_phase(self) -> EmergencyPhase:
+        """Get current emergency phase."""
+        return self._emergency_handler.phase
+
+    @property
+    def current_emergency(self) -> Optional[EmergencyDeclaration]:
+        """Get current emergency declaration."""
+        return self._emergency_handler.current_emergency
 
     # =========================================================================
     # UTILITY METHODS

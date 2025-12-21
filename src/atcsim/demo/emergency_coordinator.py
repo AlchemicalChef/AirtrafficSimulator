@@ -7,6 +7,7 @@ Coordinates ATC response to emergencies including:
 - Priority sequencing
 - Communication with affected aircraft
 - Redirecting emergency aircraft towards nearest airport
+- Auto-issuing landing clearances for emergency aircraft
 """
 
 from __future__ import annotations
@@ -24,6 +25,9 @@ if TYPE_CHECKING:
     from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState
     from atcsim.atc.emergency import EmergencyHandler
     from atcsim.atc.sequencing import ArrivalSequencer
+    from atcsim.entities.clearance import ClearanceDelivery
+    from atcsim.agents.controller.core import ControllerAgent
+    from atcsim.agents.pilot.core import PilotAgent
 
 
 logger = logging.getLogger(__name__)
@@ -128,9 +132,13 @@ class EmergencyCoordinator:
     - Issuing holding instructions
     - Ground stop coordination
     - Priority sequencing updates
+    - Auto-issuing APPROACH and LAND clearances for emergencies
     """
 
     emergency_manager: Optional["EmergencyManager"] = None
+
+    # Clearance delivery for issuing emergency landing clearances
+    clearance_delivery: Optional["ClearanceDelivery"] = None
 
     # Track diverted aircraft
     diverted_aircraft: dict[str, DivertedAircraft] = field(default_factory=dict)
@@ -155,6 +163,15 @@ class EmergencyCoordinator:
 
     # Track which emergency aircraft have been redirected
     redirected_aircraft: set[str] = field(default_factory=set)
+
+    # Track which emergency aircraft have received clearances
+    cleared_for_landing: set[str] = field(default_factory=set)
+
+    # Controller agent for proper ATC communication (optional)
+    controller_agent: Optional["ControllerAgent"] = None
+
+    # Pilot agents by callsign for communication (optional)
+    pilot_agents: dict[str, "PilotAgent"] = field(default_factory=dict)
 
     def __post_init__(self):
         # Connect to emergency manager if provided
@@ -181,9 +198,229 @@ class EmergencyCoordinator:
 
         # Remove from redirected tracking
         self.redirected_aircraft.discard(callsign)
+        self.cleared_for_landing.discard(callsign)
 
         # Resume diverted aircraft
         self._resume_diverted_traffic(callsign, state.resolution_time or 0.0)
+
+    def set_clearance_delivery(self, cd: "ClearanceDelivery") -> None:
+        """Set the clearance delivery system for issuing emergency clearances."""
+        self.clearance_delivery = cd
+
+    def set_controller_agent(self, controller: "ControllerAgent") -> None:
+        """
+        Set the controller agent for proper ATC communication.
+
+        When a controller agent is set, emergency handling will use proper
+        radio communication protocols through the agent.
+
+        Args:
+            controller: The controller agent handling the airspace
+        """
+        self.controller_agent = controller
+        # Also set clearance delivery from controller if available
+        if hasattr(controller, '_clearance_delivery') and controller._clearance_delivery:
+            self.clearance_delivery = controller._clearance_delivery
+
+    def register_pilot_agent(self, callsign: str, pilot: "PilotAgent") -> None:
+        """
+        Register a pilot agent for communication.
+
+        Args:
+            callsign: Aircraft callsign
+            pilot: The pilot agent for this aircraft
+        """
+        self.pilot_agents[callsign] = pilot
+
+    def unregister_pilot_agent(self, callsign: str) -> None:
+        """Unregister a pilot agent."""
+        self.pilot_agents.pop(callsign, None)
+
+    def _handle_emergency_with_agents(
+        self,
+        aircraft: "Aircraft",
+        emergency_state: "EmergencyState",
+        sim_time: float,
+    ) -> Optional[ATCInstruction]:
+        """
+        Handle emergency using proper pilot/controller communication.
+
+        This uses the agent-based communication flow:
+        1. Controller detects emergency (7700 squawk)
+        2. Controller acknowledges and requests souls/fuel
+        3. Pilot provides souls/fuel information
+        4. Controller provides vectors and clearances
+        5. Pilot reads back instructions
+
+        Args:
+            aircraft: The emergency aircraft
+            emergency_state: Current emergency state
+            sim_time: Current simulation time
+
+        Returns:
+            ATCInstruction if one was issued
+        """
+        callsign = aircraft.callsign
+
+        # Get the emergency description for communication
+        nature = emergency_state.description or "emergency"
+
+        # Use controller agent if available for proper communication
+        if self.controller_agent:
+            # Have controller detect and process the emergency
+            ack_text = self.controller_agent.detect_emergency(
+                aircraft,
+                f"MAYDAY, {callsign}, {nature}",
+            )
+
+            if ack_text:
+                # Create instruction record
+                instruction = ATCInstruction(
+                    callsign=callsign,
+                    instruction=ack_text,
+                    frequency="121.5",
+                    timestamp=self._format_time(sim_time),
+                    priority="EMERGENCY",
+                )
+
+                if self.on_instruction:
+                    self.on_instruction(instruction)
+
+                # If we have a pilot agent, have them acknowledge
+                pilot = self.pilot_agents.get(callsign)
+                if pilot:
+                    pilot.receive_emergency_ack(ack_text)
+
+                return instruction
+
+        # Fall back to direct handling if no controller agent
+        return self._redirect_emergency_aircraft(aircraft, sim_time)
+
+    def _provide_vectors_with_agents(
+        self,
+        aircraft: "Aircraft",
+        airport: str,
+        runway: str,
+        heading: int,
+        altitude: int,
+        sim_time: float,
+    ) -> Optional[ATCInstruction]:
+        """
+        Provide vectors to emergency aircraft using proper communication.
+
+        Args:
+            aircraft: The emergency aircraft
+            airport: Destination airport
+            runway: Assigned runway
+            heading: Heading to fly
+            altitude: Altitude to maintain
+            sim_time: Current simulation time
+
+        Returns:
+            ATCInstruction if one was issued
+        """
+        callsign = aircraft.callsign
+
+        if self.controller_agent:
+            # Have controller issue vectors
+            transmission = self.controller_agent.provide_emergency_vectors(
+                callsign, heading, altitude, airport, runway
+            )
+
+            # Issue clearances through controller
+            self.controller_agent.issue_priority_clearances(callsign, runway)
+
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction=transmission,
+                frequency="121.5",
+                timestamp=self._format_time(sim_time),
+                priority="EMERGENCY",
+            )
+
+            if self.on_instruction:
+                self.on_instruction(instruction)
+
+            # Have pilot read back if available
+            pilot = self.pilot_agents.get(callsign)
+            if pilot:
+                from atcsim.agents.pilot.emergency import ATCEmergencyInstruction
+                instr = ATCEmergencyInstruction(
+                    callsign=callsign,
+                    instruction_type="VECTORS",
+                    heading=heading,
+                    altitude=altitude,
+                    runway=runway,
+                    emergency_services_notified=True,
+                )
+                pilot.receive_emergency_instruction(instr)
+
+            return instruction
+
+        return None
+
+    def _issue_emergency_landing_clearances(self, aircraft: "Aircraft", runway: str) -> bool:
+        """
+        Issue APPROACH and LAND clearances for emergency aircraft.
+
+        Emergency aircraft get priority clearances to land immediately.
+        This bypasses normal clearance validation since emergencies take priority.
+
+        Args:
+            aircraft: The emergency aircraft
+            runway: The assigned runway
+
+        Returns:
+            True if clearances were issued successfully
+        """
+        if not self.clearance_delivery:
+            logger.warning(f"No clearance delivery - cannot issue clearances for {aircraft.callsign}")
+            return False
+
+        callsign = aircraft.callsign
+
+        # Already cleared?
+        if callsign in self.cleared_for_landing:
+            return True
+
+        # Import here to avoid circular imports
+        from atcsim.entities.clearance import Clearance, ClearanceType
+
+        # Issue APPROACH clearance first (prerequisite for LAND)
+        approach_clearance = Clearance(
+            clearance_type=ClearanceType.APPROACH,
+            aircraft_callsign=callsign,
+            issued_by="EMERGENCY",
+            runway=runway,
+            approach=f"EMERGENCY VISUAL RUNWAY {runway}",
+        )
+        approach_id, approach_error = self.clearance_delivery.issue(
+            approach_clearance, validate=False  # Bypass validation for emergency
+        )
+
+        if not approach_id:
+            logger.error(f"Failed to issue APPROACH clearance for {callsign}: {approach_error}")
+            return False
+
+        # Issue LAND clearance
+        land_clearance = Clearance(
+            clearance_type=ClearanceType.LAND,
+            aircraft_callsign=callsign,
+            issued_by="EMERGENCY",
+            runway=runway,
+        )
+        land_id, land_error = self.clearance_delivery.issue(
+            land_clearance, validate=False  # Bypass validation for emergency
+        )
+
+        if not land_id:
+            logger.error(f"Failed to issue LAND clearance for {callsign}: {land_error}")
+            return False
+
+        # Mark as cleared
+        self.cleared_for_landing.add(callsign)
+        logger.info(f"Issued emergency APPROACH and LAND clearances for {callsign} runway {runway}")
+        return True
 
     def _find_nearest_airport(self, aircraft: "Aircraft") -> tuple[str, float, float]:
         """
@@ -310,6 +547,9 @@ class EmergencyCoordinator:
         # Set cleared runway (dynamically selected)
         aircraft.cleared_runway = runway_id
 
+        # Issue APPROACH and LAND clearances for emergency aircraft
+        self._issue_emergency_landing_clearances(aircraft, runway_id)
+
         # Mark as redirected
         self.redirected_aircraft.add(callsign)
 
@@ -317,7 +557,7 @@ class EmergencyCoordinator:
         timestamp = self._format_time(sim_time)
         instruction = ATCInstruction(
             callsign=callsign,
-            instruction=f"fly heading {int(bearing):03d}, vectors {airport} runway {runway_id}, descend and maintain {target_alt}",
+            instruction=f"fly heading {int(bearing):03d}, vectors {airport} runway {runway_id}, descend and maintain {target_alt}, cleared to land",
             frequency="121.5",
             timestamp=timestamp,
             priority="EMERGENCY",
@@ -335,6 +575,7 @@ class EmergencyCoordinator:
 
         Adjusts heading to track towards the airport as the aircraft moves.
         Dynamically updates runway assignment based on approach direction.
+        Sets proper descent profile to enable landing (need <=100ft at 0.5nm).
         """
         # Only update if still airborne
         if aircraft.phase.is_on_ground:
@@ -346,24 +587,42 @@ class EmergencyCoordinator:
         # Update heading to track to airport
         aircraft.assigned_heading = bearing
 
-        # Update altitude based on distance
+        # Update altitude based on distance - need to get down to landing altitude
+        # Flight progression requires: altitude <= 100ft AND distance <= 0.5nm
         current_alt = aircraft.state.position.altitude_msl
         if distance > 15:
             target_alt = 6000
         elif distance > 8:
             target_alt = 3000
-        elif distance > 3:
+        elif distance > 5:
             target_alt = 2000
-        else:
-            # Very close - set up for final approach
+        elif distance > 3:
             target_alt = 1500
+        elif distance > 2:
+            target_alt = 1000
+        elif distance > 1:
+            # Short final - set up for landing
+            target_alt = 500
 
             # Select best runway and align with it
             runway_id, runway_heading = self._select_best_runway(airport, bearing)
             aircraft.assigned_heading = runway_heading
             aircraft.cleared_runway = runway_id
 
-        # Only descend
+            # Ensure clearances are issued
+            self._issue_emergency_landing_clearances(aircraft, runway_id)
+        elif distance > 0.5:
+            # Very short final - 200ft pattern
+            target_alt = 200
+            runway_id, runway_heading = self._select_best_runway(airport, bearing)
+            aircraft.assigned_heading = runway_heading
+        else:
+            # At threshold - touchdown altitude (field elevation ~20ft)
+            target_alt = 50
+            runway_id, runway_heading = self._select_best_runway(airport, bearing)
+            aircraft.assigned_heading = runway_heading
+
+        # Always descend toward target (critical for landing)
         if target_alt < current_alt:
             aircraft.assigned_altitude = target_alt
             aircraft.cleared_altitude = target_alt

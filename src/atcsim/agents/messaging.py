@@ -271,6 +271,92 @@ class GateAssignmentContent:
         }
 
 
+@dataclass
+class EmergencyDeclarationContent:
+    """Content for emergency declaration messages (pilot to ATC)."""
+
+    callsign: str
+    severity: str              # "MAYDAY" or "PAN_PAN"
+    nature: str                # Nature of emergency
+    souls_on_board: int = 0
+    fuel_remaining_minutes: float = 0.0
+    fuel_remaining_lbs: float = 0.0
+    current_altitude: int = 0
+    current_heading: int = 0
+    pilot_intentions: str = ""
+    hazmat_on_board: bool = False
+    hazmat_description: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "callsign": self.callsign,
+            "severity": self.severity,
+            "nature": self.nature,
+            "souls_on_board": self.souls_on_board,
+            "fuel_remaining_minutes": self.fuel_remaining_minutes,
+            "fuel_remaining_lbs": self.fuel_remaining_lbs,
+            "current_altitude": self.current_altitude,
+            "current_heading": self.current_heading,
+            "pilot_intentions": self.pilot_intentions,
+            "hazmat_on_board": self.hazmat_on_board,
+            "hazmat_description": self.hazmat_description,
+        }
+
+
+@dataclass
+class EmergencyResponseContent:
+    """Content for emergency response messages (ATC to pilot)."""
+
+    callsign: str
+    response_type: str         # "ACKNOWLEDGE", "VECTORS", "APPROACH", "LANDING"
+    squawk: str = "7700"
+    heading: Optional[int] = None
+    altitude: Optional[int] = None
+    runway: Optional[str] = None
+    approach: Optional[str] = None
+    frequency: Optional[str] = None
+    emergency_services_status: str = ""  # "NOTIFIED", "STANDING_BY", "EN_ROUTE"
+    special_instructions: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "callsign": self.callsign,
+            "response_type": self.response_type,
+            "squawk": self.squawk,
+            "heading": self.heading,
+            "altitude": self.altitude,
+            "runway": self.runway,
+            "approach": self.approach,
+            "frequency": self.frequency,
+            "emergency_services_status": self.emergency_services_status,
+            "special_instructions": self.special_instructions,
+        }
+
+
+@dataclass
+class SoulsFuelReportContent:
+    """Content for souls/fuel report (pilot response to ATC request)."""
+
+    callsign: str
+    souls_on_board: int
+    fuel_remaining_minutes: float = 0.0
+    fuel_remaining_lbs: float = 0.0
+    injuries: int = 0
+    hazmat_on_board: bool = False
+    hazmat_description: str = ""
+
+    def to_dict(self) -> Dict[str, Any]:
+        return {
+            "callsign": self.callsign,
+            "souls_on_board": self.souls_on_board,
+            "fuel_remaining_minutes": self.fuel_remaining_minutes,
+            "fuel_remaining_lbs": self.fuel_remaining_lbs,
+            "injuries": self.injuries,
+            "hazmat_on_board": self.hazmat_on_board,
+            "hazmat_description": self.hazmat_description,
+        }
+
+
 # =============================================================================
 # Message Builder
 # =============================================================================
@@ -623,3 +709,85 @@ def create_gate_assignment_message(
             **assignment.to_dict(),
         })
         .build())
+
+
+def create_emergency_declaration_message(
+    pilot_id: str,
+    controller_id: str,
+    declaration: EmergencyDeclarationContent,
+) -> AgentMessage:
+    """
+    Create an emergency declaration message from pilot to ATC.
+
+    This is the initial MAYDAY/PAN PAN transmission.
+    """
+    return (MessageBuilder()
+        .from_agent(pilot_id)
+        .to_agent(controller_id)
+        .type(MessageType.REQUEST)  # Emergency is a request for priority handling
+        .content({
+            "message_type": "EMERGENCY_DECLARATION",
+            **declaration.to_dict(),
+        })
+        .priority(10)  # Highest priority
+        .require_ack()
+        .build())
+
+
+def create_emergency_response_message(
+    controller_id: str,
+    pilot_id: str,
+    response: EmergencyResponseContent,
+) -> AgentMessage:
+    """
+    Create an emergency response message from ATC to pilot.
+
+    This includes acknowledgment, vectors, and clearances.
+    """
+    return (MessageBuilder()
+        .from_agent(controller_id)
+        .to_agent(pilot_id)
+        .type(MessageType.CONFIRM)
+        .content({
+            "message_type": "EMERGENCY_RESPONSE",
+            **response.to_dict(),
+        })
+        .priority(10)
+        .require_ack()
+        .build())
+
+
+def create_souls_fuel_report_message(
+    pilot_id: str,
+    controller_id: str,
+    report: SoulsFuelReportContent,
+    in_reply_to: Optional[str] = None,
+) -> AgentMessage:
+    """
+    Create a souls/fuel report message from pilot to ATC.
+
+    This is the response to ATC's request for souls and fuel information.
+    """
+    builder = (MessageBuilder()
+        .from_agent(pilot_id)
+        .to_agent(controller_id)
+        .type(MessageType.INFORM)
+        .content({
+            "message_type": "SOULS_FUEL_REPORT",
+            **report.to_dict(),
+        })
+        .priority(9))
+
+    if in_reply_to:
+        builder.in_reply_to(in_reply_to)
+
+    return builder.build()
+
+
+# Emergency communication pattern
+PATTERNS["emergency"] = MessagePattern(
+    pattern_type="request_response",
+    timeout_seconds=5.0,      # Quick response expected
+    max_retries=3,
+    requires_ack=True,
+)

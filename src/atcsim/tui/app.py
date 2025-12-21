@@ -346,6 +346,13 @@ class ATCSimTUI:
             state.resolution_time or (self.engine.sim_time.epoch_seconds - self._start_time)
         )
 
+        # Clear old communications for this aircraft (keep last few for context)
+        self._emergency_comms = [
+            comm for comm in self._emergency_comms
+            if comm.callsign != callsign
+        ][-20:]  # Keep some recent non-emergency comms
+
+        # Add final resolution messages
         self._emergency_comms.append(EmergencyComm(
             timestamp=timestamp,
             sender="ATC",
@@ -358,9 +365,12 @@ class ATCSimTUI:
             timestamp=timestamp,
             sender="PILOT",
             callsign=callsign,
-            message="clear of runway, thank you for your assistance",
+            message="clear of runway, emergency terminated, thank you for your assistance",
             frequency="121.9",
         ))
+
+        # Clear phase tracking for this callsign
+        self._emergency_phase.pop(callsign, None)
 
         # Log resolution
         self.event_log.add_event(
@@ -759,6 +769,31 @@ class ATCSimTUI:
             crew_scheduler=self.crew_scheduler,
             arrival_scheduler=self.arrival_scheduler,
         )
+
+        # Connect emergency coordinator to clearance system for issuing emergency landing clearances
+        self.emergency_coordinator.set_clearance_delivery(self.sim_manager.clearance_delivery)
+
+        # Connect controller agent for proper emergency communication
+        # Use an approach controller for handling emergency aircraft
+        if self.facility_controllers:
+            approach_controller = next(
+                (fc for fc in self.facility_controllers if "APP" in fc.position_id),
+                None
+            )
+            if approach_controller:
+                self.emergency_coordinator.set_controller_agent(approach_controller.controller)
+                logging.getLogger(__name__).info(
+                    f"Emergency coordinator connected to {approach_controller.position_id}"
+                )
+
+            # Register all pilot agents with the emergency coordinator for communication
+            for fc in self.facility_controllers:
+                for callsign, ac_pilot in fc.aircraft_pilots.items():
+                    # Set aircraft reference on pilot agent for emergency handling
+                    if ac_pilot.aircraft:
+                        ac_pilot.pilot.set_aircraft(ac_pilot.aircraft)
+                    # Register pilot agent with emergency coordinator
+                    self.emergency_coordinator.register_pilot_agent(callsign, ac_pilot.pilot)
 
         # Issue initial clearances for all aircraft based on their phase
         # This enables clearance enforcement while allowing aircraft to progress
