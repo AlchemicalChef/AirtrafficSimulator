@@ -4,8 +4,12 @@
  * This Alloy specification models ATC clearance types, their dependencies,
  * and validity constraints.
  *
- * Correspondence: src/atcsim/entities/clearance.py (Clearance, ClearanceType)
- *                 src/atcsim/atc/controller.py (issue_clearance)
+ * Correspondence:
+ *   - src/atcsim/entities/clearance.py (Clearance, ClearanceType, ClearanceStatus, ClearanceValidator)
+ *   - src/atcsim/atc/controller.py (issue_clearance)
+ *
+ * The ClearanceValidator class in clearance.py implements these invariants.
+ * See ClearanceValidator.DEPENDENCIES, CONFLICTS, UNIQUE_TYPES, and RUNWAY_OPERATIONS.
  *
  * Key properties verified:
  * - Clearance authority (only controlling position can issue)
@@ -14,14 +18,18 @@
  * - Temporal validity (expiration, supersession)
  *
  * Clearance types modeled:
- * - Ground: IFRClearance, PushbackClearance, TaxiClearance
- * - Runway: LineUpAndWait, TakeoffClearance, LandingClearance, CrossRunwayClearance
+ * - Ground: IFRClearance, PushbackClearance, TaxiClearance, HoldShortClearance, CrossRunwayClearance
+ * - Runway: LineUpAndWait, TakeoffClearance, LandingClearance
  * - Runway operations: StopAndGo, TouchAndGo, LowApproach, OptionClearance
  * - Flight: AltitudeClearance, HeadingClearance, SpeedClearance, ApproachClearance, HoldingClearance
  * - Approach types: VisualApproach, ContactApproach
  * - Cancellations: CancelHold, ResumeNavigation, ResumeSpeed, AltitudeRestrictionCancel, SpeedRestrictionCancel
  * - Transponder: IdentClearance
+ * - Frequency: ContactClearance, MonitorClearance
  * - Special: SpecialVFRClearance
+ *
+ * Note: ClearanceStatus (ISSUED, READ_BACK, ACKNOWLEDGED, IN_PROGRESS, COMPLETED,
+ * AMENDED, CANCELLED, REJECTED) is tracked in the code but simplified in this model.
  */
 
 module Clearances
@@ -49,13 +57,15 @@ sig ControllerPosition {
 
 abstract sig ClearanceType {}
 
--- Ground clearances
+-- Ground clearances (matches ClearanceType enum in clearance.py)
 one sig IFRClearance extends ClearanceType {}
+one sig IFRRelease extends ClearanceType {}  -- Release for departure
 one sig PushbackClearance extends ClearanceType {}
 one sig TaxiClearance extends ClearanceType {}
+one sig HoldShortClearance extends ClearanceType {}  -- Hold short of runway
 
 -- Runway clearances
-one sig LineUpAndWait extends ClearanceType {}
+one sig LineUpAndWait extends ClearanceType {}  -- Position and hold
 one sig TakeoffClearance extends ClearanceType {}
 one sig LandingClearance extends ClearanceType {}
 one sig CrossRunwayClearance extends ClearanceType {}
@@ -86,6 +96,16 @@ one sig SpeedRestrictionCancel extends ClearanceType {}    -- Cancel speed restr
 
 -- Transponder
 one sig IdentClearance extends ClearanceType {}  -- Squawk ident
+one sig SquawkClearance extends ClearanceType {}  -- Squawk code assignment
+
+-- Frequency clearances
+one sig ContactClearance extends ClearanceType {}  -- Contact frequency
+one sig MonitorClearance extends ClearanceType {}  -- Monitor frequency
+
+-- Routing clearances
+one sig DirectClearance extends ClearanceType {}  -- Proceed direct to fix
+one sig TurnClearance extends ClearanceType {}  -- Turn left/right heading
+one sig CrossAtClearance extends ClearanceType {}  -- Cross fix at altitude
 
 -- Special clearances
 one sig SpecialVFRClearance extends ClearanceType {}

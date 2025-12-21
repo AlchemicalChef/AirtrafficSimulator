@@ -5,8 +5,10 @@
  * controller positions, ensuring proper transfer of responsibility.
  *
  * Correspondence:
- *   TLA+: specs/tla/HandoffProtocol.tla (behavioral)
- *   Python: src/atcsim/atc/controller.py (Handoff, HandoffManager)
+ *   TLA+: specs/tla/HandoffProtocol.tla (behavioral specification)
+ *   Python:
+ *     - src/atcsim/atc/controller.py (ControllerPosition, PositionType, FacilityType)
+ *     - src/atcsim/atc/handoff.py (Handoff, HandoffState, HandoffManager)
  *
  * Key Assertions:
  *   - UniqueOwnership: Each aircraft has exactly one controlling position
@@ -18,6 +20,12 @@
  *   - Orphaned aircraft (no controller)
  *   - Double ownership (multiple controllers)
  *   - Invalid facility transitions
+ *
+ * Position types modeled (matches PositionType enum):
+ *   Tower: Local, Ground, Clearance, FlightData
+ *   TRACON: Departure, Approach, Feeder, Final
+ *   Center: Radar, Data, Tracker
+ *   Supervisory: Supervisor, TrafficManager
  */
 
 module ControllerHandoff
@@ -76,9 +84,26 @@ sig FacilityId {}
 
 /**
  * Position type within a facility
+ * Matches PositionType enum in src/atcsim/atc/controller.py
  */
 abstract sig PositionType {}
-one sig Local, Ground, Clearance, Departure, Approach, Radar, FlightData extends PositionType {}
+-- Tower positions
+one sig Local extends PositionType {}        -- LOCAL_CONTROL - Runway operations
+one sig Ground extends PositionType {}       -- GROUND_CONTROL - Taxi operations
+one sig Clearance extends PositionType {}    -- CLEARANCE_DELIVERY - IFR clearances
+one sig FlightData extends PositionType {}   -- FLIGHT_DATA - Flight strips, coordination
+-- TRACON positions
+one sig Departure extends PositionType {}    -- DEPARTURE - Departure handling
+one sig Approach extends PositionType {}     -- APPROACH - Arrival sequencing
+one sig Feeder extends PositionType {}       -- FEEDER - Feeds to final
+one sig Final extends PositionType {}        -- FINAL - Final approach sequencing
+-- Center positions
+one sig Radar extends PositionType {}        -- RADAR - R-side radar controller
+one sig Data extends PositionType {}         -- DATA - D-side data/handoff coordinator
+one sig Tracker extends PositionType {}      -- TRACKER - Flight data
+-- Supervisory positions
+one sig Supervisor extends PositionType {}   -- SUPERVISOR - Operations supervisor
+one sig TrafficManager extends PositionType {} -- TRAFFIC_MANAGER - TMU position
 
 /**
  * A specific controller position (e.g., "JFK Local East")
@@ -177,15 +202,16 @@ fact HandoffAltitudeValid {
 
 /**
  * Valid position types per facility type
+ * Matches PositionType assignments in controller.py
  */
 fact ValidPositionTypes {
     all p: ControllerPosition | {
         p.facility.facilityType = Tower implies
-            p.positionType in (Local + Ground + Clearance)
+            p.positionType in (Local + Ground + Clearance + FlightData + Supervisor)
         p.facility.facilityType = TRACON implies
-            p.positionType in (Departure + Approach + FlightData)
+            p.positionType in (Departure + Approach + Feeder + Final + FlightData + Supervisor + TrafficManager)
         p.facility.facilityType = Center implies
-            p.positionType in (Radar + FlightData)
+            p.positionType in (Radar + Data + Tracker + FlightData + Supervisor + TrafficManager)
     }
 }
 

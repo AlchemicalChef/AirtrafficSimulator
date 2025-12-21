@@ -7,9 +7,11 @@
  *   - Emergency status tracking (ACTIVE -> HANDLED -> RESOLVED | CANCELLED)
  *   - Squawk code assignment (7700, 7600, 7500)
  *   - ARFF (Aircraft Rescue and Fire Fighting) notification requirements
+ *   - Minimum fuel advisory handling (advisory, not emergency)
+ *   - Aircraft capabilities tracking (degraded systems)
  *
- * Correspondence: src/atcsim/core/emergency.py (EmergencyManager)
- *                 src/atcsim/entities/aircraft.py (Emergency states)
+ * Correspondence: src/atcsim/entities/emergency.py (Emergency, EmergencyType, EmergencySeverity)
+ *                 src/atcsim/atc/emergency.py (EmergencyHandler, ARFFNotification)
  *
  * Safety Properties:
  *   - SeverityOneLevelChange: Severity changes by exactly one level
@@ -57,24 +59,84 @@ SeverityOrdinal(s) ==
 StatusValues == {"NONE", "ACTIVE", "HANDLED", "RESOLVED", "CANCELLED"}
 
 \* Emergency types determine squawk codes and response
+\* Matches EmergencyType enum in src/atcsim/entities/emergency.py
 EmergencyTypes == {
-    "GENERAL",          \* General emergency - Squawk 7700
-    "RADIO_FAILURE",    \* NORDO (No Radio) - Squawk 7600
-    "HIJACK",           \* Security threat - Squawk 7500
-    "MEDICAL",          \* Medical emergency - Squawk 7700
-    "FUEL",             \* Fuel emergency - Squawk 7700
-    "MECHANICAL",       \* Mechanical failure - Squawk 7700
-    "FIRE"              \* Fire on board - Squawk 7700
+    \* Engine/powerplant
+    "ENGINE_FAILURE_SINGLE",    \* Single engine failure - Squawk 7700
+    "ENGINE_FAILURE_DUAL",      \* Dual/all engine failure - Squawk 7700
+    "ENGINE_FIRE",              \* Engine fire - Squawk 7700
+    "ENGINE_SHUTDOWN",          \* Precautionary shutdown - Squawk 7700
+
+    \* Pressurization
+    "PRESSURIZATION_LOSS",      \* Cabin depressurization - Squawk 7700
+    "RAPID_DECOMPRESSION",      \* Rapid decompression - Squawk 7700
+
+    \* Systems
+    "HYDRAULIC_FAILURE",        \* Hydraulic system failure - Squawk 7700
+    "HYDRAULIC_LOW",            \* Low hydraulic pressure - Squawk 7700
+    "ELECTRICAL_FAILURE",       \* Electrical system failure - Squawk 7700
+    "ELECTRICAL_SMOKE",         \* Electrical smoke/fire - Squawk 7700
+    "FLIGHT_CONTROL",           \* Flight control malfunction - Squawk 7700
+    "GEAR_MALFUNCTION",         \* Landing gear problem - Squawk 7700
+
+    \* Fuel
+    "FUEL_EMERGENCY",           \* Declared fuel emergency - Squawk 7700
+    "FUEL_LEAK",                \* Fuel leak - Squawk 7700
+    "FUEL_IMBALANCE",           \* Fuel imbalance - Squawk 7700
+
+    \* Medical
+    "MEDICAL_EMERGENCY",        \* Medical emergency onboard - Squawk 7700
+    "MEDICAL_DIVERSION",        \* Diversion for medical - Squawk 7700
+
+    \* Security
+    "HIJACK",                   \* Aircraft hijacking - Squawk 7500
+    "SECURITY_THREAT",          \* Security threat - Squawk 7700
+    "UNRULY_PASSENGER",         \* Unruly passenger - Squawk 7700
+
+    \* Communications
+    "NORDO",                    \* Lost communications - Squawk 7600
+    "RADIO_FAILURE",            \* Partial radio failure - Squawk 7600
+
+    \* Weather/environmental
+    "ICING",                    \* Severe icing - Squawk 7700
+    "WINDSHEAR",                \* Windshear encounter - Squawk 7700
+    "TURBULENCE_SEVERE",        \* Severe turbulence - Squawk 7700
+    "BIRD_STRIKE",              \* Bird strike - Squawk 7700
+
+    \* Structural
+    "STRUCTURAL_DAMAGE",        \* Structural damage - Squawk 7700
+    "CARGO_FIRE",               \* Cargo compartment fire - Squawk 7700
+    "CABIN_FIRE",               \* Cabin fire - Squawk 7700
+
+    \* Other
+    "OTHER"                     \* Other emergency - Squawk 7700
 }
 
 \* Standard emergency squawk codes
 SquawkCodes == {7700, 7600, 7500, 1200}  \* 1200 = VFR, normal operations
 
 \* Correct squawk code for each emergency type
+\* Matches Emergency.get_recommended_squawk() in src/atcsim/entities/emergency.py
 CorrectSquawk(etype) ==
-    CASE etype = "RADIO_FAILURE" -> 7600
-      [] etype = "HIJACK"        -> 7500
+    CASE etype = "NORDO"         -> 7600  \* Lost communications
+      [] etype = "RADIO_FAILURE" -> 7600  \* Partial radio failure
+      [] etype = "HIJACK"        -> 7500  \* Hijacking - discrete code
       [] OTHER                   -> 7700  \* All other emergencies use 7700
+
+\* Emergency types that require ARFF notification
+\* Matches Emergency.requires_arff property in src/atcsim/entities/emergency.py
+ARFFRequiredTypes == {
+    "ENGINE_FIRE",
+    "ENGINE_FAILURE_DUAL",
+    "GEAR_MALFUNCTION",
+    "HYDRAULIC_FAILURE",
+    "ELECTRICAL_SMOKE",
+    "CARGO_FIRE",
+    "CABIN_FIRE",
+    "FUEL_LEAK",
+    "STRUCTURAL_DAMAGE",
+    "BIRD_STRIKE"
+}
 
 VARIABLES
     \* Emergency state for each aircraft
@@ -388,16 +450,17 @@ CorrectSquawkAssignment ==
             squawkCode[a] = CorrectSquawk(emergencyType[a])
 
 \* Additional property: 7700 for general emergency types
+\* All emergency types except NORDO, RADIO_FAILURE, and HIJACK use 7700
 Squawk7700ForGeneralEmergency ==
     \A a \in AIRCRAFT:
         (HasActiveEmergency(a) /\
-         emergencyType[a] \in {"GENERAL", "MEDICAL", "FUEL", "MECHANICAL", "FIRE"}) =>
+         emergencyType[a] \notin {"NORDO", "RADIO_FAILURE", "HIJACK", "NONE"}) =>
             squawkCode[a] = 7700
 
-\* Additional property: 7600 for radio failure
+\* Additional property: 7600 for radio failure (NORDO or partial)
 Squawk7600ForRadioFailure ==
     \A a \in AIRCRAFT:
-        (HasActiveEmergency(a) /\ emergencyType[a] = "RADIO_FAILURE") =>
+        (HasActiveEmergency(a) /\ emergencyType[a] \in {"NORDO", "RADIO_FAILURE"}) =>
             squawkCode[a] = 7600
 
 \* Additional property: 7500 for hijack

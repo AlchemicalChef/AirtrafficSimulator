@@ -38,23 +38,37 @@ VARIABLES
  * Type Definitions
  ***************************************************************************)
 
+\* FlightPhases matches FlightPhase enum in src/atcsim/entities/aircraft.py
 FlightPhases == {
+    \* Ground operations
     "PREFLIGHT",        \* At gate, preparing for flight
     "PUSHBACK",         \* Pushing back from gate
     "TAXI_OUT",         \* Taxiing to runway
     "HOLDING_SHORT",    \* Holding short of runway
-    "LINE_UP_AND_WAIT", \* On runway, awaiting takeoff clearance
-    "TAKEOFF_ROLL",     \* On runway, taking off
-    "INITIAL_CLIMB",    \* Climbing after takeoff
+
+    \* Takeoff and climb
+    "TAKEOFF_ROLL",     \* On runway, accelerating
+    "ROTATION",         \* Rotating for liftoff
+    "INITIAL_CLIMB",    \* Below transition altitude
     "CLIMB",            \* Climbing to cruise altitude
-    "CRUISE",           \* Level flight at cruise
-    "DESCENT",          \* Descending toward destination
-    "HOLDING",          \* Airborne holding pattern
-    "APPROACH",         \* On approach procedure
-    "FINAL",            \* On final approach
-    "LANDING",          \* Landing roll
+
+    \* Cruise
+    "CRUISE",           \* Level flight at cruise altitude
+
+    \* Descent and approach
+    "DESCENT",          \* Descending from cruise
+    "APPROACH",         \* On arrival procedure
+    "FINAL_APPROACH",   \* On final approach course
+
+    \* Landing and arrival
+    "LANDING_ROLL",     \* On runway, decelerating
     "TAXI_IN",          \* Taxiing to gate
-    "PARKED"            \* At gate, flight complete
+    "PARKED",           \* At gate, engines off
+
+    \* Special states
+    "HOLDING",          \* In holding pattern
+    "GO_AROUND",        \* Executing go-around
+    "DIVERTING"         \* Diverting to alternate
 }
 
 ClearanceTypes == {
@@ -109,36 +123,37 @@ TypeOK ==
  ***************************************************************************)
 
 \* Define valid next phases from each phase
+\* Matches FlightPhase transitions in src/atcsim/entities/aircraft.py
 ValidNextPhase(currentPhase) ==
     CASE currentPhase = "PREFLIGHT" -> {"PUSHBACK"}
       [] currentPhase = "PUSHBACK" -> {"TAXI_OUT"}
       [] currentPhase = "TAXI_OUT" -> {"HOLDING_SHORT"}
-      [] currentPhase = "HOLDING_SHORT" -> {"LINE_UP_AND_WAIT", "TAKEOFF_ROLL", "TAXI_OUT"}
-      [] currentPhase = "LINE_UP_AND_WAIT" -> {"TAKEOFF_ROLL"}  \* Awaiting takeoff clearance
-      [] currentPhase = "TAKEOFF_ROLL" -> {"INITIAL_CLIMB"}
-      [] currentPhase = "INITIAL_CLIMB" -> {"CLIMB"}
-      [] currentPhase = "CLIMB" -> {"CRUISE", "DESCENT", "HOLDING"}  \* Can enter hold
-      [] currentPhase = "CRUISE" -> {"DESCENT", "HOLDING"}  \* Can enter hold
-      [] currentPhase = "DESCENT" -> {"APPROACH", "HOLDING"}  \* Can enter hold
-      [] currentPhase = "HOLDING" -> {"APPROACH", "DESCENT", "CLIMB"}  \* Exit holding
-      [] currentPhase = "APPROACH" -> {"FINAL", "HOLDING", "INITIAL_CLIMB"}  \* Can hold or miss
-      [] currentPhase = "FINAL" -> {"LANDING", "INITIAL_CLIMB"}   \* Go-around -> initial climb
-      [] currentPhase = "LANDING" -> {"TAXI_IN"}
+      [] currentPhase = "HOLDING_SHORT" -> {"TAKEOFF_ROLL", "TAXI_OUT"}  \* Line up and wait is implicit
+      [] currentPhase = "TAKEOFF_ROLL" -> {"ROTATION"}
+      [] currentPhase = "ROTATION" -> {"INITIAL_CLIMB"}
+      [] currentPhase = "INITIAL_CLIMB" -> {"CLIMB", "GO_AROUND"}  \* Can go around early
+      [] currentPhase = "CLIMB" -> {"CRUISE", "DESCENT", "HOLDING", "DIVERTING"}  \* Can hold or divert
+      [] currentPhase = "CRUISE" -> {"DESCENT", "HOLDING", "DIVERTING"}  \* Can hold or divert
+      [] currentPhase = "DESCENT" -> {"APPROACH", "HOLDING", "DIVERTING"}  \* Can hold or divert
+      [] currentPhase = "HOLDING" -> {"APPROACH", "DESCENT", "CLIMB", "DIVERTING"}  \* Exit holding
+      [] currentPhase = "APPROACH" -> {"FINAL_APPROACH", "HOLDING", "GO_AROUND"}  \* Can hold or go around
+      [] currentPhase = "FINAL_APPROACH" -> {"LANDING_ROLL", "GO_AROUND"}  \* Land or go around
+      [] currentPhase = "LANDING_ROLL" -> {"TAXI_IN"}
       [] currentPhase = "TAXI_IN" -> {"PARKED"}
       [] currentPhase = "PARKED" -> {"PREFLIGHT"}  \* New flight
+      [] currentPhase = "GO_AROUND" -> {"INITIAL_CLIMB", "CLIMB"}  \* Resume climb after go-around
+      [] currentPhase = "DIVERTING" -> {"DESCENT", "APPROACH"}  \* Continue to alternate
       [] OTHER -> {}
 
 \* Clearance requirements for phase transitions
 RequiredClearance(fromPhase, toPhase) ==
     CASE fromPhase = "PREFLIGHT" /\ toPhase = "PUSHBACK" -> {"IFR_CLEARANCE", "PUSHBACK"}
       [] fromPhase = "PUSHBACK" /\ toPhase = "TAXI_OUT" -> {"TAXI"}
-      [] fromPhase = "HOLDING_SHORT" /\ toPhase = "LINE_UP_AND_WAIT" -> {"LINE_UP"}
       [] fromPhase = "HOLDING_SHORT" /\ toPhase = "TAKEOFF_ROLL" -> {"TAKEOFF"}
-      [] fromPhase = "LINE_UP_AND_WAIT" /\ toPhase = "TAKEOFF_ROLL" -> {"TAKEOFF"}
-      [] fromPhase = "APPROACH" /\ toPhase = "FINAL" -> {"APPROACH"}
+      [] fromPhase = "APPROACH" /\ toPhase = "FINAL_APPROACH" -> {"APPROACH"}
       [] fromPhase = "APPROACH" /\ toPhase = "HOLDING" -> {"HOLD"}
       [] fromPhase = "DESCENT" /\ toPhase = "HOLDING" -> {"HOLD"}
-      [] fromPhase = "FINAL" /\ toPhase = "LANDING" -> {"LANDING"}
+      [] fromPhase = "FINAL_APPROACH" /\ toPhase = "LANDING_ROLL" -> {"LANDING"}
       [] OTHER -> {}  \* No specific clearance required
 
 \* Check if aircraft has all required clearances
@@ -176,8 +191,9 @@ RevokeClearance(a, clearanceType) ==
     \* Prevent IFR clearance revocation while in flight phases that require it
     /\ ~(clearanceType = "IFR_CLEARANCE" /\
          phase[a] \in {"PUSHBACK", "TAXI_OUT", "HOLDING_SHORT", "TAKEOFF_ROLL",
-                       "INITIAL_CLIMB", "CLIMB", "CRUISE", "DESCENT",
-                       "APPROACH", "FINAL", "LANDING", "TAXI_IN"})
+                       "ROTATION", "INITIAL_CLIMB", "CLIMB", "CRUISE", "DESCENT",
+                       "APPROACH", "FINAL_APPROACH", "LANDING_ROLL", "TAXI_IN",
+                       "HOLDING", "GO_AROUND", "DIVERTING"})
     /\ clearances' = [clearances EXCEPT ![a] = @ \ {clearanceType}]
     /\ UNCHANGED <<phase, position, origin, destination, isEmergency, emergencyType, time>>
 
@@ -192,13 +208,13 @@ TransitionPhase(a, newPhase) ==
         CASE newPhase \in {"PREFLIGHT", "PARKED"} -> "GATE"
           [] newPhase = "PUSHBACK" -> "RAMP"
           [] newPhase \in {"TAXI_OUT", "TAXI_IN"} -> "TAXIWAY"
-          [] newPhase \in {"HOLDING_SHORT", "LINE_UP_AND_WAIT", "TAKEOFF_ROLL", "LANDING"} -> "RUNWAY"
-          [] newPhase \in {"INITIAL_CLIMB", "APPROACH", "FINAL"} -> "AIRBORNE_LOW"
-          [] newPhase \in {"CLIMB", "CRUISE", "DESCENT", "HOLDING"} -> "AIRBORNE_HIGH"
+          [] newPhase \in {"HOLDING_SHORT", "TAKEOFF_ROLL", "ROTATION", "LANDING_ROLL"} -> "RUNWAY"
+          [] newPhase \in {"INITIAL_CLIMB", "APPROACH", "FINAL_APPROACH", "GO_AROUND"} -> "AIRBORNE_LOW"
+          [] newPhase \in {"CLIMB", "CRUISE", "DESCENT", "HOLDING", "DIVERTING"} -> "AIRBORNE_HIGH"
           [] OTHER -> position[a]]
-    \* Clear takeoff clearance after takeoff, landing clearance after landing, line up after takeoff
+    \* Clear clearances after they are used
     /\ clearances' = [clearances EXCEPT ![a] =
-        IF newPhase = "INITIAL_CLIMB" THEN @ \ {"TAKEOFF", "LINE_UP"}
+        IF newPhase = "INITIAL_CLIMB" THEN @ \ {"TAKEOFF"}
         ELSE IF newPhase = "TAXI_IN" THEN @ \ {"LANDING"}
         ELSE IF newPhase = "APPROACH" THEN @ \ {"HOLD"}  \* Clear hold when leaving pattern
         ELSE @]
@@ -228,18 +244,17 @@ EmergencyTransition(a, newPhase) ==
         CASE newPhase \in {"PREFLIGHT", "PARKED"} -> "GATE"
           [] newPhase = "PUSHBACK" -> "RAMP"
           [] newPhase \in {"TAXI_OUT", "TAXI_IN"} -> "TAXIWAY"
-          [] newPhase \in {"HOLDING_SHORT", "LINE_UP_AND_WAIT", "TAKEOFF_ROLL", "LANDING"} -> "RUNWAY"
-          [] newPhase \in {"INITIAL_CLIMB", "APPROACH", "FINAL"} -> "AIRBORNE_LOW"
-          [] newPhase \in {"CLIMB", "CRUISE", "DESCENT", "HOLDING"} -> "AIRBORNE_HIGH"
+          [] newPhase \in {"HOLDING_SHORT", "TAKEOFF_ROLL", "ROTATION", "LANDING_ROLL"} -> "RUNWAY"
+          [] newPhase \in {"INITIAL_CLIMB", "APPROACH", "FINAL_APPROACH", "GO_AROUND"} -> "AIRBORNE_LOW"
+          [] newPhase \in {"CLIMB", "CRUISE", "DESCENT", "HOLDING", "DIVERTING"} -> "AIRBORNE_HIGH"
           [] OTHER -> position[a]]
     /\ UNCHANGED <<clearances, origin, destination, isEmergency, emergencyType, time>>
 
 \* Go around / missed approach
-\* NOTE: Transitions to INITIAL_CLIMB (not CLIMB) per airline captain review
-\* Go-around occurs at low altitude, requiring initial climb phase before cruise climb
+\* NOTE: Transitions to GO_AROUND phase which then proceeds to INITIAL_CLIMB
 GoAround(a) ==
-    /\ phase[a] \in {"APPROACH", "FINAL"}
-    /\ phase' = [phase EXCEPT ![a] = "INITIAL_CLIMB"]
+    /\ phase[a] \in {"APPROACH", "FINAL_APPROACH"}
+    /\ phase' = [phase EXCEPT ![a] = "GO_AROUND"]
     /\ position' = [position EXCEPT ![a] = "AIRBORNE_LOW"]
     /\ clearances' = [clearances EXCEPT ![a] = @ \ {"APPROACH", "LANDING"}]
     /\ UNCHANGED <<origin, destination, isEmergency, emergencyType, time>>
@@ -296,15 +311,16 @@ NoUnauthorizedTakeoff ==
 \* No landing without landing clearance (non-emergency)
 NoUnauthorizedLanding ==
     \A a \in Aircraft:
-        (phase[a] = "LANDING" /\ ~isEmergency[a]) =>
+        (phase[a] = "LANDING_ROLL" /\ ~isEmergency[a]) =>
             "LANDING" \in clearances[a]
 
 \* Must have IFR clearance before pushback
 IFRClearanceRequired ==
     \A a \in Aircraft:
-        phase[a] \in {"PUSHBACK", "TAXI_OUT", "HOLDING_SHORT", "LINE_UP_AND_WAIT",
-                      "TAKEOFF_ROLL", "INITIAL_CLIMB", "CLIMB", "CRUISE",
-                      "DESCENT", "HOLDING", "APPROACH", "FINAL", "LANDING", "TAXI_IN"} =>
+        phase[a] \in {"PUSHBACK", "TAXI_OUT", "HOLDING_SHORT",
+                      "TAKEOFF_ROLL", "ROTATION", "INITIAL_CLIMB", "CLIMB", "CRUISE",
+                      "DESCENT", "HOLDING", "APPROACH", "FINAL_APPROACH", "LANDING_ROLL",
+                      "TAXI_IN", "GO_AROUND", "DIVERTING"} =>
             ("IFR_CLEARANCE" \in clearances[a] \/ isEmergency[a])
 
 \* Position matches phase
@@ -313,8 +329,8 @@ PositionConsistent ==
         /\ (phase[a] \in {"PREFLIGHT", "PARKED"} => position[a] = "GATE")
         /\ (phase[a] = "PUSHBACK" => position[a] = "RAMP")
         /\ (phase[a] \in {"TAXI_OUT", "TAXI_IN"} => position[a] = "TAXIWAY")
-        /\ (phase[a] \in {"HOLDING_SHORT", "LINE_UP_AND_WAIT", "TAKEOFF_ROLL", "LANDING"} => position[a] = "RUNWAY")
-        /\ (phase[a] = "HOLDING" => position[a] = "AIRBORNE_HIGH")
+        /\ (phase[a] \in {"HOLDING_SHORT", "TAKEOFF_ROLL", "ROTATION", "LANDING_ROLL"} => position[a] = "RUNWAY")
+        /\ (phase[a] \in {"HOLDING", "DIVERTING"} => position[a] = "AIRBORNE_HIGH")
 
 \* Combined safety invariant
 Safety ==
@@ -334,7 +350,7 @@ FlightEventuallyCompletes ==
 \* Emergency aircraft get priority handling (eventually land)
 EmergencyEventuallyLands ==
     \A a \in Aircraft:
-        (isEmergency[a] /\ phase[a] \in {"CRUISE", "DESCENT", "APPROACH", "FINAL"})
+        (isEmergency[a] /\ phase[a] \in {"CRUISE", "DESCENT", "APPROACH", "FINAL_APPROACH", "DIVERTING"})
             ~> phase[a] = "PARKED"
 
 (***************************************************************************

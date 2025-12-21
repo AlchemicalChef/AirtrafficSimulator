@@ -11,7 +11,12 @@
  *
  * FAA Reference: Order 7110.65 Chapter 10 (Emergency Procedures)
  *
- * Correspondence: atcsim/atc/emergency.py
+ * Correspondence:
+ *   - src/atcsim/entities/emergency.py (Emergency, EmergencyType, EmergencySeverity, EmergencyStatus)
+ *   - src/atcsim/atc/emergency.py (EmergencyHandler, ARFFNotification)
+ *
+ * Note: MinimumFuelAdvisory is modeled separately as it is NOT an emergency.
+ * See MinimumFuelAdvisory class in entities/emergency.py.
  */
 module EmergencyProcedures
 
@@ -50,26 +55,60 @@ one sig SquawkNormal extends SquawkCode {} -- Any normal discrete code
 
 -- =============================================================================
 -- EMERGENCY TYPES
+-- Matches EmergencyType enum in src/atcsim/entities/emergency.py
 -- =============================================================================
 
 abstract sig EmergencyType {}
-one sig EngineFailure extends EmergencyType {}
-one sig EngineFireInFlight extends EmergencyType {}
-one sig CabinFire extends EmergencyType {}
-one sig SmokeInCockpit extends EmergencyType {}
-one sig MedicalEmergency extends EmergencyType {}
-one sig FuelEmergency extends EmergencyType {}
-one sig HydraulicFailure extends EmergencyType {}
-one sig ElectricalFailure extends EmergencyType {}
-one sig PressurizationFailure extends EmergencyType {}
-one sig LostCommunications extends EmergencyType {}
-one sig SecurityThreat extends EmergencyType {}
-one sig Hijacking extends EmergencyType {}
-one sig BirdStrike extends EmergencyType {}
-one sig WindshearEncounter extends EmergencyType {}
-one sig ControlSurfaceFailure extends EmergencyType {}
-one sig LandingGearFailure extends EmergencyType {}
-one sig DualEngineFail extends EmergencyType {}
+
+-- Engine/powerplant emergencies
+one sig EngineFailureSingle extends EmergencyType {}  -- Single engine failure
+one sig EngineFailureDual extends EmergencyType {}    -- Dual/all engine failure
+one sig EngineFire extends EmergencyType {}           -- Engine fire
+one sig EngineShutdown extends EmergencyType {}       -- Precautionary shutdown
+
+-- Pressurization emergencies
+one sig PressurizationLoss extends EmergencyType {}   -- Cabin depressurization
+one sig RapidDecompression extends EmergencyType {}   -- Rapid/explosive decompression
+
+-- Systems emergencies
+one sig HydraulicFailure extends EmergencyType {}     -- Hydraulic system failure
+one sig HydraulicLow extends EmergencyType {}         -- Low hydraulic pressure
+one sig ElectricalFailure extends EmergencyType {}    -- Electrical system failure
+one sig ElectricalSmoke extends EmergencyType {}      -- Electrical smoke/fire
+one sig FlightControl extends EmergencyType {}        -- Flight control malfunction
+one sig GearMalfunction extends EmergencyType {}      -- Landing gear problem
+
+-- Fuel emergencies
+one sig FuelEmergency extends EmergencyType {}        -- Declared fuel emergency
+one sig FuelLeak extends EmergencyType {}             -- Fuel leak
+one sig FuelImbalance extends EmergencyType {}        -- Fuel imbalance
+
+-- Medical emergencies
+one sig MedicalEmergency extends EmergencyType {}     -- Medical emergency onboard
+one sig MedicalDiversion extends EmergencyType {}     -- Diversion for medical
+
+-- Security emergencies
+one sig Hijacking extends EmergencyType {}            -- Aircraft hijacking (7500)
+one sig SecurityThreat extends EmergencyType {}       -- Security threat
+one sig UnrulyPassenger extends EmergencyType {}      -- Unruly passenger
+
+-- Communications emergencies
+one sig NORDO extends EmergencyType {}                -- Lost communications (7600)
+one sig RadioFailure extends EmergencyType {}         -- Partial radio failure (7600)
+
+-- Weather/environmental emergencies
+one sig Icing extends EmergencyType {}                -- Severe icing
+one sig Windshear extends EmergencyType {}            -- Windshear encounter
+one sig TurbulenceSevere extends EmergencyType {}     -- Severe turbulence
+one sig BirdStrike extends EmergencyType {}           -- Bird strike
+
+-- Structural emergencies
+one sig StructuralDamage extends EmergencyType {}     -- Structural damage
+one sig CargoFire extends EmergencyType {}            -- Cargo compartment fire
+one sig CabinFire extends EmergencyType {}            -- Cabin fire
+
+-- Other
+one sig OtherEmergency extends EmergencyType {}       -- Other emergency
 
 -- =============================================================================
 -- EMERGENCY SEVERITY
@@ -91,17 +130,17 @@ sig Emergency {
     declaredAt: one Time,
     status: EmergencyStatus one -> Time,
     assignedRunway: Runway lone -> Time,
-    requiresCFR: Bool one -> Time,     -- Crash/Fire/Rescue
+    requiresARFF: Bool one -> Time,    -- Aircraft Rescue and Fire Fighting
     requiresMedical: Bool one -> Time,
     priority: Int one -> Time          -- 1 = highest
 }
 
+-- EmergencyStatus matches EmergencyStatus enum in src/atcsim/entities/emergency.py
 abstract sig EmergencyStatus {}
-one sig Declared extends EmergencyStatus {}
-one sig BeingHandled extends EmergencyStatus {}
-one sig OnFinalApproach extends EmergencyStatus {}
-one sig Landed extends EmergencyStatus {}
-one sig Resolved extends EmergencyStatus {}
+one sig Active extends EmergencyStatus {}       -- Emergency is ongoing
+one sig Handled extends EmergencyStatus {}      -- Emergency is being handled
+one sig StatusResolved extends EmergencyStatus {}   -- Emergency has been resolved
+one sig Cancelled extends EmergencyStatus {}    -- Emergency was cancelled (false alarm)
 
 sig Runway {
     identifier: one RunwayId,
@@ -112,22 +151,23 @@ sig Runway {
 sig RunwayId {}
 
 -- =============================================================================
--- CFR (CRASH/FIRE/RESCUE) RESOURCES
+-- ARFF (AIRCRAFT RESCUE AND FIRE FIGHTING) RESOURCES
+-- Matches ARFFNotification in src/atcsim/atc/emergency.py
 -- =============================================================================
 
-sig CFRStation {
-    equipment: set CFREquipment,
+sig ARFFStation {
+    equipment: set ARFFEquipment,
     responseTime: one Int,    -- Seconds
     isDeployed: Bool one -> Time,
     assignedTo: Emergency lone -> Time
 }
 
-abstract sig CFREquipment {}
-one sig FireEngine extends CFREquipment {}
-one sig RescueVehicle extends CFREquipment {}
-one sig FoamTruck extends CFREquipment {}
-one sig AmbulanceUnit extends CFREquipment {}
-one sig CommandVehicle extends CFREquipment {}
+abstract sig ARFFEquipment {}
+one sig FireEngine extends ARFFEquipment {}
+one sig RescueVehicle extends ARFFEquipment {}
+one sig FoamTruck extends ARFFEquipment {}
+one sig AmbulanceUnit extends ARFFEquipment {}
+one sig CommandVehicle extends ARFFEquipment {}
 
 -- =============================================================================
 -- EMERGENCY-SQUAWK MAPPING
@@ -135,19 +175,26 @@ one sig CommandVehicle extends CFREquipment {}
 
 /**
  * EmergencySquawkAssignment - Correct squawk for emergency type
+ * Matches Emergency.get_recommended_squawk() in src/atcsim/entities/emergency.py
  */
 pred EmergencySquawkAssignment[e: Emergency, t: Time] {
-    e.status.t in (Declared + BeingHandled + OnFinalApproach) implies (
-        (e.emergencyType = LostCommunications implies
+    e.status.t in (Active + Handled) implies (
+        -- NORDO and RadioFailure get 7600
+        (e.emergencyType in (NORDO + RadioFailure) implies
             e.aircraft.squawk.t = Squawk7600) and
-        (e.emergencyType in (Hijacking + SecurityThreat) implies
+        -- Hijacking gets 7500
+        (e.emergencyType = Hijacking implies
             e.aircraft.squawk.t = Squawk7500) and
-        (e.emergencyType in (EngineFailure + EngineFireInFlight + CabinFire +
-                             SmokeInCockpit + FuelEmergency + DualEngineFail +
-                             HydraulicFailure + ElectricalFailure +
-                             PressurizationFailure + BirdStrike +
-                             WindshearEncounter + ControlSurfaceFailure +
-                             LandingGearFailure + MedicalEmergency) implies
+        -- All other emergencies get 7700
+        (e.emergencyType in (EngineFailureSingle + EngineFailureDual + EngineFire + EngineShutdown +
+                             PressurizationLoss + RapidDecompression +
+                             HydraulicFailure + HydraulicLow + ElectricalFailure + ElectricalSmoke +
+                             FlightControl + GearMalfunction +
+                             FuelEmergency + FuelLeak + FuelImbalance +
+                             MedicalEmergency + MedicalDiversion +
+                             SecurityThreat + UnrulyPassenger +
+                             Icing + Windshear + TurbulenceSevere + BirdStrike +
+                             StructuralDamage + CargoFire + CabinFire + OtherEmergency) implies
             e.aircraft.squawk.t = Squawk7700)
     )
 }
@@ -166,8 +213,8 @@ fact EmergencySquawkAssignmentAlways {
 pred MaydayPriority[t: Time] {
     all e1, e2: Emergency |
         (e1 != e2 and
-         e1.status.t in (Declared + BeingHandled + OnFinalApproach) and
-         e2.status.t in (Declared + BeingHandled + OnFinalApproach) and
+         e1.status.t in (Active + Handled) and
+         e2.status.t in (Active + Handled) and
          e1.severity = Mayday and e2.severity != Mayday) implies
             e1.priority.t < e2.priority.t  -- Lower number = higher priority
 }
@@ -180,7 +227,7 @@ fact MaydayPriorityAlways {
  * SeverityOrdering - Priority follows severity
  */
 pred SeverityOrdering[e: Emergency, t: Time] {
-    e.status.t in (Declared + BeingHandled) implies (
+    e.status.t in (Active + Handled) implies (
         (e.severity = Mayday implies e.priority.t = 1) and
         (e.severity = PanPan implies e.priority.t = 2) and
         (e.severity = Abnormal implies e.priority.t = 3)
@@ -192,7 +239,7 @@ pred SeverityOrdering[e: Emergency, t: Time] {
  */
 pred EmergencyAircraftPriority[t: Time] {
     all e: Emergency |
-        e.status.t in (Declared + BeingHandled + OnFinalApproach) implies
+        e.status.t in (Active + Handled) implies
             -- No non-emergency aircraft on assigned runway
             e.assignedRunway.t != none implies
                 no other: Aircraft |
@@ -220,7 +267,7 @@ pred FuelEmergencyEscalation[a: Aircraft, t: Time] {
             e.aircraft = a and
             e.emergencyType = FuelEmergency and
             e.severity = Mayday and
-            e.status.t = Declared
+            e.status.t = Active
 }
 
 pred FuelPanPanEscalation[a: Aircraft, t: Time] {
@@ -230,48 +277,68 @@ pred FuelPanPanEscalation[a: Aircraft, t: Time] {
             e.aircraft = a and
             e.emergencyType = FuelEmergency and
             e.severity = PanPan and
-            e.status.t = Declared
+            e.status.t = Active
 }
 
 -- =============================================================================
--- CFR (CRASH/FIRE/RESCUE) REQUIREMENTS
+-- ARFF (AIRCRAFT RESCUE AND FIRE FIGHTING) REQUIREMENTS
+-- Matches Emergency.requires_arff in src/atcsim/entities/emergency.py
 -- =============================================================================
 
 /**
- * CFRRequiredForFire - Fire emergencies require CFR standby
+ * ARFFRequiredForFire - Fire emergencies require ARFF standby
  */
-pred CFRRequiredForFire[e: Emergency, t: Time] {
-    e.emergencyType in (EngineFireInFlight + CabinFire + SmokeInCockpit) implies
-        e.requiresCFR.t = True
+pred ARFFRequiredForFire[e: Emergency, t: Time] {
+    e.emergencyType in (EngineFire + CabinFire + CargoFire + ElectricalSmoke) implies
+        e.requiresARFF.t = True
 }
 
 /**
- * CFRRequiredForLandingGear - Gear problems require CFR standby
+ * ARFFRequiredForLandingGear - Gear problems require ARFF standby
  */
-pred CFRRequiredForGear[e: Emergency, t: Time] {
-    e.emergencyType = LandingGearFailure implies
-        e.requiresCFR.t = True
+pred ARFFRequiredForGear[e: Emergency, t: Time] {
+    e.emergencyType = GearMalfunction implies
+        e.requiresARFF.t = True
+}
+
+/**
+ * ARFFRequiredForDistress - DISTRESS (MAYDAY) always requires ARFF
+ */
+pred ARFFRequiredForDistress[e: Emergency, t: Time] {
+    e.severity = Mayday implies
+        e.requiresARFF.t = True
+}
+
+/**
+ * ARFFRequiredTypes - All emergency types that require ARFF
+ * Matches Emergency.requires_arff property
+ */
+pred ARFFRequired[e: Emergency, t: Time] {
+    e.emergencyType in (EngineFire + EngineFailureDual + GearMalfunction +
+                        HydraulicFailure + ElectricalSmoke + CargoFire + CabinFire +
+                        FuelLeak + StructuralDamage + BirdStrike) implies
+        e.requiresARFF.t = True
 }
 
 /**
  * MedicalRequiredForMedEmergency - Medical emergencies require ambulance
  */
 pred MedicalRequired[e: Emergency, t: Time] {
-    e.emergencyType = MedicalEmergency implies
+    e.emergencyType in (MedicalEmergency + MedicalDiversion) implies
         e.requiresMedical.t = True
 }
 
 /**
- * CFRDeployment - CFR deployed when required
+ * ARFFDeployment - ARFF deployed when required
  */
-pred CFRDeployment[t: Time] {
+pred ARFFDeployment[t: Time] {
     all e: Emergency |
-        (e.requiresCFR.t = True and
-         e.status.t in (BeingHandled + OnFinalApproach)) implies
-            some cfr: CFRStation |
-                cfr.isDeployed.t = True and
-                cfr.assignedTo.t = e and
-                FireEngine in cfr.equipment
+        (e.requiresARFF.t = True and
+         e.status.t = Handled) implies
+            some arff: ARFFStation |
+                arff.isDeployed.t = True and
+                arff.assignedTo.t = e and
+                FireEngine in arff.equipment
 }
 
 -- =============================================================================
@@ -284,10 +351,10 @@ pred CFRDeployment[t: Time] {
  * Considerations:
  * - Longest runway for landing gear issues
  * - Into-wind runway for control issues
- * - Runway closest to CFR station for fire
+ * - Runway closest to ARFF station for fire
  */
 pred PreferredRunwayAssignment[e: Emergency, t: Time] {
-    e.status.t in (Declared + BeingHandled) implies
+    e.status.t in (Active + Handled) implies
         some r: Runway |
             r.isAvailable.t = True and
             r.isPreferred.t = True and
@@ -298,7 +365,7 @@ pred PreferredRunwayAssignment[e: Emergency, t: Time] {
  * RunwayCleared - Runway cleared for emergency aircraft
  */
 pred RunwayCleared[e: Emergency, t: Time] {
-    e.status.t = OnFinalApproach and e.assignedRunway.t != none implies
+    e.status.t = Handled and e.assignedRunway.t != none implies
         e.assignedRunway.t.isAvailable.t = True
 }
 
@@ -308,22 +375,26 @@ pred RunwayCleared[e: Emergency, t: Time] {
 
 /**
  * SeverityMapping - Emergency type determines severity
+ * Note: Initial declaration can be at ANY severity level.
+ * This mapping shows typical/default severity based on type.
  */
 pred SeverityMapping[e: Emergency] {
     -- MAYDAY emergencies (immediately life-threatening)
-    (e.emergencyType in (DualEngineFail + EngineFireInFlight + CabinFire +
-                         SmokeInCockpit + Hijacking + ControlSurfaceFailure)) implies
+    (e.emergencyType in (EngineFailureDual + EngineFire + CabinFire + CargoFire +
+                         ElectricalSmoke + Hijacking + FlightControl +
+                         RapidDecompression)) implies
         e.severity = Mayday
 
     -- PAN PAN emergencies (urgent but not immediate danger)
-    (e.emergencyType in (EngineFailure + HydraulicFailure + ElectricalFailure +
-                         PressurizationFailure + LandingGearFailure +
-                         MedicalEmergency + FuelEmergency + BirdStrike +
-                         WindshearEncounter + SecurityThreat)) implies
+    (e.emergencyType in (EngineFailureSingle + HydraulicFailure + ElectricalFailure +
+                         PressurizationLoss + GearMalfunction +
+                         MedicalEmergency + MedicalDiversion + FuelEmergency +
+                         FuelLeak + BirdStrike + Windshear + TurbulenceSevere +
+                         SecurityThreat + StructuralDamage)) implies
         e.severity = PanPan
 
     -- Abnormal (manageable issues)
-    (e.emergencyType = LostCommunications) implies
+    (e.emergencyType in (NORDO + RadioFailure)) implies
         e.severity in (PanPan + Abnormal)  -- Depends on circumstances
 }
 
@@ -333,15 +404,18 @@ pred SeverityMapping[e: Emergency] {
 
 /**
  * ValidEmergencyTransitions - Emergency status progression
+ * Matches EmergencyStatus enum and transition logic in entities/emergency.py
  */
 pred ValidEmergencyTransitions[e: Emergency, t, t': Time] {
     t' = t.next implies
         let s = e.status.t, s' = e.status.t' |
-            (s = Declared implies s' in (Declared + BeingHandled)) and
-            (s = BeingHandled implies s' in (BeingHandled + OnFinalApproach)) and
-            (s = OnFinalApproach implies s' in (OnFinalApproach + Landed)) and
-            (s = Landed implies s' in (Landed + Resolved)) and
-            (s = Resolved implies s' = Resolved)
+            -- Active can go to Handled, Resolved, or Cancelled
+            (s = Active implies s' in (Active + Handled + StatusResolved + Cancelled)) and
+            -- Handled can go to Resolved
+            (s = Handled implies s' in (Handled + StatusResolved)) and
+            -- Resolved and Cancelled are terminal states
+            (s = StatusResolved implies s' = StatusResolved) and
+            (s = Cancelled implies s' = Cancelled)
 }
 
 -- =============================================================================
@@ -353,7 +427,7 @@ pred ValidEmergencyTransitions[e: Emergency, t, t': Time] {
  */
 pred DeclareEmergency[e: Emergency, t: Time] {
     e.declaredAt = t
-    e.status.t = Declared
+    e.status.t = Active
     e.priority.t = (e.severity = Mayday implies 1 else (e.severity = PanPan implies 2 else 3))
 }
 
@@ -361,22 +435,29 @@ pred DeclareEmergency[e: Emergency, t: Time] {
  * AcknowledgeEmergency - ATC acknowledges and begins handling
  */
 pred AcknowledgeEmergency[e: Emergency, t: Time] {
-    e.status.t = Declared
-    e.status.t.next = BeingHandled
-    -- Assign resources
-    e.emergencyType in (EngineFireInFlight + CabinFire + SmokeInCockpit +
-                        LandingGearFailure) implies e.requiresCFR.t = True
-    e.emergencyType = MedicalEmergency implies e.requiresMedical.t = True
+    e.status.t = Active
+    e.status.t.next = Handled
+    -- Assign resources based on emergency type (matches requires_arff property)
+    e.emergencyType in (EngineFire + CabinFire + CargoFire + ElectricalSmoke +
+                        GearMalfunction + EngineFailureDual + HydraulicFailure +
+                        FuelLeak + StructuralDamage + BirdStrike) implies e.requiresARFF.t = True
+    e.emergencyType in (MedicalEmergency + MedicalDiversion) implies e.requiresMedical.t = True
 }
 
 /**
- * ClearForEmergencyLanding - Clear runway for emergency aircraft
+ * CancelEmergency - Pilot cancels emergency (false alarm)
  */
-pred ClearForEmergencyLanding[e: Emergency, r: Runway, t: Time] {
-    e.status.t = BeingHandled
-    r.isAvailable.t = True
-    e.assignedRunway.t = r
-    e.status.t.next = OnFinalApproach
+pred CancelEmergency[e: Emergency, t: Time] {
+    e.status.t = Active
+    e.status.t.next = Cancelled
+}
+
+/**
+ * ResolveEmergency - Emergency successfully resolved
+ */
+pred ResolveEmergency[e: Emergency, t: Time] {
+    e.status.t in (Active + Handled)
+    e.status.t.next = StatusResolved
 }
 
 -- =============================================================================
@@ -398,13 +479,13 @@ assert MaydayHasPriority {
 }
 
 /**
- * Assert CFR deployed for fire emergencies
+ * Assert ARFF deployed for fire emergencies
  */
-assert CFRForFire {
+assert ARFFForFire {
     all t: Time | all e: Emergency |
-        (e.emergencyType in (EngineFireInFlight + CabinFire) and
-         e.status.t = OnFinalApproach) implies
-            e.requiresCFR.t = True
+        (e.emergencyType in (EngineFire + CabinFire + CargoFire) and
+         e.status.t = Handled) implies
+            e.requiresARFF.t = True
 }
 
 /**
@@ -423,17 +504,26 @@ assert FuelMayday {
  */
 assert HijackSquawk {
     all t: Time | all e: Emergency |
-        e.emergencyType = Hijacking and e.status.t = Declared implies
+        e.emergencyType = Hijacking and e.status.t = Active implies
             e.aircraft.squawk.t = Squawk7500
 }
 
 /**
- * Assert comm failure squawk 7600
+ * Assert comm failure squawk 7600 (NORDO or RadioFailure)
  */
 assert CommFailSquawk {
     all t: Time | all e: Emergency |
-        e.emergencyType = LostCommunications and e.status.t = Declared implies
+        e.emergencyType in (NORDO + RadioFailure) and e.status.t = Active implies
             e.aircraft.squawk.t = Squawk7600
+}
+
+/**
+ * Assert Cancelled status is terminal (cannot be reactivated)
+ */
+assert CancelledIsTerminal {
+    all t, t': Time | all e: Emergency |
+        e.status.t = Cancelled and t' = t.next implies
+            e.status.t' = Cancelled
 }
 
 -- =============================================================================
@@ -446,19 +536,29 @@ check CorrectSquawk for 3 Aircraft, 3 Emergency, 5 Time
 -- Check priority rules
 check MaydayHasPriority for 3 Aircraft, 3 Emergency, 5 Time
 
--- Check CFR deployment
-check CFRForFire for 2 Aircraft, 2 Emergency, 2 CFRStation, 4 Time
+-- Check ARFF deployment
+check ARFFForFire for 2 Aircraft, 2 Emergency, 2 ARFFStation, 4 Time
 
 -- Check special squawk codes
 check HijackSquawk for 2 Aircraft, 2 Emergency, 4 Time
 check CommFailSquawk for 2 Aircraft, 2 Emergency, 4 Time
 
--- Find example of emergency handling
+-- Check terminal state
+check CancelledIsTerminal for 2 Aircraft, 2 Emergency, 4 Time
+
+-- Find example of emergency handling with ARFF
 run {
     some t: Time |
         some e: Emergency |
             e.severity = Mayday and
-            e.status.t = OnFinalApproach and
-            e.requiresCFR.t = True and
+            e.status.t = Handled and
+            e.requiresARFF.t = True and
             e.assignedRunway.t != none
-} for 2 Aircraft, 1 Emergency, 1 Runway, 2 CFRStation, 4 Time
+} for 2 Aircraft, 1 Emergency, 1 Runway, 2 ARFFStation, 4 Time
+
+-- Find example of cancelled emergency
+run {
+    some t: Time |
+        some e: Emergency |
+            e.status.t = Cancelled
+} for 2 Aircraft, 1 Emergency, 4 Time
