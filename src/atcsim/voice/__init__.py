@@ -120,6 +120,54 @@ from atcsim.voice.manager import (
     VoiceCommStats,
     create_voice_manager,
 )
+from atcsim.voice.phraseology import (
+    # Enum
+    PhraseologyType,
+    # Formatting functions
+    format_callsign,
+    format_numbers,
+    format_altitude,
+    format_heading,
+    format_frequency,
+    format_runway,
+    # Clearance generation
+    clearance_ifr,
+    clearance_taxi,
+    clearance_takeoff,
+    clearance_landing,
+    clearance_option,
+    clearance_approach,
+    # Instruction generation
+    instruction_altitude,
+    instruction_heading,
+    instruction_speed,
+    instruction_frequency,
+    instruction_hold_short,
+    instruction_line_up_wait,
+    instruction_cross_runway,
+    # Traffic advisories
+    traffic_advisory,
+    traffic_in_sight_response,
+    traffic_not_in_sight_response,
+    # Holding
+    holding_instructions,
+    expect_further_clearance,
+    # Emergency
+    emergency_declare,
+    emergency_acknowledge,
+    pan_pan,
+    # Pilot responses
+    pilot_readback_altitude,
+    pilot_readback_heading,
+    pilot_readback_frequency,
+    pilot_wilco,
+    pilot_roger,
+    pilot_unable,
+    # Corrections
+    correction,
+    say_again,
+    read_back,
+)
 
 __all__ = [
     # Frequency
@@ -208,4 +256,50 @@ __all__ = [
     "VoiceCommData",
     "VoiceCommStats",
     "create_voice_manager",
+    # Phraseology - Enum
+    "PhraseologyType",
+    # Phraseology - Formatting
+    "format_callsign",
+    "format_numbers",
+    "format_altitude",
+    "format_heading",
+    "format_frequency",
+    "format_runway",
+    # Phraseology - Clearances
+    "clearance_ifr",
+    "clearance_taxi",
+    "clearance_takeoff",
+    "clearance_landing",
+    "clearance_option",
+    "clearance_approach",
+    # Phraseology - Instructions
+    "instruction_altitude",
+    "instruction_heading",
+    "instruction_speed",
+    "instruction_frequency",
+    "instruction_hold_short",
+    "instruction_line_up_wait",
+    "instruction_cross_runway",
+    # Phraseology - Traffic
+    "traffic_advisory",
+    "traffic_in_sight_response",
+    "traffic_not_in_sight_response",
+    # Phraseology - Holding
+    "holding_instructions",
+    "expect_further_clearance",
+    # Phraseology - Emergency
+    "emergency_declare",
+    "emergency_acknowledge",
+    "pan_pan",
+    # Phraseology - Pilot Responses
+    "pilot_readback_altitude",
+    "pilot_readback_heading",
+    "pilot_readback_frequency",
+    "pilot_wilco",
+    "pilot_roger",
+    "pilot_unable",
+    # Phraseology - Corrections
+    "correction",
+    "say_again",
+    "read_back",
 ]

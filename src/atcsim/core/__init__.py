@@ -42,12 +42,11 @@ from atcsim.core.taxi_fuel import (
     TaxiFuelManager,
     create_taxi_fuel_manager,
 )
-
-# Lazy imports for probabilistic_integration to avoid circular import
-# with atcsim.atc.tcas_model
+# Lazy imports for probabilistic_integration and simulation_manager
+# to avoid circular import with atcsim.atc.tcas_model and atcsim.agents
 def __getattr__(name: str):
-    """Lazy loading for probabilistic_integration module."""
-    _lazy_imports = {
+    """Lazy loading for modules with circular import issues."""
+    _probabilistic_imports = {
         "ProbabilisticWeatherService",
         "ProbabilisticEquipmentService",
         "ProbabilisticTCASService",
@@ -55,9 +54,23 @@ def __getattr__(name: str):
         "create_simulation_environment",
         "run_simulation",
     }
-    if name in _lazy_imports:
+    _simulation_manager_imports = {
+        "SimulationEvent",
+        "SimulationManager",
+    }
+    _flight_progression_imports = {
+        "ProgressionConfig",
+        "FlightProgressionManager",
+    }
+    if name in _probabilistic_imports:
         from atcsim.core import probabilistic_integration
         return getattr(probabilistic_integration, name)
+    if name in _simulation_manager_imports:
+        from atcsim.core import simulation_manager
+        return getattr(simulation_manager, name)
+    if name in _flight_progression_imports:
+        from atcsim.core import flight_progression
+        return getattr(flight_progression, name)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
 
 
@@ -108,4 +121,10 @@ __all__ = [
     "TaxiFuelTracker",
     "TaxiFuelManager",
     "create_taxi_fuel_manager",
+    # Simulation Manager
+    "SimulationEvent",
+    "SimulationManager",
+    # Flight Progression
+    "ProgressionConfig",
+    "FlightProgressionManager",
 ]

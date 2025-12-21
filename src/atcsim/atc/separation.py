@@ -377,10 +377,10 @@ WAKE_DEPARTURE_INTERVALS = {
     (AircraftCategory.SUPER, AircraftCategory.LARGE): 120,   # 2 min
     (AircraftCategory.SUPER, AircraftCategory.SMALL): 180,   # 3 min
     (AircraftCategory.SUPER, AircraftCategory.LIGHT): 180,   # 3 min
-    # Heavy leading - 2 min (120s) for most, 3 min (180s) for light
+    # Heavy leading - 2 min (120s) for Heavy/Large, 3 min (180s) for Small/Light per 7110.65 7-4-4
     (AircraftCategory.HEAVY, AircraftCategory.HEAVY): 120,   # 2 min per 7110.65
     (AircraftCategory.HEAVY, AircraftCategory.LARGE): 120,   # 2 min
-    (AircraftCategory.HEAVY, AircraftCategory.SMALL): 120,   # 2 min
+    (AircraftCategory.HEAVY, AircraftCategory.SMALL): 180,   # 3 min per 7110.65 7-4-4
     (AircraftCategory.HEAVY, AircraftCategory.LIGHT): 180,   # 3 min for light aircraft
     # Large leading - only B757 requires intervals, but conservative 60s for small/light
     (AircraftCategory.LARGE, AircraftCategory.SMALL): 60,    # B757 specific per 7110.65

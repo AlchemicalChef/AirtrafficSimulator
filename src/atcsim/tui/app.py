@@ -48,6 +48,10 @@ from atcsim.tui.panels import (
     create_compliance_ops_panel,
     create_tab_bar,
     create_radar_view_bar,
+    create_atis_panel,
+    create_runway_config_panel,
+    create_deicing_panel,
+    create_pushback_panel,
     MetricsSnapshot,
     EmergencyComm,
     RunwayOpsData,
@@ -56,6 +60,10 @@ from atcsim.tui.panels import (
     VoiceCommData,
     FuelStatusData,
     GroundMovementData,
+    ATISData,
+    RunwayConfigData,
+    DeicingData,
+    PushbackData,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
@@ -140,7 +148,23 @@ class ATCSimTUI:
         self.turnaround_manager = turnaround_manager
         self.arrival_scheduler = arrival_scheduler
         self.surveillance_manager = surveillance_manager
-        self.voice_manager = voice_manager
+
+        # Create default VoiceManager if none provided
+        if voice_manager is None:
+            from atcsim.voice.manager import create_voice_manager
+            # Create voice manager for JFK Tower with common frequencies
+            self.voice_manager = create_voice_manager(
+                facility_id="KJFK_TWR",
+                default_frequencies=[
+                    119.1,   # Tower
+                    121.9,   # Ground
+                    135.05,  # Clearance Delivery
+                    123.9,   # Ground (alternate)
+                    128.125, # Approach
+                ],
+            )
+        else:
+            self.voice_manager = voice_manager
 
         # Use NATIONAL (all TRACONs) as default radar view
         self.radar_config = radar_config or RADAR_CONFIG_NATIONAL
@@ -466,6 +490,20 @@ class ATCSimTUI:
 
         data = self.voice_manager.get_data()
 
+        # Common frequency name mapping
+        freq_names = {
+            119.1: "TWR",
+            121.9: "GND",
+            135.05: "CD",
+            123.9: "GND2",
+            128.125: "APP",
+            125.95: "DEP",
+            127.4: "APP2",
+            120.4: "TWR2",
+            118.85: "ATIS",
+            121.5: "GUARD",
+        }
+
         # Convert active frequencies to expected format (freq, name, count)
         active_freqs = []
         for freq in data.active_frequencies:
@@ -474,7 +512,8 @@ class ATCSimTUI:
                 1 for cs, f in getattr(self.voice_manager, '_aircraft_frequencies', {}).items()
                 if f == freq
             )
-            active_freqs.append((freq, f"FREQ_{freq}", count))
+            name = freq_names.get(freq, f"F{freq:.1f}")
+            active_freqs.append((freq, name, count))
 
         # Build NORDO list with duration
         nordo_list = []
@@ -489,6 +528,201 @@ class ATCSimTUI:
             readback_accuracy_pct=100.0 if data.stats.readbacks_correct + data.stats.readbacks_incorrect == 0
                 else (data.stats.readbacks_correct /
                       (data.stats.readbacks_correct + data.stats.readbacks_incorrect)) * 100,
+        )
+
+    def _collect_atis_data(self) -> ATISData:
+        """Collect ATIS data for display.
+
+        Returns:
+            ATISData with current ATIS broadcast information
+        """
+        # Try to get ATIS manager from engine or simulation
+        atis_manager = getattr(self.engine, 'atis_manager', None)
+        if atis_manager is None:
+            atis_manager = getattr(self, 'atis_manager', None)
+
+        if atis_manager is None:
+            # Return default ATIS with current runway config from engine
+            arrival_rwys = []
+            departure_rwys = []
+
+            # Get runway configuration if available
+            if hasattr(self.engine, 'runway_config_manager'):
+                config = self.engine.runway_config_manager.get_current_config()
+                if config:
+                    arrival_rwys = config.arrival_runways
+                    departure_rwys = config.departure_runways
+
+            return ATISData(
+                airport_icao="KJFK",
+                information_letter="A",
+                phonetic_letter="ALPHA",
+                issue_time=datetime.now(timezone.utc).strftime("%H%M"),
+                wind_direction=280,
+                wind_speed=12,
+                visibility_sm=10.0,
+                ceiling_ft=3500,
+                sky_conditions="FEW035 SCT080",
+                altimeter_inhg=29.92,
+                arrival_runways=arrival_rwys or ["4R", "4L"],
+                departure_runways=departure_rwys or ["4L", "31L"],
+                approaches_in_use=[("4R", "ILS"), ("4L", "RNAV")],
+                d_atis_available=True,
+            )
+
+        # Get ATIS from manager
+        current_atis = atis_manager.get_current_atis()
+        if not current_atis:
+            return ATISData()
+
+        return ATISData(
+            airport_icao=current_atis.airport_icao,
+            information_letter=current_atis.information_letter,
+            phonetic_letter=current_atis.phonetic_letter,
+            issue_time=current_atis.issue_time.strftime("%H%M") if current_atis.issue_time else "",
+            wind_direction=current_atis.wind_direction,
+            wind_speed=current_atis.wind_speed,
+            wind_gust=current_atis.wind_gust,
+            visibility_sm=current_atis.visibility_sm,
+            ceiling_ft=current_atis.ceiling_ft,
+            sky_conditions=" ".join(current_atis.sky_conditions),
+            altimeter_inhg=current_atis.altimeter_inhg,
+            weather_phenomena=" ".join(current_atis.weather_phenomena),
+            arrival_runways=current_atis.configuration.arrival_runways,
+            departure_runways=current_atis.configuration.departure_runways,
+            active_notams=len(current_atis.notams),
+            d_atis_available=current_atis.d_atis_available,
+        )
+
+    def _collect_runway_config_data(self) -> RunwayConfigData:
+        """Collect runway configuration data for display.
+
+        Returns:
+            RunwayConfigData with current runway configuration
+        """
+        config_manager = getattr(self.engine, 'runway_config_manager', None)
+        if config_manager is None:
+            config_manager = getattr(self, 'runway_config_manager', None)
+
+        if config_manager is None:
+            # Return default configuration
+            return RunwayConfigData(
+                config_name="West Plan",
+                config_reason="Wind",
+                arrival_runways=["4R", "4L"],
+                departure_runways=["4L", "31L"],
+                wind_direction=280,
+                wind_speed=12,
+                tailwind_component=2,
+                crosswind_component=8,
+            )
+
+        current_config = config_manager.get_current_config()
+        if not current_config:
+            return RunwayConfigData()
+
+        return RunwayConfigData(
+            config_name=current_config.name,
+            config_reason=current_config.reason.name if hasattr(current_config.reason, 'name') else str(current_config.reason),
+            arrival_runways=current_config.arrival_runways,
+            departure_runways=current_config.departure_runways,
+            wind_direction=getattr(config_manager, '_last_wind_direction', None),
+            wind_speed=getattr(config_manager, '_last_wind_speed', None),
+            config_changes_today=len(getattr(config_manager, '_config_history', [])),
+        )
+
+    def _collect_deicing_data(self) -> DeicingData:
+        """Collect de-icing operations data for display.
+
+        Returns:
+            DeicingData with current de-icing status
+        """
+        deicing_manager = getattr(self.engine, 'deicing_manager', None)
+        if deicing_manager is None:
+            deicing_manager = getattr(self, 'deicing_manager', None)
+
+        if deicing_manager is None:
+            # Return empty data when no manager available
+            return DeicingData(
+                pads_available=2,
+                pads_total=2,
+                pad_status=[("Pad 1", "AVAIL", ""), ("Pad 2", "AVAIL", "")],
+            )
+
+        # Get data from deicing manager
+        active = []
+        for op in getattr(deicing_manager, '_active_operations', {}).values():
+            hot_remaining = 0.0
+            if hasattr(op, 'holdover_time') and op.holdover_time:
+                elapsed = (datetime.now(timezone.utc) - op.application_time).total_seconds() / 60.0
+                hot_remaining = max(0, op.holdover_time.max_minutes - elapsed)
+            active.append((
+                op.callsign,
+                op.fluid_type.name if hasattr(op.fluid_type, 'name') else str(op.fluid_type),
+                hot_remaining,
+                op.phase.name if hasattr(op.phase, 'name') else str(op.phase),
+            ))
+
+        return DeicingData(
+            active_deicing=active,
+            pads_available=getattr(deicing_manager, '_pads_available', 2),
+            pads_total=getattr(deicing_manager, '_pads_total', 2),
+            aircraft_deiced_today=getattr(deicing_manager, '_aircraft_deiced_today', 0),
+        )
+
+    def _collect_pushback_data(self) -> PushbackData:
+        """Collect pushback operations data for display.
+
+        Returns:
+            PushbackData with current pushback status
+        """
+        pushback_manager = getattr(self.engine, 'pushback_manager', None)
+        if pushback_manager is None:
+            pushback_manager = getattr(self, 'pushback_manager', None)
+
+        # Check turnaround manager for pushback data
+        if pushback_manager is None and self.turnaround_manager:
+            pushback_manager = getattr(self.turnaround_manager, 'pushback_manager', None)
+
+        if pushback_manager is None:
+            # Return empty data
+            return PushbackData(
+                tugs_available=4,
+                tugs_total=6,
+            )
+
+        # Get active pushbacks
+        active = []
+        for op in getattr(pushback_manager, '_active_pushbacks', {}).values():
+            elapsed = 0.0
+            pct = 0.0
+            if op.started_at:
+                elapsed = (datetime.now(timezone.utc) - op.started_at).total_seconds()
+                expected = op.expected_duration.total_seconds() if op.expected_duration else 300
+                pct = min(100, (elapsed / expected) * 100)
+            active.append((
+                op.callsign,
+                op.gate,
+                op.phase.name if hasattr(op.phase, 'name') else str(op.phase),
+                elapsed,
+                pct,
+            ))
+
+        # Get queue
+        queue = []
+        for op in getattr(pushback_manager, '_pushback_queue', []):
+            wait = 0.0
+            if op.requested_at:
+                wait = (datetime.now(timezone.utc) - op.requested_at).total_seconds() / 60.0
+            queue.append((op.callsign, op.gate, wait))
+
+        return PushbackData(
+            active_pushbacks=active,
+            pushback_queue=queue,
+            queue_length=len(queue),
+            tugs_available=getattr(pushback_manager, '_tugs_available', 4),
+            tugs_total=getattr(pushback_manager, '_tugs_total', 6),
+            pushbacks_completed_today=getattr(pushback_manager, '_pushbacks_completed_today', 0),
         )
 
     def _collect_fuel_data(self) -> FuelStatusData:
@@ -913,11 +1147,22 @@ class ATCSimTUI:
         # Add panels based on current page
         # Page 0 (Radar) is handled in build_layout - shows full radar
         if self._current_page == 1:  # Ops
+            # Create row layouts for better organization
+            ops_row1 = Layout(name="ops_row1")
+            ops_row1.split_row(
+                Layout(create_atis_panel(self._collect_atis_data()), name="atis"),
+                Layout(create_runway_config_panel(self._collect_runway_config_data()), name="rwy_config"),
+            )
+            ops_row2 = Layout(name="ops_row2")
+            ops_row2.split_row(
+                Layout(create_pushback_panel(self._collect_pushback_data()), name="pushback"),
+                Layout(create_deicing_panel(self._collect_deicing_data()), name="deicing"),
+            )
             panels.extend([
-                Layout(create_controller_panel(self.controllers), size=6),
-                Layout(create_crew_panel(self.crew_scheduler), size=4),
-                Layout(create_ground_ops_panel(self.turnaround_manager), size=8),
-                Layout(create_ground_movement_panel(self._collect_ground_movement_data()), size=10),
+                Layout(create_controller_panel(self.controllers), size=5),
+                Layout(ops_row1, size=12),
+                Layout(ops_row2, size=12),
+                Layout(create_ground_movement_panel(self._collect_ground_movement_data()), size=8),
             ])
         elif self._current_page == 2:  # Fuel
             panels.extend([
@@ -926,9 +1171,15 @@ class ATCSimTUI:
                 Layout(create_faa_compliance_panel(self.validation), size=8),
             ])
         elif self._current_page == 3:  # Safety
+            # Add runway config to safety page for quick reference
+            safety_row = Layout(name="safety_row")
+            safety_row.split_row(
+                Layout(create_runway_ops_panel(self._collect_runway_ops_data()), name="rwy_ops"),
+                Layout(create_runway_config_panel(self._collect_runway_config_data()), name="rwy_config"),
+            )
             panels.extend([
                 Layout(create_runway_safety_panel(None), size=12),
-                Layout(create_runway_ops_panel(self._collect_runway_ops_data()), size=10),
+                Layout(safety_row, size=10),
                 Layout(create_compliance_ops_panel(self._collect_compliance_ops_data()), size=10),
             ])
         elif self._current_page == 4:  # Tech
@@ -1408,6 +1659,50 @@ class ATCSimTUI:
             if ctrl:
                 ctrl.tracked_aircraft.add(callsign)
 
+    def _update_voice_assignments(self) -> None:
+        """
+        Update voice frequency assignments based on aircraft flight phases.
+
+        Assigns aircraft to appropriate radio frequencies:
+        - PREFLIGHT/PUSHBACK: Clearance Delivery (135.05)
+        - TAXI_OUT/TAXI_IN: Ground (121.9)
+        - HOLDING_SHORT/TAKEOFF_ROLL/LANDING_ROLL: Tower (119.1)
+        - INITIAL_CLIMB/CLIMB: Departure (125.95 or APP as backup)
+        - DESCENT/APPROACH/FINAL_APPROACH/HOLDING: Approach (128.125)
+        """
+        if not self.voice_manager:
+            return
+
+        from atcsim.entities.aircraft import FlightPhase
+
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Phase to frequency mapping
+        PHASE_FREQUENCIES = {
+            FlightPhase.PREFLIGHT: 135.05,      # Clearance Delivery
+            FlightPhase.PUSHBACK: 121.9,        # Ground
+            FlightPhase.TAXI_OUT: 121.9,        # Ground
+            FlightPhase.HOLDING_SHORT: 119.1,   # Tower
+            FlightPhase.TAKEOFF_ROLL: 119.1,    # Tower
+            FlightPhase.ROTATION: 119.1,        # Tower
+            FlightPhase.INITIAL_CLIMB: 128.125, # Approach/Departure
+            FlightPhase.CLIMB: 128.125,         # Approach/Departure
+            FlightPhase.CRUISE: 128.125,        # Approach (for handoff)
+            FlightPhase.DESCENT: 128.125,       # Approach
+            FlightPhase.APPROACH: 128.125,      # Approach
+            FlightPhase.FINAL_APPROACH: 119.1,  # Tower
+            FlightPhase.HOLDING: 128.125,       # Approach
+            FlightPhase.LANDING_ROLL: 119.1,    # Tower
+            FlightPhase.TAXI_IN: 121.9,         # Ground
+            FlightPhase.PARKED: 135.05,         # Clearance Delivery (for next flight)
+            FlightPhase.GO_AROUND: 119.1,       # Tower
+            FlightPhase.DIVERTING: 128.125,     # Approach
+        }
+
+        for aircraft in aircraft_list:
+            freq = PHASE_FREQUENCIES.get(aircraft.phase, 128.125)
+            self.voice_manager.assign_frequency(aircraft.callsign, freq)
+
     def add_demo_events(self, elapsed_seconds: float) -> None:
         """
         Check for and log demo events.
@@ -1737,6 +2032,9 @@ class ATCSimTUI:
 
                         # Update controller assignments based on current aircraft phases
                         self._update_controller_assignments()
+
+                        # Update voice frequency assignments
+                        self._update_voice_assignments()
 
                     # Update the live display
                     live.update(self.build_layout(elapsed))

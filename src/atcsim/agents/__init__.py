@@ -167,6 +167,17 @@ from atcsim.agents.aircraft_scheduler import (
     create_flight_leg,
     create_aircraft_scheduler,
 )
+from atcsim.agents.proactive_behavior import (
+    # Enums
+    RequestType,
+    # Data classes
+    PendingRequest,
+    ProactiveBehaviorConfig,
+    # Manager
+    ProactivePilotManager,
+    # Factory functions
+    create_pilot_request_from_pending,
+)
 
 __all__ = [
     # MAS Base Classes
@@ -307,4 +318,13 @@ __all__ = [
     "create_aircraft",
     "create_flight_leg",
     "create_aircraft_scheduler",
+    # Proactive Behavior - Enums
+    "RequestType",
+    # Proactive Behavior - Data Classes
+    "PendingRequest",
+    "ProactiveBehaviorConfig",
+    # Proactive Behavior - Manager
+    "ProactivePilotManager",
+    # Proactive Behavior - Factory Functions
+    "create_pilot_request_from_pending",
 ]

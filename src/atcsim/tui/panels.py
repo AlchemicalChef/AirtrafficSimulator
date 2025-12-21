@@ -2263,3 +2263,523 @@ def create_voice_comm_panel(
         padding=(0, 1),
         expand=True,
     )
+
+
+# =============================================================================
+# ATIS PANEL (7110.65 2-9)
+# =============================================================================
+
+
+@dataclass
+class ATISData:
+    """Data for ATIS information panel.
+
+    Displays current ATIS broadcast information per FAA 7110.65 2-9.
+    """
+
+    # ATIS identification
+    airport_icao: str = ""
+    information_letter: str = "A"
+    phonetic_letter: str = "ALPHA"
+    issue_time: str = ""
+
+    # Weather
+    wind_direction: Optional[int] = None
+    wind_speed: Optional[int] = None
+    wind_gust: Optional[int] = None
+    visibility_sm: float = 10.0
+    ceiling_ft: Optional[int] = None
+    sky_conditions: str = ""
+    temperature_c: Optional[float] = None
+    altimeter_inhg: Optional[float] = None
+    weather_phenomena: str = ""
+
+    # Runway configuration
+    arrival_runways: list[str] = None
+    departure_runways: list[str] = None
+    approaches_in_use: list[tuple[str, str]] = None  # (runway, approach_type)
+
+    # NOTAMs/Remarks
+    active_notams: int = 0
+    remarks: list[str] = None
+
+    # Status
+    d_atis_available: bool = False
+    last_update_ago_sec: float = 0.0
+
+    def __post_init__(self):
+        if self.arrival_runways is None:
+            self.arrival_runways = []
+        if self.departure_runways is None:
+            self.departure_runways = []
+        if self.approaches_in_use is None:
+            self.approaches_in_use = []
+        if self.remarks is None:
+            self.remarks = []
+
+
+def create_atis_panel(
+    atis_data: Optional[ATISData] = None,
+) -> Panel:
+    """Create ATIS information panel.
+
+    Displays current ATIS broadcast per FAA 7110.65 2-9.
+
+    Args:
+        atis_data: Optional ATISData with current ATIS information
+
+    Returns:
+        Rich Panel with ATIS display
+    """
+    text = Text()
+
+    if atis_data is None:
+        atis_data = ATISData()
+
+    # ATIS Header
+    if atis_data.airport_icao:
+        text.append(f"{atis_data.airport_icao} ", style="bold cyan")
+        text.append("INFO ", style="dim")
+        text.append(f"{atis_data.phonetic_letter}\n", style="bold green")
+        if atis_data.issue_time:
+            text.append(f"  {atis_data.issue_time}Z\n", style="dim")
+    else:
+        text.append("ATIS ", style="bold cyan")
+        text.append("NOT AVAILABLE\n", style="yellow")
+
+    # Weather Section
+    text.append("\nWEATHER\n", style="bold dim")
+
+    # Wind
+    if atis_data.wind_direction is not None and atis_data.wind_speed is not None:
+        wind_style = "green" if atis_data.wind_speed < 15 else "yellow" if atis_data.wind_speed < 25 else "red"
+        text.append(f"  Wind: {atis_data.wind_direction:03d}@{atis_data.wind_speed}", style=wind_style)
+        if atis_data.wind_gust:
+            text.append(f"G{atis_data.wind_gust}", style="red")
+        text.append("\n")
+    else:
+        text.append("  Wind: CALM\n", style="green")
+
+    # Visibility
+    vis_style = "green" if atis_data.visibility_sm >= 3 else "yellow" if atis_data.visibility_sm >= 1 else "red"
+    text.append(f"  Vis: {atis_data.visibility_sm}SM\n", style=vis_style)
+
+    # Ceiling
+    if atis_data.ceiling_ft:
+        ceil_style = "green" if atis_data.ceiling_ft >= 1000 else "yellow" if atis_data.ceiling_ft >= 500 else "red"
+        text.append(f"  Ceil: {atis_data.ceiling_ft}ft\n", style=ceil_style)
+    if atis_data.sky_conditions:
+        text.append(f"  Sky: {atis_data.sky_conditions}\n", style="dim")
+
+    # Weather phenomena
+    if atis_data.weather_phenomena:
+        text.append(f"  Wx: {atis_data.weather_phenomena}\n", style="yellow")
+
+    # Altimeter
+    if atis_data.altimeter_inhg:
+        text.append(f"  Alt: {atis_data.altimeter_inhg:.2f}\n", style="white")
+
+    # Runway Configuration
+    text.append("\nRUNWAYS\n", style="bold dim")
+    if atis_data.arrival_runways:
+        text.append(f"  Arr: {', '.join(atis_data.arrival_runways)}\n", style="cyan")
+    if atis_data.departure_runways:
+        text.append(f"  Dep: {', '.join(atis_data.departure_runways)}\n", style="green")
+
+    # Approaches
+    if atis_data.approaches_in_use:
+        for rwy, app_type in atis_data.approaches_in_use[:3]:
+            text.append(f"  {rwy}: {app_type}\n", style="dim")
+
+    # NOTAMs
+    if atis_data.active_notams > 0:
+        text.append(f"\nNOTAMs: {atis_data.active_notams}\n", style="yellow")
+
+    # D-ATIS status
+    if atis_data.d_atis_available:
+        text.append("\nD-ATIS ", style="green dim")
+        text.append("AVAIL\n", style="green")
+
+    return Panel(
+        text,
+        title=f"ATIS (7110.65 2-9)",
+        border_style="cyan",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# RUNWAY CONFIGURATION PANEL (7110.65 3-5-1)
+# =============================================================================
+
+
+@dataclass
+class RunwayConfigData:
+    """Data for runway configuration panel.
+
+    Displays active runway configuration per FAA 7110.65 3-5-1.
+    """
+
+    # Current configuration
+    config_name: str = ""
+    config_reason: str = ""
+    effective_since: str = ""
+
+    # Runways
+    arrival_runways: list[str] = None
+    departure_runways: list[str] = None
+
+    # Wind
+    wind_direction: Optional[int] = None
+    wind_speed: Optional[int] = None
+    tailwind_component: float = 0.0
+    crosswind_component: float = 0.0
+
+    # Thresholds
+    max_tailwind_kt: float = 10.0
+    max_crosswind_kt: float = 15.0
+
+    # Curfew status
+    curfew_active: bool = False
+    curfew_name: str = ""
+    prohibited_runways: list[str] = None
+
+    # Pending changes
+    pending_change: bool = False
+    pending_config_name: str = ""
+    pending_reason: str = ""
+
+    # History
+    config_changes_today: int = 0
+
+    def __post_init__(self):
+        if self.arrival_runways is None:
+            self.arrival_runways = []
+        if self.departure_runways is None:
+            self.departure_runways = []
+        if self.prohibited_runways is None:
+            self.prohibited_runways = []
+
+
+def create_runway_config_panel(
+    config_data: Optional[RunwayConfigData] = None,
+) -> Panel:
+    """Create runway configuration panel.
+
+    Displays active runway configuration per FAA 7110.65 3-5-1.
+
+    Args:
+        config_data: Optional RunwayConfigData with current configuration
+
+    Returns:
+        Rich Panel with runway configuration display
+    """
+    text = Text()
+
+    if config_data is None:
+        config_data = RunwayConfigData()
+
+    # Current Configuration Header
+    if config_data.config_name:
+        text.append(f"{config_data.config_name}\n", style="bold green")
+        if config_data.config_reason:
+            text.append(f"  ({config_data.config_reason})\n", style="dim")
+    else:
+        text.append("CONFIG UNKNOWN\n", style="yellow")
+
+    # Active Runways
+    text.append("\nACTIVE RUNWAYS\n", style="bold dim")
+    if config_data.arrival_runways:
+        text.append(f"  ARR: ", style="dim")
+        text.append(f"{', '.join(config_data.arrival_runways)}\n", style="cyan bold")
+    if config_data.departure_runways:
+        text.append(f"  DEP: ", style="dim")
+        text.append(f"{', '.join(config_data.departure_runways)}\n", style="green bold")
+
+    # Wind Components
+    text.append("\nWIND COMPONENTS\n", style="bold dim")
+    if config_data.wind_direction is not None:
+        text.append(f"  Dir: {config_data.wind_direction:03d}° ", style="white")
+        text.append(f"@ {config_data.wind_speed}kt\n", style="white")
+
+    # Tailwind check
+    tw_style = "green" if config_data.tailwind_component < config_data.max_tailwind_kt else "red"
+    text.append(f"  Tail: {config_data.tailwind_component:.0f}kt ", style=tw_style)
+    text.append(f"(max {config_data.max_tailwind_kt:.0f})\n", style="dim")
+
+    # Crosswind check
+    xw_style = "green" if config_data.crosswind_component < config_data.max_crosswind_kt else "yellow"
+    text.append(f"  Xwind: {config_data.crosswind_component:.0f}kt ", style=xw_style)
+    text.append(f"(max {config_data.max_crosswind_kt:.0f})\n", style="dim")
+
+    # Curfew Status
+    if config_data.curfew_active:
+        text.append("\nCURFEW ", style="bold yellow")
+        text.append(f"{config_data.curfew_name}\n", style="yellow")
+        if config_data.prohibited_runways:
+            text.append(f"  Prohibited: {', '.join(config_data.prohibited_runways)}\n", style="red")
+
+    # Pending Change
+    if config_data.pending_change:
+        text.append("\nPENDING CHANGE\n", style="bold magenta")
+        text.append(f"  → {config_data.pending_config_name}\n", style="magenta")
+        text.append(f"  ({config_data.pending_reason})\n", style="dim")
+
+    # Statistics
+    text.append("\n─" * 14 + "\n", style="dim")
+    text.append(f"Changes today: {config_data.config_changes_today}", style="dim")
+
+    return Panel(
+        text,
+        title="Runway Config (7110.65 3-5-1)",
+        border_style="green",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# DEICING PANEL (AC 120-60B)
+# =============================================================================
+
+
+@dataclass
+class DeicingData:
+    """Data for de-icing operations panel.
+
+    Displays de-icing status per FAA AC 120-60B.
+    """
+
+    # Current operations (callsign, fluid_type, holdover_min, phase)
+    active_deicing: list[tuple[str, str, float, str]] = None
+
+    # Queue
+    deice_queue: list[tuple[str, str, float]] = None  # (callsign, aircraft_type, wait_min)
+    queue_length: int = 0
+
+    # Pad status
+    pads_available: int = 0
+    pads_total: int = 0
+    pad_status: list[tuple[str, str, str]] = None  # (pad_id, status, occupant)
+
+    # Weather conditions
+    oat_celsius: Optional[float] = None
+    precipitation_type: str = ""
+    precipitation_rate: str = ""
+
+    # Holdover tracking
+    aircraft_with_hot: list[tuple[str, float, float]] = None  # (callsign, remaining_min, pct)
+    hot_expirations_soon: int = 0  # Aircraft with <5min HOT remaining
+
+    # Fluid inventory
+    type_i_gallons: float = 0.0
+    type_iv_gallons: float = 0.0
+
+    # Statistics
+    aircraft_deiced_today: int = 0
+    avg_deice_time_min: float = 0.0
+
+    def __post_init__(self):
+        if self.active_deicing is None:
+            self.active_deicing = []
+        if self.deice_queue is None:
+            self.deice_queue = []
+        if self.pad_status is None:
+            self.pad_status = []
+        if self.aircraft_with_hot is None:
+            self.aircraft_with_hot = []
+
+
+def create_deicing_panel(
+    deicing_data: Optional[DeicingData] = None,
+) -> Panel:
+    """Create de-icing operations panel.
+
+    Displays de-icing operations per FAA AC 120-60B.
+
+    Args:
+        deicing_data: Optional DeicingData with current de-icing status
+
+    Returns:
+        Rich Panel with de-icing display
+    """
+    text = Text()
+
+    if deicing_data is None:
+        deicing_data = DeicingData()
+
+    # Weather conditions header
+    text.append("CONDITIONS\n", style="bold dim")
+    if deicing_data.oat_celsius is not None:
+        temp_style = "cyan" if deicing_data.oat_celsius > 0 else "blue"
+        text.append(f"  OAT: {deicing_data.oat_celsius:.1f}°C\n", style=temp_style)
+    if deicing_data.precipitation_type:
+        text.append(f"  Precip: {deicing_data.precipitation_type}\n", style="white")
+        if deicing_data.precipitation_rate:
+            text.append(f"  Rate: {deicing_data.precipitation_rate}\n", style="dim")
+
+    # Pad status
+    text.append("\nDE-ICE PADS ", style="bold dim")
+    text.append(f"({deicing_data.pads_available}/{deicing_data.pads_total})\n", style="white")
+    for pad_id, status, occupant in deicing_data.pad_status[:3]:
+        status_style = "green" if status == "AVAIL" else "yellow" if status == "BUSY" else "red"
+        text.append(f"  {pad_id}: ", style="dim")
+        text.append(f"{status}", style=status_style)
+        if occupant:
+            text.append(f" {occupant}", style="white")
+        text.append("\n")
+
+    # Active de-icing
+    if deicing_data.active_deicing:
+        text.append("\nACTIVE\n", style="bold yellow")
+        for callsign, fluid, hot_min, phase in deicing_data.active_deicing[:3]:
+            text.append(f"  {callsign:<8} ", style="yellow")
+            text.append(f"{fluid} ", style="cyan")
+            text.append(f"HOT:{hot_min:.0f}m\n", style="white")
+
+    # Queue
+    if deicing_data.queue_length > 0:
+        text.append(f"\nQUEUE ({deicing_data.queue_length})\n", style="bold dim")
+        for callsign, ac_type, wait in deicing_data.deice_queue[:3]:
+            text.append(f"  {callsign:<8} ", style="dim")
+            text.append(f"{ac_type} ", style="white")
+            text.append(f"wait:{wait:.0f}m\n", style="dim")
+
+    # HOT expiration warnings
+    if deicing_data.hot_expirations_soon > 0:
+        text.append(f"\nHOT EXPIRING: {deicing_data.hot_expirations_soon}\n", style="bold red")
+        for callsign, remaining, pct in deicing_data.aircraft_with_hot[:2]:
+            if remaining < 5:
+                text.append(f"  {callsign} {remaining:.0f}min ", style="red")
+                text.append(f"({pct:.0f}%)\n", style="dim")
+
+    # Statistics
+    text.append("\n─" * 14 + "\n", style="dim")
+    text.append(f"Today: {deicing_data.aircraft_deiced_today} ", style="dim")
+    text.append(f"Avg: {deicing_data.avg_deice_time_min:.0f}m", style="dim")
+
+    return Panel(
+        text,
+        title="De-Icing (AC 120-60B)",
+        border_style="blue",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# PUSHBACK PANEL (IATA AHM)
+# =============================================================================
+
+
+@dataclass
+class PushbackData:
+    """Data for pushback operations panel.
+
+    Displays pushback and tug operations.
+    """
+
+    # Active pushbacks (callsign, gate, phase, elapsed_sec, pct_complete)
+    active_pushbacks: list[tuple[str, str, str, float, float]] = None
+
+    # Queue
+    pushback_queue: list[tuple[str, str, float]] = None  # (callsign, gate, wait_min)
+    queue_length: int = 0
+
+    # Tug fleet
+    tugs_available: int = 0
+    tugs_total: int = 0
+    tugs_in_use: int = 0
+
+    # Tug assignments (tug_id, callsign, status)
+    tug_assignments: list[tuple[str, str, str]] = None
+
+    # Engine starts
+    pending_engine_starts: int = 0
+    engines_starting: list[tuple[str, int, int]] = None  # (callsign, engine_num, total_engines)
+
+    # Statistics
+    pushbacks_completed_today: int = 0
+    avg_pushback_time_min: float = 0.0
+    avg_wait_time_min: float = 0.0
+
+    def __post_init__(self):
+        if self.active_pushbacks is None:
+            self.active_pushbacks = []
+        if self.pushback_queue is None:
+            self.pushback_queue = []
+        if self.tug_assignments is None:
+            self.tug_assignments = []
+        if self.engines_starting is None:
+            self.engines_starting = []
+
+
+def create_pushback_panel(
+    pushback_data: Optional[PushbackData] = None,
+) -> Panel:
+    """Create pushback operations panel.
+
+    Displays pushback and tug operations per IATA AHM.
+
+    Args:
+        pushback_data: Optional PushbackData with current pushback status
+
+    Returns:
+        Rich Panel with pushback display
+    """
+    text = Text()
+
+    if pushback_data is None:
+        pushback_data = PushbackData()
+
+    # Tug Fleet Status
+    text.append("TUG FLEET ", style="bold dim")
+    avail_style = "green" if pushback_data.tugs_available > 0 else "red"
+    text.append(f"{pushback_data.tugs_available}", style=avail_style)
+    text.append(f"/{pushback_data.tugs_total}\n", style="dim")
+
+    # Active Pushbacks
+    if pushback_data.active_pushbacks:
+        text.append("\nACTIVE\n", style="bold green")
+        for callsign, gate, phase, elapsed, pct in pushback_data.active_pushbacks[:4]:
+            phase_style = "yellow" if "PUSH" in phase else "green" if "COMPLETE" in phase else "cyan"
+            text.append(f"  {callsign:<8} ", style="white")
+            text.append(f"{gate:<4} ", style="dim")
+            text.append(f"{phase[:8]:<8} ", style=phase_style)
+            # Progress bar
+            filled = int(pct / 10)
+            text.append("█" * filled, style="green")
+            text.append("░" * (10 - filled), style="dim")
+            text.append("\n")
+    else:
+        text.append("\nNo active pushbacks\n", style="dim")
+
+    # Queue
+    if pushback_data.queue_length > 0:
+        text.append(f"\nQUEUE ({pushback_data.queue_length})\n", style="bold dim")
+        for callsign, gate, wait in pushback_data.pushback_queue[:3]:
+            wait_style = "white" if wait < 5 else "yellow" if wait < 10 else "red"
+            text.append(f"  {callsign:<8} ", style="dim")
+            text.append(f"{gate:<4} ", style="white")
+            text.append(f"wait:{wait:.0f}m\n", style=wait_style)
+
+    # Engine Starts
+    if pushback_data.engines_starting:
+        text.append("\nENGINE START\n", style="bold cyan")
+        for callsign, eng_num, total in pushback_data.engines_starting[:2]:
+            text.append(f"  {callsign} ", style="cyan")
+            text.append(f"Eng {eng_num}/{total}\n", style="white")
+
+    # Statistics
+    text.append("\n─" * 14 + "\n", style="dim")
+    text.append(f"Today: {pushback_data.pushbacks_completed_today} ", style="dim")
+    text.append(f"Avg: {pushback_data.avg_pushback_time_min:.1f}m", style="dim")
+
+    return Panel(
+        text,
+        title="Pushback (IATA AHM)",
+        border_style="yellow",
+        padding=(0, 1),
+        expand=True,
+    )
