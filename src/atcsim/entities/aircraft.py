@@ -367,6 +367,15 @@ class Aircraft:
     # Equipment capabilities
     rvsm_equipped: bool = True  # RVSM-equipped per FAA 7110.65 5-5-4c (default True for modern aircraft)
 
+    # Fuel management (14 CFR 91.167, AIM 5-5-15)
+    fuel_capacity_lbs: float = 45000.0  # Max fuel capacity
+    fuel_flow_lbs_hr: float = 0.0  # Current fuel burn rate
+    fuel_plan_trip_lbs: float = 0.0  # Planned trip fuel
+    fuel_plan_reserve_lbs: float = 0.0  # Required reserve (45 min)
+    fuel_plan_alternate_lbs: float = 0.0  # Fuel to alternate
+    fuel_minimum_fuel_declared: bool = False  # MINIMUM FUEL advisory
+    fuel_emergency_declared: bool = False  # MAYDAY FUEL
+
     # Timing
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))

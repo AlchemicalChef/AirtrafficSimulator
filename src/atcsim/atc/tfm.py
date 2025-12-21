@@ -1462,3 +1462,639 @@ class GroundStopEnforcer:
             "ground_stops_lifted": self.ground_stop_lifts,
             "recent_events": self.ground_stop_events[-10:],
         }
+
+
+# =============================================================================
+# AIRSPACE FLOW PROGRAM (AFP) IMPLEMENTATION
+# =============================================================================
+
+
+@dataclass
+class FlowConstrainedArea:
+    """Flow Constrained Area (FCA) for AFP.
+
+    An FCA defines a geographic area where flow control is applied.
+    Aircraft entering the FCA receive CTAs (Controlled Times of Arrival).
+    """
+
+    id: str = field(default_factory=lambda: str(uuid4()))
+    name: str = ""
+
+    # Geographic definition
+    center_lat: float = 0.0
+    center_lon: float = 0.0
+    radius_nm: float = 0.0
+    boundary_fixes: list[str] = field(default_factory=list)
+
+    # Altitude range
+    altitude_min_fl: int = 0  # Flight level (e.g., 240 = FL240)
+    altitude_max_fl: int = 600
+
+    # Flow parameters
+    entry_rate: int = 0  # Aircraft per hour
+    current_demand: int = 0  # Current demand
+    delay_minutes: float = 0.0  # Average delay being assigned
+
+    # Status
+    is_active: bool = False
+    reason: TFMReason = TFMReason.WEATHER
+
+    # Entry points
+    entry_fixes: list[str] = field(default_factory=list)
+
+
+@dataclass
+class AFPSlot:
+    """AFP slot assignment for an aircraft.
+
+    Similar to EDCT but for en-route flow control.
+    """
+
+    id: str = field(default_factory=lambda: str(uuid4()))
+    callsign: str = ""
+    fca_id: str = ""
+
+    # Times
+    original_entry_time: Optional[datetime] = None  # Original ETA to FCA
+    controlled_entry_time: Optional[datetime] = None  # CTA assigned
+    actual_entry_time: Optional[datetime] = None
+
+    # Entry point
+    entry_fix: str = ""
+
+    # Delay
+    delay_minutes: float = 0.0
+
+    # Options
+    reroute_available: bool = False
+    reroute_distance_nm: float = 0.0
+
+    # Status
+    is_compliant: bool = False
+    departed: bool = False
+
+
+@dataclass
+class AirspaceFlowProgram:
+    """Airspace Flow Program (AFP).
+
+    AFP controls flow into congested en-route airspace by
+    assigning Controlled Times of Arrival (CTAs) to aircraft
+    entering Flow Constrained Areas (FCAs).
+
+    Per FAA ATCSCC operations:
+    - AFP applies to flights entering defined airspace
+    - Airlines can substitute, swap, or reroute flights
+    - CTAs are assigned based on capacity and demand
+    """
+
+    id: str = field(default_factory=lambda: str(uuid4()))
+    name: str = ""
+    status: TFMProgramStatus = TFMProgramStatus.PLANNED
+
+    # Flow constrained areas
+    fcas: dict[str, FlowConstrainedArea] = field(default_factory=dict)
+
+    # Timing
+    start_time: Optional[datetime] = None
+    end_time: Optional[datetime] = None
+    reason: TFMReason = TFMReason.WEATHER
+
+    # Scope
+    affected_routes: list[str] = field(default_factory=list)
+    affected_destinations: list[str] = field(default_factory=list)
+
+    # Slots
+    slots: dict[str, AFPSlot] = field(default_factory=dict)
+
+    # Statistics
+    total_flights_affected: int = 0
+    total_delay_minutes: float = 0.0
+    reroutes_offered: int = 0
+    reroutes_accepted: int = 0
+
+    def add_fca(
+        self,
+        name: str,
+        entry_fixes: list[str],
+        entry_rate: int,
+        altitude_min_fl: int = 0,
+        altitude_max_fl: int = 600,
+    ) -> FlowConstrainedArea:
+        """Add a Flow Constrained Area to the AFP.
+
+        Args:
+            name: FCA name
+            entry_fixes: Entry fix identifiers
+            entry_rate: Aircraft per hour capacity
+            altitude_min_fl: Minimum altitude (flight level)
+            altitude_max_fl: Maximum altitude (flight level)
+
+        Returns:
+            Created FCA
+        """
+        fca = FlowConstrainedArea(
+            name=name,
+            entry_fixes=entry_fixes,
+            entry_rate=entry_rate,
+            altitude_min_fl=altitude_min_fl,
+            altitude_max_fl=altitude_max_fl,
+            is_active=True,
+            reason=self.reason,
+        )
+        self.fcas[fca.id] = fca
+        return fca
+
+    def assign_cta(
+        self,
+        callsign: str,
+        fca_id: str,
+        entry_fix: str,
+        original_eta: datetime,
+        cta: datetime,
+    ) -> AFPSlot:
+        """Assign Controlled Time of Arrival to a flight.
+
+        Args:
+            callsign: Aircraft callsign
+            fca_id: FCA identifier
+            entry_fix: Entry fix for the CTA
+            original_eta: Original ETA to entry fix
+            cta: Assigned CTA
+
+        Returns:
+            Created slot
+        """
+        slot = AFPSlot(
+            callsign=callsign,
+            fca_id=fca_id,
+            entry_fix=entry_fix,
+            original_entry_time=original_eta,
+            controlled_entry_time=cta,
+            delay_minutes=(cta - original_eta).total_seconds() / 60.0,
+        )
+
+        self.slots[callsign] = slot
+        self.total_flights_affected += 1
+        self.total_delay_minutes += max(0, slot.delay_minutes)
+
+        return slot
+
+    def offer_reroute(
+        self,
+        callsign: str,
+        additional_distance_nm: float,
+    ) -> bool:
+        """Offer reroute option to avoid FCA.
+
+        Args:
+            callsign: Aircraft callsign
+            additional_distance_nm: Additional distance for reroute
+
+        Returns:
+            True if reroute offered
+        """
+        slot = self.slots.get(callsign)
+        if not slot:
+            return False
+
+        slot.reroute_available = True
+        slot.reroute_distance_nm = additional_distance_nm
+        self.reroutes_offered += 1
+        return True
+
+    def accept_reroute(self, callsign: str) -> bool:
+        """Accept reroute option.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            True if accepted
+        """
+        slot = self.slots.get(callsign)
+        if not slot or not slot.reroute_available:
+            return False
+
+        # Clear delay, flight takes reroute
+        slot.delay_minutes = 0.0
+        slot.controlled_entry_time = None
+        self.reroutes_accepted += 1
+        return True
+
+    def get_slot(self, callsign: str) -> Optional[AFPSlot]:
+        """Get slot for a flight."""
+        return self.slots.get(callsign)
+
+    @property
+    def is_active(self) -> bool:
+        """Check if AFP is active."""
+        return self.status == TFMProgramStatus.ACTIVE
+
+    def get_statistics(self) -> dict:
+        """Get AFP statistics."""
+        return {
+            "program_id": self.id,
+            "name": self.name,
+            "status": self.status.name,
+            "fcas_count": len(self.fcas),
+            "total_flights": self.total_flights_affected,
+            "total_delay_minutes": self.total_delay_minutes,
+            "average_delay": (
+                self.total_delay_minutes / max(1, self.total_flights_affected)
+            ),
+            "reroutes_offered": self.reroutes_offered,
+            "reroutes_accepted": self.reroutes_accepted,
+            "reroute_acceptance_rate": (
+                self.reroutes_accepted / max(1, self.reroutes_offered) * 100
+            ),
+        }
+
+
+# =============================================================================
+# DEPARTURE SEQUENCING PROGRAM (DSP) IMPLEMENTATION
+# =============================================================================
+
+
+class DepartureSequenceStatus(Enum):
+    """Status of departure in sequence."""
+
+    UNSEQUENCED = auto()  # Not yet sequenced
+    QUEUED = auto()  # In departure queue
+    CALL_FOR_RELEASE = auto()  # Ready for release
+    RELEASED = auto()  # Release issued
+    DEPARTED = auto()  # Has departed
+    CANCELLED = auto()  # Cancelled
+
+
+@dataclass
+class DepartureSequenceEntry:
+    """Entry in the departure sequence.
+
+    Represents a flight's position in the departure sequence
+    for a specific departure fix or route.
+    """
+
+    id: str = field(default_factory=lambda: str(uuid4()))
+    callsign: str = ""
+    origin: str = ""
+    destination: str = ""
+
+    # Sequencing
+    departure_fix: str = ""  # SID exit fix
+    route: str = ""
+    sequence_number: int = 0
+
+    # Times
+    proposed_departure_time: Optional[datetime] = None  # PODT
+    target_movement_time: Optional[datetime] = None  # TMAT - taxi from gate
+    target_takeoff_time: Optional[datetime] = None  # TTOT - wheels up
+    actual_departure_time: Optional[datetime] = None
+
+    # Release
+    status: DepartureSequenceStatus = DepartureSequenceStatus.UNSEQUENCED
+    release_time: Optional[datetime] = None
+    release_valid_until: Optional[datetime] = None
+
+    # Delay
+    delay_minutes: float = 0.0
+
+    # Coordination
+    mit_restriction: Optional[float] = None  # MIT to preceding aircraft
+    metering_delay: float = 0.0  # Delay from arrival metering
+
+
+@dataclass
+class DepartureSequencer:
+    """Departure Sequencing Program (DSP).
+
+    Manages departure sequences to meet flow constraints and
+    optimize runway utilization. Coordinates with arrival
+    metering to balance airport capacity.
+
+    Per FAA TBFM DSP:
+    - Sequences departures by departure fix
+    - Coordinates release times with TMU
+    - Manages MIT restrictions between departures
+    """
+
+    airport_id: str = ""
+
+    # Sequences by departure fix
+    sequences: dict[str, list[DepartureSequenceEntry]] = field(default_factory=dict)
+
+    # All entries by callsign
+    entries: dict[str, DepartureSequenceEntry] = field(default_factory=dict)
+
+    # Configuration
+    default_mit_nm: float = 10.0  # Default miles-in-trail
+    release_window_minutes: float = 3.0  # Release valid for this long
+    taxi_time_minutes: float = 15.0  # Average taxi time
+
+    # Active restrictions by departure fix
+    mit_restrictions: dict[str, float] = field(default_factory=dict)
+
+    # Statistics
+    total_sequenced: int = 0
+    total_released: int = 0
+    total_delay_minutes: float = 0.0
+
+    def add_mit_restriction(self, departure_fix: str, mit_nm: float) -> None:
+        """Add MIT restriction for a departure fix.
+
+        Args:
+            departure_fix: Departure fix identifier
+            mit_nm: Miles-in-trail required
+        """
+        self.mit_restrictions[departure_fix] = mit_nm
+
+    def sequence_departure(
+        self,
+        callsign: str,
+        origin: str,
+        destination: str,
+        departure_fix: str,
+        proposed_departure_time: datetime,
+        route: str = "",
+    ) -> DepartureSequenceEntry:
+        """Add a departure to the sequence.
+
+        Args:
+            callsign: Aircraft callsign
+            origin: Origin airport
+            destination: Destination airport
+            departure_fix: SID exit fix
+            proposed_departure_time: Proposed departure time
+            route: Route string
+
+        Returns:
+            Created sequence entry
+        """
+        # Initialize sequence for this fix if needed
+        if departure_fix not in self.sequences:
+            self.sequences[departure_fix] = []
+
+        sequence = self.sequences[departure_fix]
+
+        # Determine sequence number
+        sequence_number = len(sequence) + 1
+
+        # Calculate target times
+        ttot = proposed_departure_time
+        tmat = ttot - timedelta(minutes=self.taxi_time_minutes)
+
+        # Apply MIT restriction if exists
+        mit = self.mit_restrictions.get(departure_fix, self.default_mit_nm)
+        if sequence:
+            last_entry = sequence[-1]
+            if last_entry.target_takeoff_time:
+                # Calculate minimum time based on MIT (assume 480 kts = 8 nm/min)
+                min_spacing_minutes = mit / 8.0
+                min_ttot = last_entry.target_takeoff_time + timedelta(
+                    minutes=min_spacing_minutes
+                )
+                if ttot < min_ttot:
+                    delay = (min_ttot - ttot).total_seconds() / 60.0
+                    ttot = min_ttot
+                    tmat = ttot - timedelta(minutes=self.taxi_time_minutes)
+
+        entry = DepartureSequenceEntry(
+            callsign=callsign,
+            origin=origin,
+            destination=destination,
+            departure_fix=departure_fix,
+            route=route,
+            sequence_number=sequence_number,
+            proposed_departure_time=proposed_departure_time,
+            target_movement_time=tmat,
+            target_takeoff_time=ttot,
+            status=DepartureSequenceStatus.QUEUED,
+            mit_restriction=mit,
+            delay_minutes=(ttot - proposed_departure_time).total_seconds() / 60.0,
+        )
+
+        sequence.append(entry)
+        self.entries[callsign] = entry
+        self.total_sequenced += 1
+
+        if entry.delay_minutes > 0:
+            self.total_delay_minutes += entry.delay_minutes
+
+        return entry
+
+    def request_release(
+        self,
+        callsign: str,
+        current_time: datetime,
+    ) -> Optional[datetime]:
+        """Request release for a departure.
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current time
+
+        Returns:
+            Release time if approved, None if denied
+        """
+        entry = self.entries.get(callsign)
+        if not entry:
+            return None
+
+        if entry.status != DepartureSequenceStatus.QUEUED:
+            return None
+
+        # Check if ready for release
+        if entry.target_takeoff_time and current_time < entry.target_takeoff_time - timedelta(
+            minutes=self.taxi_time_minutes + self.release_window_minutes
+        ):
+            # Too early
+            return None
+
+        # Issue release
+        entry.status = DepartureSequenceStatus.CALL_FOR_RELEASE
+        entry.release_time = current_time
+        entry.release_valid_until = current_time + timedelta(
+            minutes=self.release_window_minutes
+        )
+
+        return entry.target_takeoff_time
+
+    def issue_release(
+        self,
+        callsign: str,
+        current_time: datetime,
+    ) -> bool:
+        """Issue departure release.
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current time
+
+        Returns:
+            True if release issued
+        """
+        entry = self.entries.get(callsign)
+        if not entry:
+            return False
+
+        if entry.status not in (
+            DepartureSequenceStatus.QUEUED,
+            DepartureSequenceStatus.CALL_FOR_RELEASE,
+        ):
+            return False
+
+        entry.status = DepartureSequenceStatus.RELEASED
+        entry.release_time = current_time
+        entry.release_valid_until = current_time + timedelta(
+            minutes=self.release_window_minutes
+        )
+        self.total_released += 1
+
+        logger.info(
+            f"DSP: {callsign} released, valid until "
+            f"{entry.release_valid_until.strftime('%H%M:%SZ')}"
+        )
+
+        return True
+
+    def record_departure(
+        self,
+        callsign: str,
+        departure_time: datetime,
+    ) -> bool:
+        """Record actual departure.
+
+        Args:
+            callsign: Aircraft callsign
+            departure_time: Actual departure time
+
+        Returns:
+            True if recorded
+        """
+        entry = self.entries.get(callsign)
+        if not entry:
+            return False
+
+        entry.status = DepartureSequenceStatus.DEPARTED
+        entry.actual_departure_time = departure_time
+
+        return True
+
+    def cancel_departure(self, callsign: str) -> bool:
+        """Cancel a departure from sequence.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            True if cancelled
+        """
+        entry = self.entries.get(callsign)
+        if not entry:
+            return False
+
+        entry.status = DepartureSequenceStatus.CANCELLED
+
+        # Remove from sequence
+        sequence = self.sequences.get(entry.departure_fix)
+        if sequence and entry in sequence:
+            sequence.remove(entry)
+            # Renumber remaining
+            for i, e in enumerate(sequence):
+                e.sequence_number = i + 1
+
+        return True
+
+    def get_sequence(
+        self,
+        departure_fix: str,
+    ) -> list[DepartureSequenceEntry]:
+        """Get departure sequence for a fix.
+
+        Args:
+            departure_fix: Departure fix
+
+        Returns:
+            List of sequence entries
+        """
+        return self.sequences.get(departure_fix, [])
+
+    def get_entry(self, callsign: str) -> Optional[DepartureSequenceEntry]:
+        """Get sequence entry for a flight.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Sequence entry if exists
+        """
+        return self.entries.get(callsign)
+
+    def get_statistics(self) -> dict:
+        """Get DSP statistics."""
+        return {
+            "airport": self.airport_id,
+            "departure_fixes": list(self.sequences.keys()),
+            "total_sequenced": self.total_sequenced,
+            "total_released": self.total_released,
+            "total_delay_minutes": self.total_delay_minutes,
+            "average_delay": (
+                self.total_delay_minutes / max(1, self.total_sequenced)
+            ),
+            "active_restrictions": self.mit_restrictions,
+            "queued_by_fix": {
+                fix: len([
+                    e for e in entries
+                    if e.status == DepartureSequenceStatus.QUEUED
+                ])
+                for fix, entries in self.sequences.items()
+            },
+        }
+
+
+def create_afp(
+    name: str,
+    reason: TFMReason = TFMReason.WEATHER,
+    start_time: Optional[datetime] = None,
+    end_time: Optional[datetime] = None,
+) -> AirspaceFlowProgram:
+    """Factory function to create an Airspace Flow Program.
+
+    Args:
+        name: AFP name
+        reason: Reason for AFP
+        start_time: Start time
+        end_time: End time
+
+    Returns:
+        Configured AirspaceFlowProgram
+    """
+    return AirspaceFlowProgram(
+        name=name,
+        status=TFMProgramStatus.ACTIVE if start_time else TFMProgramStatus.PLANNED,
+        start_time=start_time,
+        end_time=end_time,
+        reason=reason,
+    )
+
+
+def create_departure_sequencer(
+    airport_id: str,
+    default_mit_nm: float = 10.0,
+    taxi_time_minutes: float = 15.0,
+) -> DepartureSequencer:
+    """Factory function to create a Departure Sequencer.
+
+    Args:
+        airport_id: Airport identifier
+        default_mit_nm: Default miles-in-trail
+        taxi_time_minutes: Average taxi time
+
+    Returns:
+        Configured DepartureSequencer
+    """
+    return DepartureSequencer(
+        airport_id=airport_id,
+        default_mit_nm=default_mit_nm,
+        taxi_time_minutes=taxi_time_minutes,
+    )

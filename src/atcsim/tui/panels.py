@@ -408,6 +408,433 @@ def create_ground_ops_panel(
 
 
 # =============================================================================
+# GROUND MOVEMENT PANEL (Taxiway, Pushback, De-icing per FAA 7110.65 3-7)
+# =============================================================================
+
+
+@dataclass
+class GroundMovementData:
+    """Data for ground movement operations panel.
+
+    Per FAA 7110.65 Chapter 3-7 (Taxi and Ground Movement).
+    """
+
+    # Taxi clearances (3-7-3)
+    active_taxi_departures: list[tuple[str, str, str]] = None  # (callsign, gate, runway)
+    active_taxi_arrivals: list[tuple[str, str, str]] = None  # (callsign, runway, gate)
+    pending_crossings: list[tuple[str, str]] = None  # (callsign, runway)
+
+    # Runway crossing (3-7-2)
+    crossing_queue_length: int = 0
+    runway_crossing_clearances: int = 0
+
+    # Pushback operations
+    active_pushbacks: list[tuple[str, str, str, float]] = None  # (callsign, gate, phase, pct)
+    tugs_available: int = 0
+    tugs_total: int = 0
+    pushback_queue: int = 0
+
+    # De-icing (AC 120-60B)
+    aircraft_deicing: list[tuple[str, str, float]] = None  # (callsign, fluid_type, holdover_min)
+    deice_queue_length: int = 0
+    deice_pads_available: int = 0
+    deice_pads_total: int = 0
+
+    # Hold-short status
+    aircraft_holding_short: list[tuple[str, str]] = None  # (callsign, runway)
+
+    # Hot spots (3-7-3)
+    active_hot_spot_alerts: int = 0
+
+    def __post_init__(self):
+        if self.active_taxi_departures is None:
+            self.active_taxi_departures = []
+        if self.active_taxi_arrivals is None:
+            self.active_taxi_arrivals = []
+        if self.pending_crossings is None:
+            self.pending_crossings = []
+        if self.active_pushbacks is None:
+            self.active_pushbacks = []
+        if self.aircraft_deicing is None:
+            self.aircraft_deicing = []
+        if self.aircraft_holding_short is None:
+            self.aircraft_holding_short = []
+
+
+def create_ground_movement_panel(
+    ground_data: Optional[GroundMovementData] = None,
+) -> Panel:
+    """Create ground movement operations panel.
+
+    Displays real-time status of:
+    - Taxi clearances (7110.65 3-7-3)
+    - Runway crossings (7110.65 3-7-2)
+    - Pushback operations with tug availability
+    - De-icing with holdover time tracking (AC 120-60B)
+    - Hold-short status
+
+    Args:
+        ground_data: Optional GroundMovementData with current status
+
+    Returns:
+        Rich Panel with ground movement status
+    """
+    text = Text()
+
+    if ground_data:
+        # Pushback section
+        text.append("PUSHBACK ", style="bold yellow")
+        if ground_data.tugs_total > 0:
+            text.append(f"Tugs: {ground_data.tugs_available}/{ground_data.tugs_total}", style="cyan")
+        if ground_data.pushback_queue > 0:
+            text.append(f" Queue: {ground_data.pushback_queue}", style="yellow")
+        text.append("\n")
+
+        if ground_data.active_pushbacks:
+            for cs, gate, phase, pct in ground_data.active_pushbacks[:3]:
+                phase_short = phase[:8] if len(phase) > 8 else phase
+                bar = make_progress_bar(pct / 100, 8)
+                text.append(f"  {cs:<8} {gate:<5} {phase_short:<8} ", style="white")
+                text.append(bar, style="green")
+                text.append("\n")
+        else:
+            text.append("  No active pushbacks\n", style="dim")
+
+        # Taxi section
+        text.append("\nTAXI ", style="bold cyan")
+        dep_count = len(ground_data.active_taxi_departures)
+        arr_count = len(ground_data.active_taxi_arrivals)
+        text.append(f"Dep: {dep_count}  Arr: {arr_count}", style="white")
+        if ground_data.crossing_queue_length > 0:
+            text.append(f"  X-ing: {ground_data.crossing_queue_length}", style="yellow")
+        text.append("\n")
+
+        # Show departures taxiing
+        for cs, gate, rwy in ground_data.active_taxi_departures[:2]:
+            text.append(f"  {cs:<8} {gate}→RWY {rwy}\n", style="green")
+
+        # Show arrivals taxiing
+        for cs, rwy, gate in ground_data.active_taxi_arrivals[:2]:
+            text.append(f"  {cs:<8} RWY {rwy}→{gate}\n", style="cyan")
+
+        # Hold-short
+        if ground_data.aircraft_holding_short:
+            text.append("\nHOLD SHORT ", style="bold red")
+            text.append(f"({len(ground_data.aircraft_holding_short)})\n", style="red")
+            for cs, rwy in ground_data.aircraft_holding_short[:2]:
+                text.append(f"  {cs:<8} at RWY {rwy}\n", style="yellow")
+
+        # De-icing section
+        if ground_data.deice_pads_total > 0 or ground_data.aircraft_deicing:
+            text.append("\nDE-ICE ", style="bold magenta")
+            text.append(f"Pads: {ground_data.deice_pads_available}/{ground_data.deice_pads_total}", style="cyan")
+            if ground_data.deice_queue_length > 0:
+                text.append(f" Queue: {ground_data.deice_queue_length}", style="yellow")
+            text.append("\n")
+
+            for cs, fluid, holdover in ground_data.aircraft_deicing[:2]:
+                hot_style = "green" if holdover > 15 else "yellow" if holdover > 5 else "red"
+                text.append(f"  {cs:<8} {fluid:<6} HOT: ", style="white")
+                text.append(f"{holdover:.0f}m", style=hot_style)
+                text.append("\n")
+
+        # Hot spot alerts
+        if ground_data.active_hot_spot_alerts > 0:
+            text.append("\n", style="white")
+            text.append(f"HOT SPOT ALERTS: {ground_data.active_hot_spot_alerts}", style="bold red")
+
+    else:
+        text.append("No ground movement data", style="dim")
+
+    return Panel(
+        text,
+        title="Ground Movement (3-7)",
+        border_style="yellow",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# FUEL STATUS PANEL (14 CFR 91.167, AIM 5-5-15)
+# =============================================================================
+
+
+@dataclass
+class FuelStatusData:
+    """Data for fuel status panel.
+
+    Per 14 CFR 91.167 and AIM 5-5-15.
+    """
+
+    # Aircraft fuel states (callsign, fuel_lbs, endurance_min, status)
+    aircraft_fuel: list[tuple[str, float, float, str]] = None
+
+    # Emergency tracking
+    minimum_fuel_advisories: list[tuple[str, float]] = None  # (callsign, minutes)
+    fuel_emergencies: list[tuple[str, float, int]] = None  # (callsign, minutes, souls)
+
+    # Fleet summary
+    low_fuel_count: int = 0  # Below 20% reserve margin
+    avg_fuel_percent: float = 100.0
+    total_aircraft: int = 0
+
+    def __post_init__(self):
+        if self.aircraft_fuel is None:
+            self.aircraft_fuel = []
+        if self.minimum_fuel_advisories is None:
+            self.minimum_fuel_advisories = []
+        if self.fuel_emergencies is None:
+            self.fuel_emergencies = []
+
+
+def create_fuel_panel(
+    fuel_data: Optional[FuelStatusData] = None,
+) -> Panel:
+    """Create fuel status panel.
+
+    Displays:
+    - Fuel emergencies (MAYDAY FUEL) per AIM 5-5-15
+    - Minimum fuel advisories
+    - Aircraft with low fuel state
+    - Fleet fuel summary
+
+    Args:
+        fuel_data: Optional FuelStatusData with current status
+
+    Returns:
+        Rich Panel with fuel status
+    """
+    text = Text()
+
+    if fuel_data:
+        # Emergencies first (highest priority)
+        if fuel_data.fuel_emergencies:
+            text.append("FUEL EMERGENCIES\n", style="bold red blink")
+            for callsign, minutes, souls in fuel_data.fuel_emergencies:
+                text.append(f"  MAYDAY {callsign} ", style="bold red")
+                text.append(f"{minutes:.0f}min ", style="red")
+                if souls:
+                    text.append(f"SOB:{souls}\n", style="red")
+                else:
+                    text.append("\n")
+            text.append("\n")
+
+        # Minimum fuel advisories
+        if fuel_data.minimum_fuel_advisories:
+            text.append("MINIMUM FUEL ", style="bold yellow")
+            text.append(f"({len(fuel_data.minimum_fuel_advisories)})\n", style="yellow")
+            for callsign, minutes in fuel_data.minimum_fuel_advisories[:3]:
+                text.append(f"  {callsign:<8} ", style="yellow")
+                text.append(f"{minutes:.0f} min\n", style="white")
+            if len(fuel_data.minimum_fuel_advisories) > 3:
+                text.append(f"  +{len(fuel_data.minimum_fuel_advisories) - 3} more\n", style="dim")
+            text.append("\n")
+
+        # Low fuel aircraft
+        if fuel_data.low_fuel_count > 0:
+            text.append("LOW FUEL ", style="bold")
+            text.append(f"{fuel_data.low_fuel_count} aircraft\n", style="yellow")
+
+        # Fleet summary
+        text.append("FLEET ", style="bold cyan")
+        if fuel_data.total_aircraft > 0:
+            text.append(f"{fuel_data.total_aircraft} tracked\n", style="white")
+
+            # Average fuel bar
+            avg_pct = fuel_data.avg_fuel_percent
+            bar_color = "green" if avg_pct > 50 else "yellow" if avg_pct > 25 else "red"
+            bar = make_progress_bar(avg_pct / 100, 15)
+            text.append("  Avg: ", style="dim")
+            text.append(bar, style=bar_color)
+            text.append(f" {avg_pct:.0f}%\n", style=bar_color)
+
+        # Top aircraft by fuel concern
+        if fuel_data.aircraft_fuel:
+            text.append("\nMONITORED\n", style="bold dim")
+            # Sort by endurance (lowest first)
+            sorted_fuel = sorted(fuel_data.aircraft_fuel, key=lambda x: x[2])[:4]
+            for callsign, fuel_lbs, endurance, status in sorted_fuel:
+                status_style = "green"
+                if status == "MINIMUM":
+                    status_style = "yellow"
+                elif status == "EMERGENCY":
+                    status_style = "red"
+                elif status == "MONITOR":
+                    status_style = "yellow dim"
+
+                text.append(f"  {callsign:<8} ", style="white")
+                text.append(f"{endurance:3.0f}m ", style=status_style)
+                text.append(f"{fuel_lbs/1000:5.1f}k\n", style="dim")
+
+    else:
+        text.append("No fuel data available", style="dim")
+
+    return Panel(
+        text,
+        title="Fuel Status (91.167)",
+        border_style="cyan",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# ARRIVAL MANAGEMENT PANEL (TBFM Sequencing)
+# =============================================================================
+
+
+@dataclass
+class ArrivalManagementData:
+    """Data for arrival management panel.
+
+    Per FAA TBFM and 7110.65 arrival sequencing.
+    """
+
+    # Arrival sequence (callsign, eta, eat, delay_min, status)
+    arrival_sequence: list[tuple[str, str, str, float, str]] = None
+
+    # Meter fixes (fix_id, rate, demand, avg_delay)
+    meter_fixes: list[tuple[str, int, int, float]] = None
+
+    # Holdings (callsign, fix, expected_time)
+    aircraft_holding: list[tuple[str, str, str]] = None
+
+    # Rate reductions
+    rate_reduction_percent: float = 0.0
+    normal_rate: int = 0
+    current_rate: int = 0
+
+    # Statistics
+    total_sequenced: int = 0
+    avg_delay_minutes: float = 0.0
+    max_delay_minutes: float = 0.0
+    slots_available: int = 0
+    slots_allocated: int = 0
+
+    # AFP/DSP status
+    afp_active: bool = False
+    afp_name: str = ""
+    dsp_active: bool = False
+    dsp_departures_sequenced: int = 0
+
+    def __post_init__(self):
+        if self.arrival_sequence is None:
+            self.arrival_sequence = []
+        if self.meter_fixes is None:
+            self.meter_fixes = []
+        if self.aircraft_holding is None:
+            self.aircraft_holding = []
+
+
+def create_arrival_panel(
+    arrival_data: Optional[ArrivalManagementData] = None,
+) -> Panel:
+    """Create arrival management panel.
+
+    Displays TBFM-style arrival sequencing:
+    - Arrival sequence with ETA/EAT and delays
+    - Meter fix status and rates
+    - Aircraft in holding
+    - Rate reduction status
+    - AFP/DSP coordination
+
+    Args:
+        arrival_data: Optional ArrivalManagementData with current status
+
+    Returns:
+        Rich Panel with arrival management status
+    """
+    text = Text()
+
+    if arrival_data:
+        # AFP status (if active)
+        if arrival_data.afp_active:
+            text.append("AFP: ", style="bold yellow")
+            text.append(f"{arrival_data.afp_name}\n", style="yellow")
+
+        # Rate status
+        if arrival_data.rate_reduction_percent > 0:
+            text.append("RATE: ", style="bold cyan")
+            rate_color = "yellow" if arrival_data.rate_reduction_percent < 30 else "red"
+            text.append(f"{arrival_data.current_rate}/{arrival_data.normal_rate} ", style=rate_color)
+            text.append(f"(-{arrival_data.rate_reduction_percent:.0f}%)\n", style=rate_color)
+        else:
+            text.append("Rate: ", style="bold cyan")
+            text.append("Normal\n", style="green")
+
+        # Meter fixes
+        if arrival_data.meter_fixes:
+            text.append("\nMETER FIXES\n", style="bold dim")
+            for fix_id, rate, demand, avg_delay in arrival_data.meter_fixes[:3]:
+                demand_color = "green" if demand <= rate else "yellow" if demand <= rate * 1.2 else "red"
+                text.append(f"  {fix_id:<6}", style="cyan")
+                text.append(f" {demand}/{rate} ", style=demand_color)
+                if avg_delay > 0:
+                    text.append(f"+{avg_delay:.0f}m\n", style="yellow")
+                else:
+                    text.append("0m\n", style="dim")
+
+        # Arrival sequence
+        if arrival_data.arrival_sequence:
+            text.append("\nSEQUENCE ", style="bold")
+            text.append(f"({len(arrival_data.arrival_sequence)})\n", style="dim")
+            for callsign, eta, eat, delay, status in arrival_data.arrival_sequence[:5]:
+                status_style = "green"
+                if status == "HOLDING":
+                    status_style = "yellow"
+                elif status == "DELAYED":
+                    status_style = "yellow"
+                elif status == "FROZEN":
+                    status_style = "cyan"
+
+                text.append(f"  {callsign:<8}", style="white")
+                text.append(f" {eat} ", style=status_style)
+                if delay > 0:
+                    text.append(f"+{delay:.0f}m ", style="yellow")
+                text.append(f"[{status[:3]}]\n", style="dim")
+
+            if len(arrival_data.arrival_sequence) > 5:
+                text.append(f"  +{len(arrival_data.arrival_sequence) - 5} more\n", style="dim")
+
+        # Holdings
+        if arrival_data.aircraft_holding:
+            text.append("\nHOLDING ", style="bold yellow")
+            text.append(f"({len(arrival_data.aircraft_holding)})\n", style="yellow")
+            for callsign, fix, exp_time in arrival_data.aircraft_holding[:3]:
+                text.append(f"  {callsign} @ {fix} ", style="yellow")
+                text.append(f"EFC {exp_time}\n", style="dim")
+
+        # DSP status
+        if arrival_data.dsp_active:
+            text.append("\nDSP: ", style="bold magenta")
+            text.append(f"{arrival_data.dsp_departures_sequenced} sequenced\n", style="magenta")
+
+        # Summary statistics
+        text.append("\n─" * 14 + "\n", style="dim")
+        text.append("Avg Delay: ", style="dim")
+        delay_color = "green" if arrival_data.avg_delay_minutes < 10 else "yellow" if arrival_data.avg_delay_minutes < 30 else "red"
+        text.append(f"{arrival_data.avg_delay_minutes:.0f}m ", style=delay_color)
+
+        if arrival_data.slots_allocated > 0:
+            utilization = (arrival_data.slots_allocated / max(1, arrival_data.slots_available + arrival_data.slots_allocated)) * 100
+            text.append(f"Util: {utilization:.0f}%", style="dim")
+
+    else:
+        text.append("TBFM Monitoring\n", style="bold cyan")
+        text.append("No active sequencing\n", style="dim")
+        text.append("Arrivals: normal flow\n", style="green dim")
+
+    return Panel(
+        text,
+        title="Arrival Mgmt (TBFM)",
+        border_style="blue",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
 # METRICS BAR
 # =============================================================================
 
@@ -578,12 +1005,17 @@ def create_side_panels(
     validation: Optional[Any] = None,
     runway_ops: Optional[RunwayOpsData] = None,
     compliance_ops: Optional["ComplianceOpsData"] = None,
+    ground_movement: Optional[GroundMovementData] = None,
+    fuel_status: Optional[FuelStatusData] = None,
+    arrival_management: Optional[ArrivalManagementData] = None,
+    runway_safety: Optional[RunwaySafetyData] = None,
 ) -> Layout:
     """
     Create the combined side panels layout.
 
-    Stacks controller, crew, ground ops, FAA compliance, runway ops,
-    and compliance operations panels.
+    Stacks controller, crew, ground ops, ground movement, fuel status,
+    arrival management, runway safety, FAA compliance, runway ops, and
+    compliance operations panels.
 
     Args:
         controllers: List of controller agents
@@ -592,6 +1024,10 @@ def create_side_panels(
         validation: Optional validation collector for FAA compliance
         runway_ops: Optional runway operations data
         compliance_ops: Optional extended compliance operations data
+        ground_movement: Optional ground movement data (taxiway/pushback/deicing)
+        fuel_status: Optional fuel status data (14 CFR 91.167)
+        arrival_management: Optional arrival management data (TBFM)
+        runway_safety: Optional runway safety data (RIMCAS/ASDE-X/Hotspot)
 
     Returns:
         Rich Layout containing all side panels
@@ -603,6 +1039,10 @@ def create_side_panels(
         Layout(create_controller_panel(controllers), name="controllers", size=6),
         Layout(create_crew_panel(crew_scheduler), name="crew", size=4),
         Layout(create_ground_ops_panel(turnaround_manager), name="ground", size=8),
+        Layout(create_ground_movement_panel(ground_movement), name="ground_movement", size=10),
+        Layout(create_fuel_panel(fuel_status), name="fuel", size=10),
+        Layout(create_arrival_panel(arrival_management), name="arrival", size=12),
+        Layout(create_runway_safety_panel(runway_safety), name="runway_safety", size=12),
         Layout(create_runway_ops_panel(runway_ops), name="runway_ops", size=10),
         Layout(create_compliance_ops_panel(compliance_ops), name="compliance_ops", size=10),
         Layout(create_faa_compliance_panel(validation), name="faa", size=8),
@@ -1026,6 +1466,208 @@ class ComplianceOpsData:
             self.gate_violations = []
         if self.active_weather_alerts is None:
             self.active_weather_alerts = []
+
+
+# =============================================================================
+# RUNWAY SAFETY PANEL (RIMCAS/ASDE-X/Hotspot Integration)
+# =============================================================================
+
+
+@dataclass
+class RunwaySafetyData:
+    """Data for runway safety panel.
+
+    Integrates RIMCAS, ASDE-X, and hotspot monitoring per FAA 7110.65.
+    """
+
+    # RIMCAS Alerts (Runway Incursion Monitoring)
+    rimcas_alerts: list[tuple[str, str, str, str]] = None  # (level, callsign, runway, description)
+    active_incursions: int = 0
+    incursion_category: str = ""  # A, B, C, D per ICAO
+
+    # ASDE-X Surface Tracks
+    surface_targets: int = 0
+    tracked_aircraft: list[tuple[str, str, float, str]] = None  # (callsign, position, speed, status)
+    coasting_tracks: int = 0
+    dropped_tracks: int = 0
+
+    # LUAW Status (Line Up and Wait)
+    luaw_active: list[tuple[str, str, float, str]] = None  # (callsign, runway, elapsed_sec, status)
+    luaw_violations: int = 0
+
+    # Hotspot Alerts
+    hotspot_alerts: list[tuple[str, str, str, str]] = None  # (hotspot_id, callsign, risk, description)
+    active_hotspot_count: int = 0
+
+    # Runway Status
+    runway_status: list[tuple[str, str, str]] = None  # (runway, status, occupant)
+    closed_runways: list[str] = None
+
+    # Conflict Predictions
+    predicted_conflicts: list[tuple[str, str, float, str]] = None  # (target1, target2, time_sec, type)
+
+    # Safety Metrics
+    alerts_generated: int = 0
+    alerts_acknowledged: int = 0
+    false_alarm_rate: float = 0.0
+
+    def __post_init__(self):
+        if self.rimcas_alerts is None:
+            self.rimcas_alerts = []
+        if self.tracked_aircraft is None:
+            self.tracked_aircraft = []
+        if self.luaw_active is None:
+            self.luaw_active = []
+        if self.hotspot_alerts is None:
+            self.hotspot_alerts = []
+        if self.runway_status is None:
+            self.runway_status = []
+        if self.closed_runways is None:
+            self.closed_runways = []
+        if self.predicted_conflicts is None:
+            self.predicted_conflicts = []
+
+
+def create_runway_safety_panel(
+    safety_data: Optional[RunwaySafetyData] = None,
+) -> Panel:
+    """Create runway safety panel with RIMCAS/ASDE-X/Hotspot integration.
+
+    Displays real-time runway safety monitoring:
+    - RIMCAS incursion alerts per FAA 7110.65 3-1-6
+    - ASDE-X surface tracking status
+    - LUAW 90-second limit monitoring (3-9-4)
+    - Hotspot entry alerts
+    - Runway status and occupancy
+    - Conflict predictions
+
+    Args:
+        safety_data: Optional RunwaySafetyData with current status
+
+    Returns:
+        Rich Panel with runway safety status
+    """
+    text = Text()
+
+    if safety_data is None:
+        safety_data = RunwaySafetyData()
+
+    # RIMCAS Alerts (highest priority - blinking red for critical)
+    if safety_data.rimcas_alerts:
+        for level, callsign, runway, desc in safety_data.rimcas_alerts[:3]:
+            if level == "ALERT":
+                text.append("⚠ RIMCAS ALERT\n", style="bold red blink")
+                text.append(f"  {callsign} RWY {runway}\n", style="red")
+                text.append(f"  {desc[:30]}\n", style="red dim")
+            elif level == "WARNING":
+                text.append("RIMCAS WARNING\n", style="bold yellow")
+                text.append(f"  {callsign} RWY {runway}\n", style="yellow")
+            else:  # CAUTION
+                text.append("RIMCAS CAUTION\n", style="bold cyan")
+                text.append(f"  {callsign} RWY {runway}\n", style="cyan")
+
+        if safety_data.incursion_category:
+            cat_style = "red" if safety_data.incursion_category in ("A", "B") else "yellow"
+            text.append(f"  Category: {safety_data.incursion_category}\n", style=cat_style)
+        text.append("─" * 26 + "\n", style="dim")
+
+    # Active Incursions
+    if safety_data.active_incursions > 0:
+        text.append("INCURSIONS: ", style="bold red")
+        text.append(f"{safety_data.active_incursions}\n", style="red")
+
+    # Hotspot Alerts
+    if safety_data.hotspot_alerts:
+        text.append("HOTSPOT ", style="bold yellow")
+        text.append(f"({len(safety_data.hotspot_alerts)})\n", style="dim")
+        for hs_id, callsign, risk, desc in safety_data.hotspot_alerts[:2]:
+            risk_style = "red" if risk in ("HIGH", "CRITICAL") else "yellow"
+            text.append(f"  {hs_id}: ", style="yellow")
+            text.append(f"{callsign} ", style="white")
+            text.append(f"[{risk}]\n", style=risk_style)
+
+    # LUAW Status
+    if safety_data.luaw_active:
+        text.append("LUAW ", style="bold magenta")
+        if safety_data.luaw_violations > 0:
+            text.append(f"({safety_data.luaw_violations} violations)\n", style="red")
+        else:
+            text.append(f"({len(safety_data.luaw_active)} active)\n", style="dim")
+        for callsign, runway, elapsed, status in safety_data.luaw_active[:2]:
+            remaining = 90.0 - elapsed
+            if status == "EXPIRED":
+                text.append(f"  {callsign} RWY {runway} ", style="red")
+                text.append("EXPIRED\n", style="bold red blink")
+            elif remaining < 30:
+                text.append(f"  {callsign} RWY {runway} ", style="yellow")
+                text.append(f"{remaining:.0f}s\n", style="red")
+            else:
+                text.append(f"  {callsign} RWY {runway} ", style="white")
+                text.append(f"{remaining:.0f}s\n", style="green")
+
+    # Conflict Predictions
+    if safety_data.predicted_conflicts:
+        text.append("PREDICTED\n", style="bold cyan")
+        for t1, t2, time_sec, conflict_type in safety_data.predicted_conflicts[:2]:
+            time_style = "red" if time_sec < 15 else "yellow" if time_sec < 30 else "white"
+            text.append(f"  {t1}/{t2} ", style="white")
+            text.append(f"{time_sec:.0f}s ", style=time_style)
+            text.append(f"[{conflict_type[:10]}]\n", style="dim")
+
+    # ASDE-X Status
+    text.append("\nASDE-X ", style="bold blue")
+    text.append(f"Trk: {safety_data.surface_targets}", style="cyan")
+    if safety_data.coasting_tracks > 0:
+        text.append(f" Coast: {safety_data.coasting_tracks}", style="yellow")
+    if safety_data.dropped_tracks > 0:
+        text.append(f" Drop: {safety_data.dropped_tracks}", style="red")
+    text.append("\n")
+
+    # Runway Status
+    if safety_data.runway_status:
+        text.append("RUNWAYS\n", style="bold dim")
+        for runway, status, occupant in safety_data.runway_status[:3]:
+            if status == "OCCUPIED":
+                text.append(f"  {runway}: ", style="cyan")
+                text.append(f"{occupant} ", style="yellow")
+                text.append("OCC\n", style="yellow")
+            elif status == "CLOSED":
+                text.append(f"  {runway}: ", style="cyan")
+                text.append("CLOSED\n", style="red")
+            else:  # CLEAR
+                text.append(f"  {runway}: ", style="cyan")
+                text.append("CLR\n", style="green dim")
+
+    # Closed Runways
+    if safety_data.closed_runways:
+        text.append("CLOSED: ", style="bold red")
+        text.append(", ".join(safety_data.closed_runways[:4]) + "\n", style="red")
+
+    # Safety Summary
+    if safety_data.alerts_generated > 0:
+        ack_rate = (safety_data.alerts_acknowledged / safety_data.alerts_generated) * 100
+        text.append("─" * 14 + "\n", style="dim")
+        text.append(f"Alerts: {safety_data.alerts_generated} ", style="dim")
+        text.append(f"({ack_rate:.0f}% ack)\n", style="dim")
+
+    # If nothing is happening, show monitoring status
+    if not any([
+        safety_data.rimcas_alerts,
+        safety_data.hotspot_alerts,
+        safety_data.luaw_active,
+        safety_data.predicted_conflicts,
+        safety_data.active_incursions,
+    ]):
+        text.append("Surface: CLEAR\n", style="green")
+        text.append("RIMCAS: Monitoring\n", style="dim")
+
+    return Panel(
+        text,
+        title="Runway Safety (RIMCAS)",
+        border_style="red",
+        padding=(0, 1),
+        expand=True,
+    )
 
 
 def create_compliance_ops_panel(
