@@ -2271,6 +2271,399 @@ def create_buf_tracon() -> TRACON:
 
 
 # ============================================================================
+# Boston TRACON (A90)
+# ============================================================================
+
+
+def create_a90_tracon() -> TRACON:
+    """Create Boston TRACON (A90) serving New England."""
+    boundary = SectorBoundary(
+        north_lat=43.0,
+        south_lat=41.5,
+        east_lon=-70.0,
+        west_lon=-72.0,
+        floor_ft=0,
+        ceiling_ft=16000,
+    )
+
+    tracon = TRACON(
+        identifier="A90",
+        name="Boston TRACON",
+        airports=["KBOS", "KBED", "KPVD", "KMHT", "KORH", "KBVY"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing
+    tracon.add_airport_sequencing(
+        "KBOS",
+        arrival_runways=["04L", "04R", "09", "15R", "22L", "22R", "27", "33L"],
+        departure_runways=["04L", "04R", "09", "15R", "22L", "22R", "27", "33L"],
+    )
+    tracon.add_airport_sequencing(
+        "KBED",
+        arrival_runways=["05", "11", "23", "29"],
+        departure_runways=["05", "11", "23", "29"],
+    )
+    tracon.add_airport_sequencing(
+        "KPVD",
+        arrival_runways=["05", "16", "23", "34"],
+        departure_runways=["05", "16", "23", "34"],
+    )
+    tracon.add_airport_sequencing(
+        "KMHT",
+        arrival_runways=["06", "17", "24", "35"],
+        departure_runways=["06", "17", "24", "35"],
+    )
+    tracon.add_airport_sequencing(
+        "KORH",
+        arrival_runways=["11", "15", "29", "33"],
+        departure_runways=["11", "15", "29", "33"],
+    )
+
+    # Controller positions
+    positions = [
+        ("A90_APP", PositionType.APPROACH, 124.4, "Boston Approach"),
+        ("A90_DEP", PositionType.DEPARTURE, 133.0, "Boston Departure"),
+        ("A90_F", PositionType.FINAL, 118.25, "Boston Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
+# Potomac TRACON (PCT) - Washington DC Area
+# ============================================================================
+
+
+def create_pct_tracon() -> TRACON:
+    """Create Potomac TRACON (PCT) serving Washington DC metro area."""
+    boundary = SectorBoundary(
+        north_lat=39.6,
+        south_lat=38.4,
+        east_lon=-76.0,
+        west_lon=-78.0,
+        floor_ft=0,
+        ceiling_ft=17000,
+    )
+
+    tracon = TRACON(
+        identifier="PCT",
+        name="Potomac TRACON",
+        airports=["KIAD", "KDCA", "KBWI", "KHEF", "KJYO", "KADW"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing
+    tracon.add_airport_sequencing(
+        "KIAD",
+        arrival_runways=["01L", "01C", "01R", "19L", "19C", "19R", "12", "30"],
+        departure_runways=["01L", "01C", "01R", "19L", "19C", "19R", "12", "30"],
+    )
+    tracon.add_airport_sequencing(
+        "KDCA",
+        arrival_runways=["01", "19", "04", "22", "15", "33"],
+        departure_runways=["01", "19", "04", "22", "15", "33"],
+    )
+    tracon.add_airport_sequencing(
+        "KBWI",
+        arrival_runways=["10", "15L", "15R", "28", "33L", "33R"],
+        departure_runways=["10", "15L", "15R", "28", "33L", "33R"],
+    )
+    tracon.add_airport_sequencing(
+        "KHEF",
+        arrival_runways=["16L", "16R", "34L", "34R"],
+        departure_runways=["16L", "16R", "34L", "34R"],
+    )
+
+    # Controller positions
+    positions = [
+        ("PCT_N_APP", PositionType.APPROACH, 128.5, "Potomac Approach North"),
+        ("PCT_S_APP", PositionType.APPROACH, 127.325, "Potomac Approach South"),
+        ("PCT_DEP", PositionType.DEPARTURE, 125.05, "Potomac Departure"),
+        ("PCT_F", PositionType.FINAL, 119.1, "Potomac Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
+# Chicago TRACON (C90)
+# ============================================================================
+
+
+def create_c90_tracon() -> TRACON:
+    """Create Chicago TRACON (C90) serving Chicago metro area."""
+    boundary = SectorBoundary(
+        north_lat=42.8,
+        south_lat=41.2,
+        east_lon=-86.5,
+        west_lon=-88.5,
+        floor_ft=0,
+        ceiling_ft=15000,
+    )
+
+    tracon = TRACON(
+        identifier="C90",
+        name="Chicago TRACON",
+        airports=["KORD", "KMDW", "KPWK", "KDPA", "KARR", "KGYY"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing - O'Hare has complex runway configuration
+    tracon.add_airport_sequencing(
+        "KORD",
+        arrival_runways=["10L", "10C", "10R", "09L", "09R", "28L", "28C", "28R", "27L", "27R"],
+        departure_runways=["10L", "10C", "10R", "09L", "09R", "28L", "28C", "28R", "27L", "27R"],
+    )
+    tracon.add_airport_sequencing(
+        "KMDW",
+        arrival_runways=["04L", "04R", "13C", "13L", "13R", "22L", "22R", "31C", "31L", "31R"],
+        departure_runways=["04L", "04R", "13C", "13L", "13R", "22L", "22R", "31C", "31L", "31R"],
+    )
+    tracon.add_airport_sequencing(
+        "KPWK",
+        arrival_runways=["16", "34", "12", "30"],
+        departure_runways=["16", "34", "12", "30"],
+    )
+    tracon.add_airport_sequencing(
+        "KDPA",
+        arrival_runways=["02L", "02R", "10", "20L", "20R", "28"],
+        departure_runways=["02L", "02R", "10", "20L", "20R", "28"],
+    )
+
+    # Controller positions
+    positions = [
+        ("C90_N_APP", PositionType.APPROACH, 125.0, "Chicago Approach North"),
+        ("C90_S_APP", PositionType.APPROACH, 119.0, "Chicago Approach South"),
+        ("C90_DEP", PositionType.DEPARTURE, 125.4, "Chicago Departure"),
+        ("C90_F", PositionType.FINAL, 120.75, "Chicago Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
+# Atlanta TRACON (A80)
+# ============================================================================
+
+
+def create_a80_tracon() -> TRACON:
+    """Create Atlanta TRACON (A80) serving Atlanta metro area."""
+    boundary = SectorBoundary(
+        north_lat=34.5,
+        south_lat=33.0,
+        east_lon=-83.5,
+        west_lon=-85.0,
+        floor_ft=0,
+        ceiling_ft=17000,
+    )
+
+    tracon = TRACON(
+        identifier="A80",
+        name="Atlanta TRACON",
+        airports=["KATL", "KPDK", "KFTY", "KRYY", "KLZU", "KMGE"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing - Hartsfield-Jackson has 5 runways
+    tracon.add_airport_sequencing(
+        "KATL",
+        arrival_runways=["08L", "08R", "09L", "09R", "10", "26L", "26R", "27L", "27R", "28"],
+        departure_runways=["08L", "08R", "09L", "09R", "10", "26L", "26R", "27L", "27R", "28"],
+    )
+    tracon.add_airport_sequencing(
+        "KPDK",
+        arrival_runways=["03L", "03R", "21L", "21R"],
+        departure_runways=["03L", "03R", "21L", "21R"],
+    )
+    tracon.add_airport_sequencing(
+        "KFTY",
+        arrival_runways=["08", "14", "26", "32"],
+        departure_runways=["08", "14", "26", "32"],
+    )
+    tracon.add_airport_sequencing(
+        "KRYY",
+        arrival_runways=["09", "27"],
+        departure_runways=["09", "27"],
+    )
+
+    # Controller positions
+    positions = [
+        ("A80_N_APP", PositionType.APPROACH, 125.55, "Atlanta Approach North"),
+        ("A80_S_APP", PositionType.APPROACH, 127.9, "Atlanta Approach South"),
+        ("A80_DEP", PositionType.DEPARTURE, 125.325, "Atlanta Departure"),
+        ("A80_F", PositionType.FINAL, 121.0, "Atlanta Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
+# Southern California TRACON (SCT)
+# ============================================================================
+
+
+def create_sct_tracon() -> TRACON:
+    """Create Southern California TRACON (SCT) serving LA Basin."""
+    boundary = SectorBoundary(
+        north_lat=34.5,
+        south_lat=33.0,
+        east_lon=-116.5,
+        west_lon=-119.0,
+        floor_ft=0,
+        ceiling_ft=17000,
+    )
+
+    tracon = TRACON(
+        identifier="SCT",
+        name="Southern California TRACON",
+        airports=["KLAX", "KBUR", "KSNA", "KONT", "KLGB", "KVNY", "KSMO", "KSAN"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing
+    tracon.add_airport_sequencing(
+        "KLAX",
+        arrival_runways=["06L", "06R", "07L", "07R", "24L", "24R", "25L", "25R"],
+        departure_runways=["06L", "06R", "07L", "07R", "24L", "24R", "25L", "25R"],
+    )
+    tracon.add_airport_sequencing(
+        "KBUR",
+        arrival_runways=["08", "15", "26", "33"],
+        departure_runways=["08", "15", "26", "33"],
+    )
+    tracon.add_airport_sequencing(
+        "KSNA",
+        arrival_runways=["02L", "02R", "20L", "20R"],
+        departure_runways=["02L", "02R", "20L", "20R"],
+    )
+    tracon.add_airport_sequencing(
+        "KONT",
+        arrival_runways=["08L", "08R", "26L", "26R"],
+        departure_runways=["08L", "08R", "26L", "26R"],
+    )
+    tracon.add_airport_sequencing(
+        "KLGB",
+        arrival_runways=["08L", "08R", "12", "26L", "26R", "30"],
+        departure_runways=["08L", "08R", "12", "26L", "26R", "30"],
+    )
+    tracon.add_airport_sequencing(
+        "KSAN",
+        arrival_runways=["09", "27"],
+        departure_runways=["09", "27"],
+    )
+
+    # Controller positions
+    positions = [
+        ("SCT_N_APP", PositionType.APPROACH, 124.5, "SoCal Approach North"),
+        ("SCT_S_APP", PositionType.APPROACH, 128.5, "SoCal Approach South"),
+        ("SCT_E_APP", PositionType.APPROACH, 135.4, "SoCal Approach East"),
+        ("SCT_DEP", PositionType.DEPARTURE, 125.2, "SoCal Departure"),
+        ("SCT_F", PositionType.FINAL, 119.15, "SoCal Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
+# Northern California TRACON (NCT)
+# ============================================================================
+
+
+def create_nct_tracon() -> TRACON:
+    """Create Northern California TRACON (NCT) serving Bay Area."""
+    boundary = SectorBoundary(
+        north_lat=38.5,
+        south_lat=37.0,
+        east_lon=-121.0,
+        west_lon=-123.0,
+        floor_ft=0,
+        ceiling_ft=16000,
+    )
+
+    tracon = TRACON(
+        identifier="NCT",
+        name="Northern California TRACON",
+        airports=["KSFO", "KOAK", "KSJC", "KCCR", "KHWD", "KSQL", "KPAO"],
+        boundary=boundary,
+    )
+
+    # Airport sequencing
+    tracon.add_airport_sequencing(
+        "KSFO",
+        arrival_runways=["01L", "01R", "10L", "10R", "19L", "19R", "28L", "28R"],
+        departure_runways=["01L", "01R", "10L", "10R", "19L", "19R", "28L", "28R"],
+    )
+    tracon.add_airport_sequencing(
+        "KOAK",
+        arrival_runways=["10L", "10R", "12", "28L", "28R", "30"],
+        departure_runways=["10L", "10R", "12", "28L", "28R", "30"],
+    )
+    tracon.add_airport_sequencing(
+        "KSJC",
+        arrival_runways=["12L", "12R", "30L", "30R"],
+        departure_runways=["12L", "12R", "30L", "30R"],
+    )
+    tracon.add_airport_sequencing(
+        "KCCR",
+        arrival_runways=["01L", "01R", "14L", "14R", "19L", "19R", "32L", "32R"],
+        departure_runways=["01L", "01R", "14L", "14R", "19L", "19R", "32L", "32R"],
+    )
+
+    # Controller positions
+    positions = [
+        ("NCT_E_APP", PositionType.APPROACH, 135.65, "NorCal Approach East"),
+        ("NCT_W_APP", PositionType.APPROACH, 134.5, "NorCal Approach West"),
+        ("NCT_DEP", PositionType.DEPARTURE, 120.9, "NorCal Departure"),
+        ("NCT_F", PositionType.FINAL, 127.0, "NorCal Final"),
+    ]
+    for pos_id, pos_type, freq, name in positions:
+        position = ControllerPosition(
+            position_id=pos_id,
+            position_type=pos_type,
+            primary_frequency=Frequency(freq, name),
+        )
+        tracon.add_position(position)
+
+    return tracon
+
+
+# ============================================================================
 # Midwest ARTCCs
 # ============================================================================
 

@@ -413,6 +413,67 @@ class RunwayConfigurationManager:
         current_local_time = current_time.time()
         return [c for c in self.curfews if c.is_active(current_local_time)]
 
+    def close_runway(self, runway_id: str, reason: str = "MAINTENANCE") -> bool:
+        """Close a runway, removing it from the active configuration.
+
+        Args:
+            runway_id: Runway identifier (e.g., "4L", "13R")
+            reason: Reason for closure
+
+        Returns:
+            True if runway was closed (removed from active config)
+        """
+        if not self.active_config:
+            return False
+
+        # Track closed runways
+        if not hasattr(self, '_closed_runways'):
+            self._closed_runways: dict[str, str] = {}
+
+        if runway_id in self._closed_runways:
+            return False  # Already closed
+
+        self._closed_runways[runway_id] = reason
+
+        # Remove from active configuration
+        if runway_id in self.active_config.arrival_runways:
+            self.active_config.arrival_runways.remove(runway_id)
+        if runway_id in self.active_config.departure_runways:
+            self.active_config.departure_runways.remove(runway_id)
+
+        return True
+
+    def reopen_runway(self, runway_id: str) -> bool:
+        """Reopen a previously closed runway.
+
+        Args:
+            runway_id: Runway identifier
+
+        Returns:
+            True if runway was reopened
+        """
+        if not hasattr(self, '_closed_runways'):
+            return False
+
+        if runway_id not in self._closed_runways:
+            return False  # Not closed
+
+        del self._closed_runways[runway_id]
+
+        # Note: We don't automatically add it back to the active config
+        # as the controller should manually reassign it
+        return True
+
+    def get_closed_runways(self) -> dict[str, str]:
+        """Get dictionary of closed runways and their reasons.
+
+        Returns:
+            Dictionary mapping runway_id to closure reason
+        """
+        if not hasattr(self, '_closed_runways'):
+            self._closed_runways: dict[str, str] = {}
+        return self._closed_runways.copy()
+
 
 def create_runway_config_manager(
     airport_id: str,

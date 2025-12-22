@@ -53,6 +53,7 @@ from atcsim.tui.panels import (
     create_runway_config_panel,
     create_deicing_panel,
     create_pushback_panel,
+    create_environment_panel,
     MetricsSnapshot,
     EmergencyComm,
     RunwayOpsData,
@@ -66,10 +67,12 @@ from atcsim.tui.panels import (
     RunwayConfigData,
     DeicingData,
     PushbackData,
+    EnvironmentData,
 )
 
 from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState, EmergencyType
 from atcsim.demo.emergency_coordinator import EmergencyCoordinator, ATCInstruction
+from atcsim.atc.tfm import TFMManager, create_tfm_manager
 from atcsim.demo.event_scheduler import DemoEventType
 
 if TYPE_CHECKING:
@@ -86,6 +89,7 @@ if TYPE_CHECKING:
     from atcsim.agents.integration import FacilityController
     from atcsim.surveillance.manager import SurveillanceManager
     from atcsim.voice.manager import VoiceManager
+    from atcsim.demo.environment_controller import EnvironmentController
 
 
 # Airport positions for controller assignment (lat, lon)
@@ -190,9 +194,14 @@ class ATCSimTUI:
         self._start_time: float = 0.0
         self._duration_seconds: float = 0.0
 
-        # Panel page navigation (0=Radar, 1=Ops, 2=Fuel, 3=Safety, 4=Tech)
+        # Panel page navigation (0=Radar, 1=Ops, 2=Fuel, 3=Safety, 4=Tech, 5=Env)
         self._current_page: int = 0
-        self._page_count: int = 5
+        self._page_count: int = 6
+
+        # Environment controller for page 5
+        self.environment_controller: Optional["EnvironmentController"] = None
+        self._env_feedback_message: Optional[str] = None
+        self._env_feedback_expire: float = 0.0
 
         # Radar view index (0=National, 1=N90, 2=PHL, 3=Midwest, 4=Northeast)
         self._radar_view_index: int = 0
@@ -212,6 +221,11 @@ class ATCSimTUI:
         self.emergency_coordinator = EmergencyCoordinator()
         self.emergency_coordinator.connect_emergency_manager(self.emergency_manager)
         self.emergency_coordinator.on_instruction = self._on_atc_instruction
+        self.emergency_coordinator.engine = self.engine  # For ground stop holding logic
+
+        # TFM Manager for ground stop coordination (FAA Command Center integration)
+        self.tfm_manager = create_tfm_manager(facility_id="N90")
+        self.emergency_coordinator.set_tfm_manager(self.tfm_manager)
 
         # FAA 7110.65 runway operations trackers
         self._init_runway_ops_trackers()
@@ -753,6 +767,74 @@ class ATCSimTUI:
             pushbacks_completed_today=getattr(pushback_manager, '_pushbacks_completed_today', 0),
         )
 
+    def _collect_environment_data(self, elapsed_seconds: float) -> EnvironmentData:
+        """Collect environment control data for display.
+
+        Args:
+            elapsed_seconds: Current elapsed simulation time
+
+        Returns:
+            EnvironmentData with current environment state
+        """
+        # Check for expired feedback message
+        feedback_msg = None
+        if self._env_feedback_message and elapsed_seconds < self._env_feedback_expire:
+            feedback_msg = self._env_feedback_message
+        elif self._env_feedback_message:
+            self._env_feedback_message = None
+
+        if not self.environment_controller:
+            return EnvironmentData(feedback_message=feedback_msg)
+
+        ec = self.environment_controller
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Build closed runways list as tuples
+        closed_rwys = [(rwy, reason) for rwy, reason in ec.closed_runways.items()]
+
+        return EnvironmentData(
+            # Weather
+            wind_direction=ec.weather_state.wind_direction,
+            wind_speed_kt=ec.weather_state.wind_speed_kt,
+            visibility_sm=ec.weather_state.visibility_sm,
+            ceiling_ft=ec.weather_state.ceiling_ft,
+            precipitation=ec.weather_state.precipitation,
+            flight_rules=ec.weather_state.flight_rules,
+            # Traffic
+            arrivals_spawned=ec.arrivals_spawned,
+            departures_spawned=ec.departures_spawned,
+            emergencies_active=ec.get_active_emergencies_count(),
+            total_aircraft=len(aircraft_list),
+            # Operations
+            closed_runways=closed_rwys,
+            ground_stops=ec.ground_stops.copy(),
+            failed_equipment=ec.failed_equipment.copy(),
+            # Menu state
+            current_menu=ec.menu_state.current_menu,
+            edit_mode=ec.menu_state.edit_mode,
+            feedback_message=feedback_msg,
+        )
+
+    def _handle_env_key(self, key: str, elapsed_seconds: float) -> None:
+        """Handle keyboard input for environment control page.
+
+        Args:
+            key: Key pressed
+            elapsed_seconds: Current elapsed simulation time
+        """
+        if not self.environment_controller:
+            return
+
+        result = self.environment_controller.handle_key(key)
+
+        if result == "EXIT":
+            # Go back to main menu, not exit app
+            pass
+        elif result:
+            # Show feedback message for 3 seconds
+            self._env_feedback_message = result
+            self._env_feedback_expire = elapsed_seconds + 3.0
+
     def _collect_fuel_data(self) -> FuelStatusData:
         """Collect fuel status data for display.
 
@@ -1206,6 +1288,7 @@ class ATCSimTUI:
 
         self._quit_requested = False
         self._keyboard_thread_running = True
+        self._current_elapsed: float = 0.0  # Track elapsed time for env key handling
 
         def keyboard_loop():
             import sys
@@ -1233,6 +1316,58 @@ class ATCSimTUI:
 
                         chars = data.decode('utf-8', errors='ignore')
 
+                        # Environment control page (page 5) - special key handling
+                        if self._current_page == 5:
+                            # Check if in edit mode for arrow key value adjustment
+                            in_edit_mode = (
+                                self.environment_controller and
+                                self.environment_controller.menu_state.edit_mode
+                            )
+
+                            # Arrow keys: adjust values in edit mode, navigate pages otherwise
+                            is_arrow_key = '\x1b[' in chars
+
+                            if is_arrow_key:
+                                if in_edit_mode:
+                                    if '\x1b[C' in chars:  # Right arrow
+                                        self._handle_env_key("right", self._current_elapsed)
+                                        continue
+                                    elif '\x1b[D' in chars:  # Left arrow
+                                        self._handle_env_key("left", self._current_elapsed)
+                                        continue
+                                # Not in edit mode - let arrow keys fall through to normal navigation
+                                # Don't continue here, let normal handling below process it
+                            elif 'Q' in chars:
+                                # Check if in submenu - go back, otherwise quit
+                                if self.environment_controller and self.environment_controller.menu_state.current_menu != "main":
+                                    self._handle_env_key("q", self._current_elapsed)
+                                    continue
+                                else:
+                                    self._quit_requested = True
+                                    break
+                            elif 'q' in chars:
+                                # lowercase q goes back in env menu if in submenu
+                                if self.environment_controller and self.environment_controller.menu_state.current_menu != "main":
+                                    self._handle_env_key("q", self._current_elapsed)
+                                    continue
+                                # On main menu, q quits the app
+                                else:
+                                    self._quit_requested = True
+                                    break
+                            elif '\r' in chars or '\n' in chars:
+                                self._handle_env_key("enter", self._current_elapsed)
+                                continue
+                            elif not is_arrow_key:
+                                # Forward alphanumeric keys to env handler (but not arrow key sequences)
+                                handled = False
+                                for c in chars.lower():
+                                    if c.isalnum():
+                                        self._handle_env_key(c, self._current_elapsed)
+                                        handled = True
+                                if handled:
+                                    continue
+
+                        # Normal page navigation
                         # Handle escape sequences (arrow keys)
                         if '\x1b[C' in chars:  # Right arrow
                             self.next_page()
@@ -1241,17 +1376,18 @@ class ATCSimTUI:
                         elif 'q' in chars.lower():
                             self._quit_requested = True
                             break
-                        # Handle number keys 1-5 for radar view switching
-                        elif '1' in chars:
-                            self.set_radar_view(0)  # National
-                        elif '2' in chars:
-                            self.set_radar_view(1)  # N90
-                        elif '3' in chars:
-                            self.set_radar_view(2)  # PHL
-                        elif '4' in chars:
-                            self.set_radar_view(3)  # Midwest
-                        elif '5' in chars:
-                            self.set_radar_view(4)  # Northeast
+                        # Handle number keys 1-5 for radar view switching (only on radar page)
+                        elif self._current_page == 0:
+                            if '1' in chars:
+                                self.set_radar_view(0)  # National
+                            elif '2' in chars:
+                                self.set_radar_view(1)  # N90
+                            elif '3' in chars:
+                                self.set_radar_view(2)  # PHL
+                            elif '4' in chars:
+                                self.set_radar_view(3)  # Midwest
+                            elif '5' in chars:
+                                self.set_radar_view(4)  # Northeast
 
                     except (OSError, IOError):
                         continue
@@ -1268,8 +1404,12 @@ class ATCSimTUI:
         if hasattr(self, '_keyboard_thread'):
             self._keyboard_thread.join(timeout=0.5)
 
-    def _build_side_panels(self) -> Layout:
-        """Build the side panels layout for current page."""
+    def _build_side_panels(self, elapsed_seconds: float = 0.0) -> Layout:
+        """Build the side panels layout for current page.
+
+        Args:
+            elapsed_seconds: Current elapsed simulation time
+        """
         layout = Layout()
 
         # Start with tab bar at top
@@ -1323,6 +1463,11 @@ class ATCSimTUI:
             panels.extend([
                 Layout(create_surveillance_panel(self._collect_surveillance_data()), size=12),
                 Layout(create_voice_comm_panel(self._collect_voice_data()), size=12),
+            ])
+        elif self._current_page == 5:  # Environment Control
+            env_data = self._collect_environment_data(elapsed_seconds)
+            panels.extend([
+                Layout(create_environment_panel(env_data), size=30),
             ])
 
         layout.split_column(*panels)
@@ -1665,22 +1810,40 @@ class ATCSimTUI:
         aircraft_list = self.engine.get_all_aircraft()
         has_emergency = any(ac.squawk_code == "7700" for ac in aircraft_list)
 
-        # Main vertical split - adjust sizes based on emergency status
+        # Only show event log on Ops page (page 1)
+        show_event_log = self._current_page == 1
+
+        # Main vertical split - adjust sizes based on emergency status and event log visibility
         if has_emergency and self._emergency_comms:
-            layout.split_column(
-                Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
-                Layout(name="main", size=32),  # Reduced height for radar scope
-                Layout(self._build_event_log(), name="events", size=6),
-                Layout(self._build_emergency_comms_panel(), name="emergency", size=8),
-                Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
-            )
+            if show_event_log:
+                layout.split_column(
+                    Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                    Layout(name="main", size=32),
+                    Layout(self._build_event_log(), name="events", size=6),
+                    Layout(self._build_emergency_comms_panel(), name="emergency", size=8),
+                    Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+                )
+            else:
+                layout.split_column(
+                    Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                    Layout(name="main", size=38),
+                    Layout(self._build_emergency_comms_panel(), name="emergency", size=8),
+                    Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+                )
         else:
-            layout.split_column(
-                Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
-                Layout(name="main", size=38),  # Height for radar scope
-                Layout(self._build_event_log(), name="events", size=8),
-                Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
-            )
+            if show_event_log:
+                layout.split_column(
+                    Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                    Layout(name="main", size=38),
+                    Layout(self._build_event_log(), name="events", size=8),
+                    Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+                )
+            else:
+                layout.split_column(
+                    Layout(self._build_status_bar(elapsed_seconds), name="status", size=3),
+                    Layout(name="main", size=46),  # Larger main area without event log
+                    Layout(self._build_metrics_bar(elapsed_seconds), name="metrics", size=3),
+                )
 
         # Build main area based on current page
         if self._current_page == 0:  # Radar page - full width radar with view bar
@@ -1693,7 +1856,11 @@ class ATCSimTUI:
                 Layout(self._build_radar_scope(), name="radar"),
             )
         else:  # Other pages - full width panels (no radar)
-            layout["main"].update(self._build_side_panels())
+            layout["main"].update(self._build_side_panels(elapsed_seconds))
+
+        # Update elapsed time for keyboard thread
+        if hasattr(self, '_current_elapsed'):
+            self._current_elapsed = elapsed_seconds
 
         return layout
 
@@ -2040,6 +2207,15 @@ class ATCSimTUI:
             arrival_scheduler=self.arrival_scheduler,
         )
 
+        # Initialize environment controller for interactive control
+        from atcsim.demo.environment_controller import EnvironmentController
+        self.environment_controller = EnvironmentController(
+            engine=self.engine,
+            arrival_scheduler=self.arrival_scheduler,
+            emergency_manager=self.emergency_manager,
+            emergency_coordinator=self.emergency_coordinator,
+        )
+
         # Connect emergency coordinator to clearance system for issuing emergency landing clearances
         self.emergency_coordinator.set_clearance_delivery(self.sim_manager.clearance_delivery)
 
@@ -2062,6 +2238,15 @@ class ATCSimTUI:
                     # Set aircraft reference on pilot agent for emergency handling
                     if ac_pilot.aircraft:
                         ac_pilot.pilot.set_aircraft(ac_pilot.aircraft)
+
+                        # Initialize fuel manager for delay acceptance decisions
+                        if hasattr(ac_pilot.pilot, 'initialize_fuel_manager'):
+                            ac_pilot.pilot.initialize_fuel_manager(
+                                aircraft_type=ac_pilot.aircraft.aircraft_type,
+                                trip_distance_nm=500.0,  # Estimate
+                                alternate_distance_nm=100.0,
+                            )
+
                     # Register pilot agent with emergency coordinator
                     self.emergency_coordinator.register_pilot_agent(callsign, ac_pilot.pilot)
 
@@ -2154,6 +2339,17 @@ class ATCSimTUI:
 
                     # Update emergency coordinator (traffic diversion, ground stops)
                     self.emergency_coordinator.update(elapsed, aircraft_list)
+
+                    # Periodic fuel check for aircraft holding due to ground stops (every 30 sim seconds)
+                    if int(elapsed) % 30 == 0 and int(elapsed) != getattr(self, '_last_fuel_check', -1):
+                        self._last_fuel_check = int(elapsed)
+                        diversion_instructions = self.emergency_coordinator.check_holding_fuel_status(elapsed)
+                        for instr in diversion_instructions:
+                            self.event_log.add_event(
+                                f"FUEL DIVERSION: {instr.callsign} - {instr.instruction}",
+                                "FUEL",
+                                "HIGH",
+                            )
 
                     # Update crew scheduler every simulated minute
                     if elapsed_minutes > last_minute:

@@ -744,3 +744,101 @@ class ArrivalScheduler:
             "route_usage": self._route_usage.copy(),
             "unique_callsigns": len(self._used_callsigns),
         }
+
+    def inject_arrival(
+        self,
+        destination: str = "JFK",
+        route_name: Optional[str] = None,
+        airline_icao: Optional[str] = None,
+        aircraft_type: Optional[str] = None,
+    ) -> Optional[Aircraft]:
+        """
+        Inject a specific arrival immediately.
+
+        Creates and spawns an arrival aircraft without waiting for
+        the normal scheduling cycle. Useful for interactive control.
+
+        Args:
+            destination: Destination airport code (e.g., "JFK", "EWR")
+            route_name: Optional specific arrival route name
+            airline_icao: Optional airline ICAO code to use
+            aircraft_type: Optional aircraft type to use
+
+        Returns:
+            The spawned Aircraft, or None if destination has no routes
+        """
+        # Find routes for this destination
+        dest_routes = [r for r in self._routes if r.destination == destination]
+        if not dest_routes:
+            logger.warning(f"No routes found for destination: {destination}")
+            return None
+
+        # Select route
+        if route_name:
+            route = next((r for r in dest_routes if r.name == route_name), None)
+            if not route:
+                route = random.choice(dest_routes)
+        else:
+            route = random.choice(dest_routes)
+
+        # Get airline based on destination airport
+        if airline_icao:
+            # Find airline with matching ICAO
+            airline = None
+            if destination in AIRLINES_BY_AIRPORT:
+                airline = next(
+                    (a for a in AIRLINES_BY_AIRPORT[destination] if a[0] == airline_icao),
+                    None
+                )
+            if not airline:
+                airline = next(
+                    (a for a in AIRLINES if a[0] == airline_icao),
+                    AIRLINES[0]
+                )
+        elif self.config.use_airport_airlines and destination in AIRLINES_BY_AIRPORT:
+            airline = random.choice(AIRLINES_BY_AIRPORT[destination])
+        else:
+            airline = random.choice(AIRLINES)
+
+        icao, _, reg_prefix, aircraft_types = airline
+
+        # Generate unique callsign
+        callsign = self._generate_callsign(icao)
+
+        # Pick aircraft type
+        if aircraft_type and aircraft_type in AIRCRAFT_CATEGORIES:
+            ac_type = aircraft_type
+        else:
+            ac_type = random.choice(aircraft_types)
+
+        category = AIRCRAFT_CATEGORIES.get(ac_type, AircraftCategory.LARGE)
+
+        # Generate registration
+        registration = self._generate_registration(reg_prefix)
+
+        # Create scheduled arrival at time 0 (immediate spawn)
+        scheduled = ScheduledArrival(
+            spawn_time_seconds=0.0,
+            callsign=callsign,
+            aircraft_type=ac_type,
+            category=category,
+            airline_icao=icao,
+            registration=registration,
+            route=route,
+        )
+
+        # Spawn the aircraft
+        aircraft = self._spawn_arrival(scheduled)
+        self._total_spawned += 1
+
+        # Track route usage
+        self._route_usage[route.name] = self._route_usage.get(route.name, 0) + 1
+
+        logger.info(
+            f"Injected arrival: {callsign} ({ac_type}) via {route.name} -> {destination}"
+        )
+
+        if self.on_aircraft_spawned:
+            self.on_aircraft_spawned(aircraft)
+
+        return aircraft

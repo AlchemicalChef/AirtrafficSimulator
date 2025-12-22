@@ -219,6 +219,9 @@ class RadarScope:
         # Get airports for the current area from config
         airports = self.config.get_airports()
 
+        # Collect all markers with their positions first to detect collisions
+        markers_to_draw: list[tuple[int, int, int, int, str, str]] = []  # (x, y, start_x, end_x, marker, code)
+
         for airport_code, (lat, lon, marker) in airports.items():
             x, y = self._lat_lon_to_screen(lat, lon)
 
@@ -226,9 +229,47 @@ class RadarScope:
             if not self._in_bounds(x, y):
                 continue
 
-            # Draw the marker centered
+            # Calculate marker bounds (centered on position)
             marker_start = x - len(marker) // 2
-            self._plot_string(marker_start, y, marker, COLOR_AIRPORT)
+            marker_end = marker_start + len(marker)
+            markers_to_draw.append((x, y, marker_start, marker_end, marker, airport_code))
+
+        # Sort by x position so western airports are drawn first
+        markers_to_draw.sort(key=lambda m: m[0])
+
+        # Track occupied regions: dict of y -> list of (start_x, end_x)
+        occupied: dict[int, list[tuple[int, int]]] = {}
+
+        for x, orig_y, start_x, end_x, marker, code in markers_to_draw:
+            y = orig_y
+
+            # Check if this marker overlaps with any existing marker on the same row
+            # Try up to 3 rows (original, above, below) to find a clear spot
+            for y_offset in [0, -1, 1, -2, 2]:
+                test_y = orig_y + y_offset
+                if not self._in_bounds(x, test_y):
+                    continue
+
+                # Check for collision at this y
+                has_collision = False
+                if test_y in occupied:
+                    for occ_start, occ_end in occupied[test_y]:
+                        # Check if ranges overlap (with 1 char padding)
+                        if not (end_x + 1 < occ_start or start_x - 1 > occ_end):
+                            has_collision = True
+                            break
+
+                if not has_collision:
+                    y = test_y
+                    break
+
+            # Record this marker's occupied region
+            if y not in occupied:
+                occupied[y] = []
+            occupied[y].append((start_x, end_x))
+
+            # Draw the marker
+            self._plot_string(start_x, y, marker, COLOR_AIRPORT)
 
     def _draw_data_block(
         self,

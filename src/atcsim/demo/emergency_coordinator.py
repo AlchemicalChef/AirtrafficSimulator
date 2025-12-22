@@ -39,6 +39,8 @@ from atcsim.atc.separation import (
     RVRSeparation,
 )
 
+from atcsim.atc.tfm import TFMManager, TFMReason
+
 if TYPE_CHECKING:
     from atcsim.entities.aircraft import Aircraft
     from atcsim.demo.emergency_manager import EmergencyManager, EmergencyState
@@ -130,6 +132,38 @@ class DivertedAircraft:
 
 
 @dataclass
+class HoldingInfo:
+    """Tracks an aircraft in holding for ground stop."""
+
+    callsign: str
+    holding_fix: str
+    hold_start_time: float
+    fuel_at_hold_start: float
+    destination: str
+
+
+@dataclass
+class GroundStopInfo:
+    """Tracks an active ground stop."""
+
+    airport: str
+    reason: str
+    start_time: float
+    holding_aircraft: dict[str, HoldingInfo] = field(default_factory=dict)
+
+
+# Alternate airports for fuel diversions
+ALTERNATE_AIRPORTS = {
+    "JFK": ["EWR", "LGA", "ISP", "HPN"],
+    "EWR": ["JFK", "LGA", "TEB", "PHL"],
+    "LGA": ["JFK", "EWR", "HPN", "ISP"],
+    "PHL": ["TTN", "ACY", "ILG", "EWR"],
+    "TEB": ["EWR", "HPN", "CDW", "MMU"],
+    "HPN": ["TEB", "LGA", "JFK", "BDR"],
+}
+
+
+@dataclass
 class ATCInstruction:
     """An instruction issued by ATC."""
 
@@ -205,6 +239,15 @@ class EmergencyCoordinator:
     current_rvr_ft: int = 6000  # Default: good visibility
     current_rvr_separation: Optional[RVRSeparation] = None
 
+    # Active ground stops with holding aircraft tracking
+    active_ground_stops: dict[str, GroundStopInfo] = field(default_factory=dict)
+
+    # Engine reference for getting aircraft (set during initialization)
+    engine: Optional[object] = None
+
+    # TFM Manager for ground stop coordination (FAA Command Center integration)
+    tfm_manager: Optional[TFMManager] = None
+
     def __post_init__(self):
         # Connect to emergency manager if provided
         if self.emergency_manager:
@@ -216,6 +259,10 @@ class EmergencyCoordinator:
         self.emergency_manager = em
         em.on_emergency_declared = self._on_emergency_declared
         em.on_emergency_resolved = self._on_emergency_resolved
+
+    def set_tfm_manager(self, tfm: TFMManager) -> None:
+        """Set TFM manager for ground stop synchronization."""
+        self.tfm_manager = tfm
 
     def _on_emergency_declared(self, callsign: str, state: "EmergencyState") -> None:
         """Handle emergency declaration - divert traffic."""
@@ -1285,3 +1332,490 @@ class EmergencyCoordinator:
         if callsign in self.medical_emergencies:
             del self.medical_emergencies[callsign]
             logger.info(f"Medical emergency resolved: {callsign}")
+
+    # =========================================================================
+    # GROUND STOP HOLDING MANAGEMENT
+    # =========================================================================
+
+    def issue_ground_stop_for_airport(
+        self,
+        airport: str,
+        reason: str,
+        sim_time: float,
+    ) -> list[ATCInstruction]:
+        """
+        Issue ground stop and put inbound aircraft into holding.
+
+        Args:
+            airport: Airport code (e.g., "JFK")
+            reason: Reason for ground stop
+            sim_time: Current simulation time in seconds
+
+        Returns:
+            List of holding instructions issued to aircraft
+        """
+        if airport in self.active_ground_stops:
+            logger.warning(f"Ground stop already active for {airport}")
+            return []
+
+        # Sync with TFMManager if available
+        if self.tfm_manager:
+            tfm_reason = self._map_reason_to_tfm(reason)
+            self.tfm_manager.issue_ground_stop(
+                airport=airport,
+                start_time=datetime.now(timezone.utc),
+                reason=tfm_reason,
+                end_time=None,  # Until further notice
+            )
+            logger.info(f"TFM ground stop synced for {airport}")
+
+        # Create ground stop info
+        gs_info = GroundStopInfo(
+            airport=airport,
+            reason=reason,
+            start_time=sim_time,
+            holding_aircraft={},
+        )
+        self.active_ground_stops[airport] = gs_info
+
+        instructions = []
+
+        # Find all inbound aircraft and put them in holding
+        inbound = self._get_inbound_aircraft(airport)
+        for aircraft in inbound:
+            instruction = self._issue_holding_for_ground_stop(
+                aircraft, airport, sim_time
+            )
+            if instruction:
+                instructions.append(instruction)
+
+        logger.info(
+            f"Ground stop issued for {airport}: {reason}. "
+            f"{len(instructions)} aircraft put in holding."
+        )
+
+        return instructions
+
+    def _map_reason_to_tfm(self, reason: str) -> TFMReason:
+        """Map ground stop reason string to TFMReason enum."""
+        reason_lower = reason.lower()
+        if "weather" in reason_lower:
+            return TFMReason.WEATHER
+        elif "emergency" in reason_lower:
+            return TFMReason.EMERGENCY
+        elif "security" in reason_lower:
+            return TFMReason.SECURITY
+        elif "runway" in reason_lower:
+            return TFMReason.RUNWAY_CLOSURE
+        else:
+            return TFMReason.OTHER
+
+    def lift_ground_stop_for_airport(
+        self,
+        airport: str,
+        sim_time: float,
+    ) -> list[ATCInstruction]:
+        """
+        Lift ground stop and resume holding aircraft.
+
+        Args:
+            airport: Airport code
+            sim_time: Current simulation time
+
+        Returns:
+            List of resume instructions issued
+        """
+        if airport not in self.active_ground_stops:
+            logger.warning(f"No active ground stop for {airport}")
+            return []
+
+        # Sync with TFMManager if available
+        if self.tfm_manager:
+            self.tfm_manager.cancel_program(airport)
+            logger.info(f"TFM ground stop cancelled for {airport}")
+
+        gs_info = self.active_ground_stops.pop(airport)
+        instructions = []
+
+        timestamp = self._format_time(sim_time)
+
+        # Resume all holding aircraft
+        for callsign, hold_info in gs_info.holding_aircraft.items():
+            # Get aircraft to restore phase
+            aircraft = None
+            if self.engine and hasattr(self.engine, 'get_aircraft'):
+                aircraft = self.engine.get_aircraft(callsign)
+
+            # Exit holding (restore previous phase)
+            if aircraft and hasattr(aircraft, 'exit_holding'):
+                resumed_phase = aircraft.exit_holding()
+                logger.info(f"{callsign}: Exited holding, resumed {resumed_phase}")
+
+            instruction = ATCInstruction(
+                callsign=callsign,
+                instruction=f"Ground stop {airport} lifted, resume normal navigation, "
+                           f"contact {airport} approach on 124.35",
+                frequency="121.5",
+                timestamp=timestamp,
+                priority="NORMAL",
+            )
+            instructions.append(instruction)
+
+            # Remove from holding tracking
+            self.holding_aircraft.pop(callsign, None)
+
+            # Invoke callback
+            if self.on_instruction:
+                self.on_instruction(instruction)
+
+        logger.info(
+            f"Ground stop lifted for {airport}. "
+            f"{len(instructions)} aircraft resumed."
+        )
+
+        return instructions
+
+    def check_holding_fuel_status(
+        self,
+        sim_time: float,
+    ) -> list[ATCInstruction]:
+        """
+        Check fuel status of all holding aircraft and divert if critical.
+
+        Should be called periodically during simulation.
+
+        Args:
+            sim_time: Current simulation time
+
+        Returns:
+            List of diversion instructions issued
+        """
+        diversions = []
+
+        for airport, gs_info in list(self.active_ground_stops.items()):
+            for callsign, hold_info in list(gs_info.holding_aircraft.items()):
+                # Get aircraft from engine
+                aircraft = None
+                if self.engine and hasattr(self.engine, 'get_aircraft'):
+                    aircraft = self.engine.get_aircraft(callsign)
+
+                if not aircraft:
+                    continue
+
+                # Check if aircraft can continue holding
+                if not self._can_continue_holding(aircraft, hold_info, sim_time):
+                    # Issue diversion
+                    instruction = self._divert_for_fuel(
+                        aircraft, hold_info, sim_time
+                    )
+                    if instruction:
+                        diversions.append(instruction)
+
+                        # Remove from ground stop holding
+                        del gs_info.holding_aircraft[callsign]
+                        self.holding_aircraft.pop(callsign, None)
+
+                        # Track as diverted
+                        self.diverted_aircraft[callsign] = DivertedAircraft(
+                            callsign=callsign,
+                            original_phase=aircraft.phase,
+                            diversion_type="FUEL_DIVERT",
+                            diversion_time=sim_time,
+                            reason=f"Low fuel during ground stop {airport}",
+                        )
+
+        return diversions
+
+    def _get_inbound_aircraft(self, airport: str) -> list["Aircraft"]:
+        """
+        Get all aircraft inbound to an airport.
+
+        Args:
+            airport: Destination airport code
+
+        Returns:
+            List of aircraft with matching destination in holdable phases
+        """
+        if not self.engine or not hasattr(self.engine, 'get_all_aircraft'):
+            return []
+
+        inbound = []
+        for aircraft in self.engine.get_all_aircraft():
+            # Check if destination matches (handle both with and without K prefix)
+            dest = getattr(aircraft, 'destination', None)
+            if dest:
+                dest_clean = dest.replace('K', '') if dest.startswith('K') else dest
+                airport_clean = airport.replace('K', '') if airport.startswith('K') else airport
+                if dest_clean != airport_clean:
+                    continue
+            else:
+                # No destination set - skip
+                continue
+
+            # Check if in holdable phase
+            if aircraft.phase in (FlightPhase.CRUISE, FlightPhase.DESCENT, FlightPhase.APPROACH):
+                inbound.append(aircraft)
+
+        return inbound
+
+    def _issue_holding_for_ground_stop(
+        self,
+        aircraft: "Aircraft",
+        airport: str,
+        sim_time: float,
+    ) -> Optional[ATCInstruction]:
+        """
+        Issue holding instruction for ground stop.
+
+        Checks pilot fuel status before holding. If pilot cannot accept
+        the estimated delay, diverts to alternate instead.
+
+        Args:
+            aircraft: Aircraft to put in holding
+            airport: Ground-stopped airport
+            sim_time: Current simulation time
+
+        Returns:
+            ATCInstruction (holding or diversion) or None
+        """
+        callsign = aircraft.callsign
+
+        # Skip if already holding
+        if callsign in self.holding_aircraft:
+            return None
+
+        # Check fuel via pilot agent if available (per AIM 5-5-15)
+        estimated_hold_duration = 20.0  # Estimate 20 min hold
+        pilot = self.pilot_agents.get(callsign)
+
+        if pilot and hasattr(pilot, 'can_accept_delay'):
+            if not pilot.can_accept_delay(estimated_hold_duration):
+                # Cannot accept delay - divert immediately
+                logger.warning(
+                    f"{callsign}: Cannot accept {estimated_hold_duration:.0f} min delay, "
+                    f"diverting due to fuel"
+                )
+                return self._divert_for_fuel_insufficient(aircraft, airport, sim_time)
+
+        # Get holding fix
+        holding_fix = self._get_holding_fix(aircraft)
+
+        # CRITICAL: Transition aircraft phase to HOLDING
+        if hasattr(aircraft, 'enter_holding'):
+            entered = aircraft.enter_holding(holding_fix, sim_time)
+            if entered:
+                logger.info(f"{callsign}: Entered HOLDING phase at {holding_fix}")
+
+        # Track holding
+        hold_info = HoldingInfo(
+            callsign=callsign,
+            holding_fix=holding_fix,
+            hold_start_time=sim_time,
+            fuel_at_hold_start=aircraft.state.fuel_remaining,
+            destination=airport,
+        )
+
+        gs_info = self.active_ground_stops.get(airport)
+        if gs_info:
+            gs_info.holding_aircraft[callsign] = hold_info
+
+        self.holding_aircraft[callsign] = holding_fix
+
+        timestamp = self._format_time(sim_time)
+
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=f"Ground stop {airport} in effect, hold at {holding_fix}, "
+                       f"expect further clearance, maintain current altitude",
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="URGENT",
+        )
+
+        # Invoke callback
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Holding instruction issued: {callsign} at {holding_fix}")
+
+        return instruction
+
+    def _divert_for_fuel_insufficient(
+        self,
+        aircraft: "Aircraft",
+        destination: str,
+        sim_time: float,
+    ) -> ATCInstruction:
+        """
+        Divert aircraft that cannot accept holding delay due to fuel.
+
+        Per AIM 5-5-15, pilots should advise minimum fuel status when
+        they cannot accept additional delay.
+
+        Args:
+            aircraft: Aircraft to divert
+            destination: Original destination (ground-stopped airport)
+            sim_time: Current simulation time
+
+        Returns:
+            ATCInstruction for diversion to alternate
+        """
+        callsign = aircraft.callsign
+
+        # Find alternate not under ground stop
+        alternates = ALTERNATE_AIRPORTS.get(destination, ["EWR"])
+        available = [apt for apt in alternates if apt not in self.active_ground_stops]
+        alternate = available[0] if available else "EWR"
+
+        # Track as diverted (not holding)
+        self.diverted_aircraft[callsign] = DivertedAircraft(
+            callsign=callsign,
+            original_phase=aircraft.phase,
+            diversion_type="FUEL_DIVERT_PREEMPTIVE",
+            diversion_time=sim_time,
+            reason=f"Cannot accept delay for ground stop {destination}",
+        )
+
+        timestamp = self._format_time(sim_time)
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=f"Unable holding due fuel, cleared direct {alternate}, "
+                       f"contact {alternate} approach 124.35",
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="URGENT",
+        )
+
+        # Invoke callback
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.info(f"Fuel diversion issued (preemptive): {callsign} -> {alternate}")
+
+        return instruction
+
+    def _can_continue_holding(
+        self,
+        aircraft: "Aircraft",
+        hold_info: HoldingInfo,
+        sim_time: float,
+    ) -> bool:
+        """
+        Check if aircraft can continue holding based on fuel.
+
+        First queries PilotFuelManager if available, then falls back
+        to simple endurance-based calculation.
+
+        Args:
+            aircraft: Aircraft to check
+            hold_info: Holding information
+            sim_time: Current simulation time
+
+        Returns:
+            True if aircraft can continue holding
+        """
+        callsign = aircraft.callsign
+
+        # Check via pilot agent if available (preferred per AIM 5-5-15)
+        pilot = self.pilot_agents.get(callsign)
+        if pilot and hasattr(pilot, '_fuel_manager') and pilot._fuel_manager:
+            # Check if we can accept 10 more minutes of holding
+            if not pilot.can_accept_delay(10.0):
+                logger.warning(
+                    f"{callsign}: Pilot reports cannot accept further delay"
+                )
+                return False
+
+        # Fallback: use endurance-based logic
+        fuel_remaining = aircraft.state.fuel_remaining
+
+        # Estimate burn rate (lbs/min) - holding typically 150-200 lbs/min
+        burn_rate = 150.0
+
+        # Calculate endurance in minutes
+        endurance_min = fuel_remaining / burn_rate if burn_rate > 0 else float('inf')
+
+        # Calculate hold duration
+        hold_duration_min = (sim_time - hold_info.hold_start_time) / 60.0
+
+        # Divert if:
+        # 1. Endurance < 20 minutes (critical)
+        # 2. Holding > 20 min AND endurance < 30 min
+        if endurance_min < 20:
+            logger.warning(
+                f"{callsign}: Critical fuel - {endurance_min:.0f} min endurance"
+            )
+            return False
+
+        if hold_duration_min > 20 and endurance_min < 30:
+            logger.warning(
+                f"{callsign}: Low fuel after {hold_duration_min:.0f} min hold - "
+                f"{endurance_min:.0f} min endurance"
+            )
+            return False
+
+        return True
+
+    def _divert_for_fuel(
+        self,
+        aircraft: "Aircraft",
+        hold_info: HoldingInfo,
+        sim_time: float,
+    ) -> ATCInstruction:
+        """
+        Issue diversion instruction for fuel-critical aircraft.
+
+        Args:
+            aircraft: Aircraft to divert
+            hold_info: Holding information
+            sim_time: Current simulation time
+
+        Returns:
+            ATCInstruction for diversion
+        """
+        callsign = aircraft.callsign
+        destination = hold_info.destination
+
+        # Find alternate airport not under ground stop
+        alternates = ALTERNATE_AIRPORTS.get(destination, ["EWR"])
+        available = [
+            apt for apt in alternates
+            if apt not in self.active_ground_stops
+        ]
+        alternate = available[0] if available else "EWR"
+
+        timestamp = self._format_time(sim_time)
+
+        instruction = ATCInstruction(
+            callsign=callsign,
+            instruction=f"FUEL ADVISORY, unable to continue holding, "
+                       f"cleared direct {alternate}, contact {alternate} approach 124.35",
+            frequency="121.5",
+            timestamp=timestamp,
+            priority="URGENT",
+        )
+
+        # Invoke callback
+        if self.on_instruction:
+            self.on_instruction(instruction)
+
+        logger.warning(f"Fuel diversion issued: {callsign} -> {alternate}")
+
+        return instruction
+
+    def get_ground_stop_status(self) -> dict[str, dict]:
+        """
+        Get status of all active ground stops.
+
+        Returns:
+            Dictionary with ground stop status for each airport
+        """
+        status = {}
+        for airport, gs_info in self.active_ground_stops.items():
+            status[airport] = {
+                "reason": gs_info.reason,
+                "start_time": gs_info.start_time,
+                "holding_count": len(gs_info.holding_aircraft),
+                "holding_aircraft": list(gs_info.holding_aircraft.keys()),
+            }
+        return status

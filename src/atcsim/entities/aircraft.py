@@ -392,6 +392,11 @@ class Aircraft:
     created_at: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
     last_updated: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
 
+    # Holding pattern state (for ground stop integration)
+    pre_hold_phase: Optional[FlightPhase] = None  # Phase before entering HOLDING
+    hold_entry_time: Optional[float] = None  # Sim time when entering hold
+    holding_fix: Optional[str] = None  # Assigned holding fix
+
     @property
     def is_airborne(self) -> bool:
         """Check if aircraft is currently airborne."""
@@ -446,6 +451,50 @@ class Aircraft:
 
         self.phase = phase
         self.last_updated = datetime.now(timezone.utc)
+
+    def enter_holding(self, holding_fix: str, sim_time: float) -> bool:
+        """
+        Enter holding pattern, preserving previous phase for resume.
+
+        Used by ground stop integration to put aircraft into holding
+        while remembering what phase to return to when ground stop lifts.
+
+        Args:
+            holding_fix: Assigned holding fix identifier
+            sim_time: Current simulation time
+
+        Returns:
+            True if successfully entered holding, False if already holding or on ground
+        """
+        if self.phase == FlightPhase.HOLDING:
+            return False  # Already holding
+        if self.phase.is_on_ground:
+            return False  # Cannot hold ground aircraft
+
+        self.pre_hold_phase = self.phase
+        self.hold_entry_time = sim_time
+        self.holding_fix = holding_fix
+        self.phase = FlightPhase.HOLDING
+        self.last_updated = datetime.now(timezone.utc)
+        return True
+
+    def exit_holding(self) -> Optional[FlightPhase]:
+        """
+        Exit holding pattern, returning to previous phase.
+
+        Returns:
+            The phase resumed to, or None if not in holding
+        """
+        if self.phase != FlightPhase.HOLDING:
+            return None
+
+        resume_phase = self.pre_hold_phase or FlightPhase.APPROACH
+        self.phase = resume_phase
+        self.pre_hold_phase = None
+        self.hold_entry_time = None
+        self.holding_fix = None
+        self.last_updated = datetime.now(timezone.utc)
+        return resume_phase
 
     def assign_squawk(self, code: str) -> None:
         """Assign a new squawk code."""

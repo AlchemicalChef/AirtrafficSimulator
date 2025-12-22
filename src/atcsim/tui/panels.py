@@ -37,7 +37,7 @@ if TYPE_CHECKING:
 # PANEL PAGE NAVIGATION
 # =============================================================================
 
-PAGE_NAMES = ["Radar", "Ops", "Fuel", "Safety", "Tech"]
+PAGE_NAMES = ["Radar", "Ops", "Fuel", "Safety", "Tech", "Env"]
 
 
 def create_tab_bar(current_page: int) -> Panel:
@@ -2974,6 +2974,240 @@ def create_pushback_panel(
         text,
         title="Pushback (IATA AHM)",
         border_style="yellow",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
+# ENVIRONMENT CONTROL PANEL
+# =============================================================================
+
+
+@dataclass
+class EnvironmentData:
+    """Data for environment control panel."""
+
+    # Weather
+    wind_direction: int = 280
+    wind_speed_kt: int = 10
+    visibility_sm: float = 10.0
+    ceiling_ft: int = 25000
+    precipitation: Optional[str] = None
+    flight_rules: str = "VFR"
+
+    # Traffic
+    arrivals_spawned: int = 0
+    departures_spawned: int = 0
+    emergencies_active: int = 0
+    total_aircraft: int = 0
+
+    # Operations
+    closed_runways: list[tuple[str, str]] = None  # (runway_id, reason)
+    ground_stops: list[str] = None  # Airport codes
+    failed_equipment: list[str] = None
+
+    # Menu state
+    current_menu: str = "main"
+    edit_mode: bool = False
+    feedback_message: Optional[str] = None
+
+    def __post_init__(self):
+        if self.closed_runways is None:
+            self.closed_runways = []
+        if self.ground_stops is None:
+            self.ground_stops = []
+        if self.failed_equipment is None:
+            self.failed_equipment = []
+
+
+def create_environment_panel(
+    env_data: Optional[EnvironmentData] = None,
+) -> Panel:
+    """Create environment control panel.
+
+    Interactive panel for injecting changes into the simulation.
+
+    Args:
+        env_data: Optional EnvironmentData with current state
+
+    Returns:
+        Rich Panel with environment controls
+    """
+    text = Text()
+
+    if env_data is None:
+        env_data = EnvironmentData()
+
+    menu = env_data.current_menu
+
+    # Show feedback message if present
+    if env_data.feedback_message:
+        text.append(f">> {env_data.feedback_message}\n\n", style="bold green")
+
+    if menu == "main":
+        # Main menu
+        text.append("ENVIRONMENT CONTROL\n", style="bold cyan")
+        text.append("=" * 20 + "\n\n", style="dim")
+
+        # Weather summary
+        text.append("[1] ", style="bold yellow")
+        text.append("Weather     ", style="white")
+        wind = f"{env_data.wind_direction:03d}/{env_data.wind_speed_kt}kt"
+        fr_color = {
+            "VFR": "green",
+            "MVFR": "yellow",
+            "IFR": "orange1",
+            "LIFR": "red",
+        }.get(env_data.flight_rules, "white")
+        text.append(f"{wind} ", style="cyan")
+        text.append(f"{env_data.flight_rules}\n", style=fr_color)
+
+        # Traffic summary
+        text.append("[2] ", style="bold yellow")
+        text.append("Traffic     ", style="white")
+        text.append(f"{env_data.arrivals_spawned} arr / {env_data.departures_spawned} dep", style="cyan")
+        if env_data.emergencies_active > 0:
+            text.append(f" [!{env_data.emergencies_active}]", style="bold red")
+        text.append("\n")
+
+        # Operations summary
+        text.append("[3] ", style="bold yellow")
+        text.append("Operations  ", style="white")
+        if env_data.closed_runways:
+            text.append(f"{len(env_data.closed_runways)} RWY closed", style="red")
+        elif env_data.ground_stops:
+            text.append("GS active", style="orange1")
+        else:
+            text.append("All runways open", style="green")
+        text.append("\n")
+
+        # Navigation hint
+        text.append("\n─" * 10 + "\n", style="dim")
+        text.append("Keys: ", style="dim")
+        text.append("1-3", style="cyan")
+        text.append(" Select | ", style="dim")
+        text.append("Q", style="cyan")
+        text.append(" Back", style="dim")
+
+    elif menu == "weather":
+        # Weather submenu
+        text.append("WEATHER CONTROL\n", style="bold cyan")
+        text.append("─" * 16 + "\n\n", style="dim")
+
+        # Current conditions
+        text.append("[W] Wind        ", style="yellow")
+        text.append(f"{env_data.wind_direction:03d}/{env_data.wind_speed_kt}kt\n", style="cyan")
+
+        text.append("[S] Speed       ", style="yellow")
+        text.append(f"{env_data.wind_speed_kt}kt\n", style="cyan")
+
+        text.append("[V] Visibility  ", style="yellow")
+        text.append(f"{env_data.visibility_sm}SM\n", style="cyan")
+
+        text.append("[C] Ceiling     ", style="yellow")
+        ceil_str = "UNL" if env_data.ceiling_ft >= 25000 else f"{env_data.ceiling_ft}ft"
+        text.append(f"{ceil_str}\n", style="cyan")
+
+        text.append("[P] Precip      ", style="yellow")
+        text.append(f"{env_data.precipitation or 'NONE'}\n", style="cyan")
+
+        # Quick sets
+        text.append("\nQuick Sets:\n", style="bold dim")
+        text.append("[F] VFR  ", style="green")
+        text.append("[M] MVFR  ", style="yellow")
+        text.append("[I] IFR  ", style="orange1")
+        text.append("[L] LIFR\n", style="red")
+
+        # Edit mode hint
+        if env_data.edit_mode:
+            text.append("\n", style="")
+            text.append("←/→ ", style="bold cyan")
+            text.append("to adjust, ", style="dim")
+            text.append("Enter/Q ", style="cyan")
+            text.append("to finish", style="dim")
+        else:
+            text.append("\n─" * 8 + "\n", style="dim")
+            text.append("Q ", style="cyan")
+            text.append("Back", style="dim")
+
+    elif menu == "traffic":
+        # Traffic submenu
+        text.append("TRAFFIC CONTROL\n", style="bold cyan")
+        text.append("─" * 15 + "\n\n", style="dim")
+
+        # Current status
+        text.append(f"Active: {env_data.total_aircraft} aircraft\n", style="dim")
+        text.append(f"Spawned: {env_data.arrivals_spawned} arr / {env_data.departures_spawned} dep\n\n", style="dim")
+
+        # Options
+        text.append("[A] ", style="bold yellow")
+        text.append("Spawn Arrival  ", style="white")
+        text.append("(JFK B738)\n", style="dim")
+
+        text.append("[D] ", style="bold yellow")
+        text.append("Spawn Departure  ", style="white")
+        text.append("(JFK→LAX)\n", style="dim")
+
+        text.append("[E] ", style="bold yellow")
+        text.append("Trigger Emergency  ", style="white")
+        if env_data.emergencies_active > 0:
+            text.append(f"({env_data.emergencies_active} active)\n", style="red")
+        else:
+            text.append("(random)\n", style="dim")
+
+        text.append("\n─" * 8 + "\n", style="dim")
+        text.append("Q ", style="cyan")
+        text.append("Back", style="dim")
+
+    elif menu == "operations":
+        # Operations submenu
+        text.append("OPERATIONS CONTROL\n", style="bold cyan")
+        text.append("─" * 18 + "\n\n", style="dim")
+
+        # Runway status
+        text.append("[R] ", style="bold yellow")
+        text.append("Toggle Runway 4L  ", style="white")
+        if any(rwy == "4L" for rwy, _ in env_data.closed_runways):
+            text.append("CLOSED\n", style="red")
+        else:
+            text.append("OPEN\n", style="green")
+
+        # Ground stop
+        text.append("[G] ", style="bold yellow")
+        text.append("Ground Stop JFK   ", style="white")
+        if "JFK" in env_data.ground_stops:
+            text.append("ACTIVE\n", style="red")
+        else:
+            text.append("OFF\n", style="green")
+
+        # Equipment
+        text.append("[X] ", style="bold yellow")
+        text.append("Toggle ILS        ", style="white")
+        if "ILS" in env_data.failed_equipment:
+            text.append("FAILED\n", style="red")
+        else:
+            text.append("OK\n", style="green")
+
+        # Status section
+        if env_data.closed_runways:
+            text.append("\nClosed Runways:\n", style="bold red")
+            for rwy, reason in env_data.closed_runways[:3]:
+                text.append(f"  {rwy}: {reason}\n", style="red")
+
+        if env_data.ground_stops:
+            text.append("\nGround Stops:\n", style="bold orange1")
+            for apt in env_data.ground_stops[:3]:
+                text.append(f"  {apt}\n", style="orange1")
+
+        text.append("\n─" * 9 + "\n", style="dim")
+        text.append("Q ", style="cyan")
+        text.append("Back", style="dim")
+
+    return Panel(
+        text,
+        title="Environment Control",
+        border_style="magenta",
         padding=(0, 1),
         expand=True,
     )

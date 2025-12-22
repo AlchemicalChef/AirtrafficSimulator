@@ -18,11 +18,22 @@ from typing import NamedTuple
 
 class AreaPreset(Enum):
     """Available radar display areas."""
+    # Individual TRACONs
     N90 = "n90"           # NY TRACON (JFK/LGA/EWR/TEB/HPN/FRG/CDW)
     PHL = "phl"           # Philadelphia TRACON
+    A90 = "a90"           # Boston TRACON (BOS/BED/PVD/MHT)
+    PCT = "pct"           # Potomac TRACON (IAD/DCA/BWI)
+    C90 = "c90"           # Chicago TRACON (ORD/MDW)
+    A80 = "a80"           # Atlanta TRACON (ATL/PDK)
+    SCT = "sct"           # Southern California TRACON (LAX/SAN)
+    NCT = "nct"           # Northern California TRACON (SFO/OAK/SJC)
+    # Regional views
     MIDWEST = "midwest"   # Great Lakes region (DTW/CLE/PIT/IND/CMH/BUF)
     NORTHEAST = "northeast"  # Combined N90 + PHL corridor
-    NATIONAL = "national"  # All TRACONs combined view
+    EASTCOAST = "eastcoast"  # BOS to DC corridor (A90/N90/PHL/PCT)
+    CALIFORNIA = "california"  # NCT + SCT combined
+    NATIONAL = "national"  # All TRACONs east of Mississippi
+    CONUS = "conus"       # Continental US - all TRACONs
 
 
 class AreaBounds(NamedTuple):
@@ -41,7 +52,7 @@ class AreaBounds(NamedTuple):
 N90_LAT_MIN: float = 40.55
 N90_LAT_MAX: float = 41.10
 N90_LON_MIN: float = -74.35
-N90_LON_MAX: float = -73.35
+N90_LON_MAX: float = -73.30
 
 # N90 Airport reference points
 JFK_LAT: float = 40.6413
@@ -134,19 +145,191 @@ NORTHEAST_LON_MIN: float = -75.70
 NORTHEAST_LON_MAX: float = -73.30
 
 # =============================================================================
-# NATIONAL (All TRACONs combined)
+# NATIONAL (East of Mississippi TRACONs)
 # =============================================================================
 
-NATIONAL_LAT_MIN: float = 39.00  # South of Cincinnati
-NATIONAL_LAT_MAX: float = 43.50  # North of Buffalo
-NATIONAL_LON_MIN: float = -87.00  # West of Indianapolis
-NATIONAL_LON_MAX: float = -72.50  # East of Long Island (FRG is at -73.41)
+NATIONAL_LAT_MIN: float = 33.00  # South of Atlanta
+NATIONAL_LAT_MAX: float = 43.50  # North of Buffalo/Boston
+NATIONAL_LON_MIN: float = -85.50  # West of Atlanta (includes IND/CVG)
+NATIONAL_LON_MAX: float = -70.70  # East of Boston
+
+# =============================================================================
+# BOSTON TRACON (A90)
+# =============================================================================
+
+A90_LAT_MIN: float = 41.50
+A90_LAT_MAX: float = 43.00
+A90_LON_MIN: float = -72.00
+A90_LON_MAX: float = -70.70
+
+# A90 Airport reference points
+BOS_LAT: float = 42.3656  # Boston Logan
+BOS_LON: float = -71.0096
+
+BED_LAT: float = 42.4700  # Bedford Hanscom
+BED_LON: float = -71.2890
+
+PVD_LAT: float = 41.7246  # Providence
+PVD_LON: float = -71.4284
+
+MHT_LAT: float = 42.9326  # Manchester
+MHT_LON: float = -71.4357
+
+ORH_LAT: float = 42.2673  # Worcester
+ORH_LON: float = -71.8757
+
+# =============================================================================
+# POTOMAC TRACON (PCT) - Washington DC Area
+# =============================================================================
+
+PCT_LAT_MIN: float = 38.40
+PCT_LAT_MAX: float = 39.60
+PCT_LON_MIN: float = -78.00
+PCT_LON_MAX: float = -76.00
+
+# PCT Airport reference points
+IAD_LAT: float = 38.9445  # Washington Dulles
+IAD_LON: float = -77.4558
+
+DCA_LAT: float = 38.8521  # Reagan National
+DCA_LON: float = -77.0377
+
+BWI_LAT: float = 39.1754  # Baltimore-Washington
+BWI_LON: float = -76.6684
+
+HEF_LAT: float = 38.7214  # Manassas
+HEF_LON: float = -77.5155
+
+# =============================================================================
+# CHICAGO TRACON (C90)
+# =============================================================================
+
+C90_LAT_MIN: float = 41.20
+C90_LAT_MAX: float = 42.80
+C90_LON_MIN: float = -88.50
+C90_LON_MAX: float = -86.50
+
+# C90 Airport reference points
+ORD_LAT: float = 41.9742  # O'Hare
+ORD_LON: float = -87.9073
+
+MDW_LAT: float = 41.7868  # Midway
+MDW_LON: float = -87.7522
+
+PWK_LAT: float = 42.1142  # Chicago Executive
+PWK_LON: float = -87.9015
+
+DPA_LAT: float = 41.9078  # DuPage
+DPA_LON: float = -88.2487
+
+# =============================================================================
+# ATLANTA TRACON (A80)
+# =============================================================================
+
+A80_LAT_MIN: float = 33.00
+A80_LAT_MAX: float = 34.50
+A80_LON_MIN: float = -85.00
+A80_LON_MAX: float = -83.50
+
+# A80 Airport reference points
+ATL_LAT: float = 33.6407  # Hartsfield-Jackson
+ATL_LON: float = -84.4277
+
+PDK_LAT: float = 33.8756  # DeKalb-Peachtree
+PDK_LON: float = -84.3020
+
+FTY_LAT: float = 33.7791  # Fulton County
+FTY_LON: float = -84.5214
+
+RYY_LAT: float = 34.0132  # Cobb County-McCollum
+RYY_LON: float = -84.5971
+
+# =============================================================================
+# SOUTHERN CALIFORNIA TRACON (SCT)
+# =============================================================================
+
+SCT_LAT_MIN: float = 32.50
+SCT_LAT_MAX: float = 34.50
+SCT_LON_MIN: float = -118.60
+SCT_LON_MAX: float = -117.00
+
+# SCT Airport reference points
+LAX_LAT: float = 33.9425  # Los Angeles International
+LAX_LON: float = -118.4081
+
+BUR_LAT: float = 34.2007  # Hollywood Burbank
+BUR_LON: float = -118.3585
+
+SNA_LAT: float = 33.6757  # John Wayne Orange County
+SNA_LON: float = -117.8682
+
+ONT_LAT: float = 34.0560  # Ontario International
+ONT_LON: float = -117.6012
+
+LGB_LAT: float = 33.8177  # Long Beach
+LGB_LON: float = -118.1516
+
+VNY_LAT: float = 34.2098  # Van Nuys
+VNY_LON: float = -118.4895
+
+SAN_LAT: float = 32.7336  # San Diego International
+SAN_LON: float = -117.1897
+
+# =============================================================================
+# NORTHERN CALIFORNIA TRACON (NCT)
+# =============================================================================
+
+NCT_LAT_MIN: float = 37.00
+NCT_LAT_MAX: float = 38.50
+NCT_LON_MIN: float = -122.50
+NCT_LON_MAX: float = -121.80
+
+# NCT Airport reference points
+SFO_LAT: float = 37.6213  # San Francisco International
+SFO_LON: float = -122.3790
+
+OAK_LAT: float = 37.7213  # Oakland International
+OAK_LON: float = -122.2208
+
+SJC_LAT: float = 37.3626  # San Jose International
+SJC_LON: float = -121.9291
+
+CCR_LAT: float = 37.9897  # Buchanan Field Concord
+CCR_LON: float = -122.0569
+
+# =============================================================================
+# EAST COAST CORRIDOR (BOS to DC)
+# =============================================================================
+
+EASTCOAST_LAT_MIN: float = 38.40  # South of DC
+EASTCOAST_LAT_MAX: float = 43.00  # North of Boston
+EASTCOAST_LON_MIN: float = -78.00  # West of DC
+EASTCOAST_LON_MAX: float = -70.70  # East of Boston
+
+# =============================================================================
+# CALIFORNIA (NCT + SCT combined)
+# =============================================================================
+
+CALIFORNIA_LAT_MIN: float = 32.50  # South of San Diego
+CALIFORNIA_LAT_MAX: float = 38.50  # North of Bay Area
+CALIFORNIA_LON_MIN: float = -122.50  # West of Bay Area
+CALIFORNIA_LON_MAX: float = -117.00  # East of San Diego
+
+# =============================================================================
+# CONUS (Continental US - All TRACONs)
+# =============================================================================
+
+CONUS_LAT_MIN: float = 32.50  # South of San Diego
+CONUS_LAT_MAX: float = 43.50  # North of Buffalo/Boston
+CONUS_LON_MIN: float = -122.50  # West of Bay Area
+CONUS_LON_MAX: float = -70.70  # East of Boston
 
 # =============================================================================
 # AREA BOUNDS DEFINITIONS
 # =============================================================================
 
 AREA_BOUNDS: dict[AreaPreset, AreaBounds] = {
+    # Individual TRACONs
     AreaPreset.N90: AreaBounds(
         lat_min=N90_LAT_MIN,
         lat_max=N90_LAT_MAX,
@@ -161,6 +344,49 @@ AREA_BOUNDS: dict[AreaPreset, AreaBounds] = {
         lon_max=PHL_LON_MAX,
         title="PHL TRACON (PHL/PNE/TTN/ILG)",
     ),
+    AreaPreset.A90: AreaBounds(
+        lat_min=A90_LAT_MIN,
+        lat_max=A90_LAT_MAX,
+        lon_min=A90_LON_MIN,
+        lon_max=A90_LON_MAX,
+        title="Boston TRACON (BOS/BED/PVD/MHT/ORH)",
+    ),
+    AreaPreset.PCT: AreaBounds(
+        lat_min=PCT_LAT_MIN,
+        lat_max=PCT_LAT_MAX,
+        lon_min=PCT_LON_MIN,
+        lon_max=PCT_LON_MAX,
+        title="Potomac TRACON (IAD/DCA/BWI)",
+    ),
+    AreaPreset.C90: AreaBounds(
+        lat_min=C90_LAT_MIN,
+        lat_max=C90_LAT_MAX,
+        lon_min=C90_LON_MIN,
+        lon_max=C90_LON_MAX,
+        title="Chicago TRACON (ORD/MDW/PWK/DPA)",
+    ),
+    AreaPreset.A80: AreaBounds(
+        lat_min=A80_LAT_MIN,
+        lat_max=A80_LAT_MAX,
+        lon_min=A80_LON_MIN,
+        lon_max=A80_LON_MAX,
+        title="Atlanta TRACON (ATL/PDK/FTY/RYY)",
+    ),
+    AreaPreset.SCT: AreaBounds(
+        lat_min=SCT_LAT_MIN,
+        lat_max=SCT_LAT_MAX,
+        lon_min=SCT_LON_MIN,
+        lon_max=SCT_LON_MAX,
+        title="SoCal TRACON (LAX/BUR/SNA/ONT/LGB/SAN)",
+    ),
+    AreaPreset.NCT: AreaBounds(
+        lat_min=NCT_LAT_MIN,
+        lat_max=NCT_LAT_MAX,
+        lon_min=NCT_LON_MIN,
+        lon_max=NCT_LON_MAX,
+        title="NorCal TRACON (SFO/OAK/SJC/CCR)",
+    ),
+    # Regional views
     AreaPreset.MIDWEST: AreaBounds(
         lat_min=MIDWEST_LAT_MIN,
         lat_max=MIDWEST_LAT_MAX,
@@ -175,12 +401,33 @@ AREA_BOUNDS: dict[AreaPreset, AreaBounds] = {
         lon_max=NORTHEAST_LON_MAX,
         title="Northeast Corridor (NYC-PHL)",
     ),
+    AreaPreset.EASTCOAST: AreaBounds(
+        lat_min=EASTCOAST_LAT_MIN,
+        lat_max=EASTCOAST_LAT_MAX,
+        lon_min=EASTCOAST_LON_MIN,
+        lon_max=EASTCOAST_LON_MAX,
+        title="East Coast (BOS-NYC-PHL-DC)",
+    ),
+    AreaPreset.CALIFORNIA: AreaBounds(
+        lat_min=CALIFORNIA_LAT_MIN,
+        lat_max=CALIFORNIA_LAT_MAX,
+        lon_min=CALIFORNIA_LON_MIN,
+        lon_max=CALIFORNIA_LON_MAX,
+        title="California (SFO-OAK-SJC-LAX-SAN)",
+    ),
     AreaPreset.NATIONAL: AreaBounds(
         lat_min=NATIONAL_LAT_MIN,
         lat_max=NATIONAL_LAT_MAX,
         lon_min=NATIONAL_LON_MIN,
         lon_max=NATIONAL_LON_MAX,
-        title="National (N90/PHL/MIDWEST)",
+        title="East Coast (BOS-NYC-PHL-DC-ATL)",
+    ),
+    AreaPreset.CONUS: AreaBounds(
+        lat_min=CONUS_LAT_MIN,
+        lat_max=CONUS_LAT_MAX,
+        lon_min=CONUS_LON_MIN,
+        lon_max=CONUS_LON_MAX,
+        title="Continental US (All TRACONs)",
     ),
 }
 
@@ -225,26 +472,114 @@ AIRPORTS_MIDWEST: dict[str, tuple[float, float, str]] = {
     "CVG": (CVG_LAT, CVG_LON, "[CVG]"),
 }
 
+# A90 airports (Boston)
+AIRPORTS_A90: dict[str, tuple[float, float, str]] = {
+    "BOS": (BOS_LAT, BOS_LON, "[BOS]"),
+    "BED": (BED_LAT, BED_LON, "[BED]"),
+    "PVD": (PVD_LAT, PVD_LON, "[PVD]"),
+    "MHT": (MHT_LAT, MHT_LON, "[MHT]"),
+    "ORH": (ORH_LAT, ORH_LON, "[ORH]"),
+}
+
+# PCT airports (Potomac/DC)
+AIRPORTS_PCT: dict[str, tuple[float, float, str]] = {
+    "IAD": (IAD_LAT, IAD_LON, "[IAD]"),
+    "DCA": (DCA_LAT, DCA_LON, "[DCA]"),
+    "BWI": (BWI_LAT, BWI_LON, "[BWI]"),
+    "HEF": (HEF_LAT, HEF_LON, "[HEF]"),
+}
+
+# C90 airports (Chicago)
+AIRPORTS_C90: dict[str, tuple[float, float, str]] = {
+    "ORD": (ORD_LAT, ORD_LON, "[ORD]"),
+    "MDW": (MDW_LAT, MDW_LON, "[MDW]"),
+    "PWK": (PWK_LAT, PWK_LON, "[PWK]"),
+    "DPA": (DPA_LAT, DPA_LON, "[DPA]"),
+}
+
+# A80 airports (Atlanta)
+AIRPORTS_A80: dict[str, tuple[float, float, str]] = {
+    "ATL": (ATL_LAT, ATL_LON, "[ATL]"),
+    "PDK": (PDK_LAT, PDK_LON, "[PDK]"),
+    "FTY": (FTY_LAT, FTY_LON, "[FTY]"),
+    "RYY": (RYY_LAT, RYY_LON, "[RYY]"),
+}
+
+# SCT airports (Southern California)
+AIRPORTS_SCT: dict[str, tuple[float, float, str]] = {
+    "LAX": (LAX_LAT, LAX_LON, "[LAX]"),
+    "BUR": (BUR_LAT, BUR_LON, "[BUR]"),
+    "SNA": (SNA_LAT, SNA_LON, "[SNA]"),
+    "ONT": (ONT_LAT, ONT_LON, "[ONT]"),
+    "LGB": (LGB_LAT, LGB_LON, "[LGB]"),
+    "VNY": (VNY_LAT, VNY_LON, "[VNY]"),
+    "SAN": (SAN_LAT, SAN_LON, "[SAN]"),
+}
+
+# NCT airports (Northern California)
+AIRPORTS_NCT: dict[str, tuple[float, float, str]] = {
+    "SFO": (SFO_LAT, SFO_LON, "[SFO]"),
+    "OAK": (OAK_LAT, OAK_LON, "[OAK]"),
+    "SJC": (SJC_LAT, SJC_LON, "[SJC]"),
+    "CCR": (CCR_LAT, CCR_LON, "[CCR]"),
+}
+
 # Northeast corridor airports (combined)
 AIRPORTS_NORTHEAST: dict[str, tuple[float, float, str]] = {
     **AIRPORTS_N90,
     **AIRPORTS_PHL,
 }
 
-# National airports (all TRACONs)
-AIRPORTS_NATIONAL: dict[str, tuple[float, float, str]] = {
+# East Coast corridor airports (BOS to DC)
+AIRPORTS_EASTCOAST: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_A90,
     **AIRPORTS_N90,
     **AIRPORTS_PHL,
+    **AIRPORTS_PCT,
+}
+
+# California airports (NCT + SCT)
+AIRPORTS_CALIFORNIA: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_NCT,
+    **AIRPORTS_SCT,
+}
+
+# National airports (East Coast corridor - BOS to ATL)
+AIRPORTS_NATIONAL: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_A90,
+    **AIRPORTS_N90,
+    **AIRPORTS_PHL,
+    **AIRPORTS_PCT,
+    **AIRPORTS_A80,
     **AIRPORTS_MIDWEST,
+    # Note: C90 (Chicago) excluded - use CONUS for full view
+}
+
+# CONUS airports (all TRACONs)
+AIRPORTS_CONUS: dict[str, tuple[float, float, str]] = {
+    **AIRPORTS_NATIONAL,
+    **AIRPORTS_C90,
+    **AIRPORTS_CALIFORNIA,
 }
 
 # Airports by area
 AIRPORTS_BY_AREA: dict[AreaPreset, dict[str, tuple[float, float, str]]] = {
+    # Individual TRACONs
     AreaPreset.N90: AIRPORTS_N90,
     AreaPreset.PHL: AIRPORTS_PHL,
+    AreaPreset.A90: AIRPORTS_A90,
+    AreaPreset.PCT: AIRPORTS_PCT,
+    AreaPreset.C90: AIRPORTS_C90,
+    AreaPreset.A80: AIRPORTS_A80,
+    AreaPreset.SCT: AIRPORTS_SCT,
+    AreaPreset.NCT: AIRPORTS_NCT,
+    # Regional views
     AreaPreset.MIDWEST: AIRPORTS_MIDWEST,
     AreaPreset.NORTHEAST: AIRPORTS_NORTHEAST,
+    AreaPreset.EASTCOAST: AIRPORTS_EASTCOAST,
+    AreaPreset.CALIFORNIA: AIRPORTS_CALIFORNIA,
     AreaPreset.NATIONAL: AIRPORTS_NATIONAL,
+    AreaPreset.CONUS: AIRPORTS_CONUS,
 }
 
 # Default airports (N90 for backwards compatibility)

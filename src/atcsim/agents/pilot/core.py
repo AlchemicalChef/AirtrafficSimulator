@@ -72,6 +72,7 @@ from atcsim.agents.pilot.emergency import (
     EmergencyType as PilotEmergencyType,
     EmergencySeverity as PilotEmergencySeverity,
 )
+from atcsim.agents.pilot.fuel import PilotFuelManager, create_pilot_fuel_manager
 
 if TYPE_CHECKING:
     from atcsim.data.weather_transitions import WeatherState
@@ -241,6 +242,9 @@ class PilotAgent(Agent[PilotState]):
 
         # Aircraft reference (for emergency state updates)
         self._aircraft: Optional["Aircraft"] = None
+
+        # Fuel manager for delay acceptance decisions (optional, initialized on demand)
+        self._fuel_manager: Optional[PilotFuelManager] = None
 
     # =========================================================================
     # PROPERTY ACCESSORS (with sync to handlers)
@@ -816,6 +820,54 @@ class PilotAgent(Agent[PilotState]):
         """Set the aircraft reference for emergency state updates."""
         self._aircraft = aircraft
         self._emergency_handler.aircraft = aircraft
+
+    def initialize_fuel_manager(
+        self,
+        aircraft_type: str,
+        trip_distance_nm: float,
+        alternate_distance_nm: float = 100.0,
+    ) -> None:
+        """
+        Initialize fuel manager for delay acceptance decisions.
+
+        This enables the pilot to make fuel-informed decisions about
+        whether to accept holding patterns or delays issued by ATC.
+
+        Args:
+            aircraft_type: Aircraft type code (e.g., "B738", "A320")
+            trip_distance_nm: Planned trip distance in nautical miles
+            alternate_distance_nm: Distance to alternate airport
+        """
+        self._fuel_manager = create_pilot_fuel_manager(
+            callsign=self.callsign,
+            aircraft_type=aircraft_type,
+            trip_distance_nm=trip_distance_nm,
+            alternate_distance_nm=alternate_distance_nm,
+        )
+
+        # Sync initial fuel state if aircraft is set
+        if self._aircraft:
+            self._fuel_manager.initialize_fuel(
+                self._aircraft.state.fuel_remaining
+            )
+
+    def can_accept_delay(self, delay_minutes: float) -> bool:
+        """
+        Check if pilot can accept proposed delay based on fuel state.
+
+        Per AIM 5-5-15, pilots should advise ATC of minimum fuel status
+        when they cannot accept additional delay.
+
+        Args:
+            delay_minutes: Proposed delay in minutes
+
+        Returns:
+            True if delay is acceptable, False if would result in minimum fuel
+        """
+        if self._fuel_manager is None:
+            # No fuel manager - default to accepting short delays
+            return delay_minutes <= 15.0
+        return self._fuel_manager.can_accept_delay(delay_minutes)
 
     def declare_emergency(
         self,

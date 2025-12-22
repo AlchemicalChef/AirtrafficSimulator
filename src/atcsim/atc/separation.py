@@ -525,10 +525,34 @@ def validate_parallel_runway_separation(
 
     else:
         # Independent operations - simultaneous approaches permitted
-        # Monitor for NMAC, but no required stagger
         # Per 3-10-4d: no wake turbulence separation required between
         # aircraft on parallel runways separated by 4300ft or more
-        pass
+        #
+        # Still monitor for NMAC (Near Mid-Air Collision) as basic safety check.
+        # NMAC thresholds per FAA Order 8020.11:
+        # - Less than 500ft vertical AND less than 0.5nm lateral
+        lat_distance = aircraft1.state.position.distance_to(aircraft2.state.position)
+        vert_separation = abs(
+            aircraft1.state.position.altitude_msl -
+            aircraft2.state.position.altitude_msl
+        )
+
+        # NMAC check - only flag actual collision risk, not separation requirement
+        NMAC_LATERAL_NM = 0.5
+        NMAC_VERTICAL_FT = 500.0
+
+        if lat_distance < NMAC_LATERAL_NM and vert_separation < NMAC_VERTICAL_FT:
+            return False, (
+                f"NMAC warning on independent parallels: "
+                f"{lat_distance:.2f}nm lateral / {vert_separation:.0f}ft vertical"
+            )
+
+        # Log independent operation at debug level for statistics
+        logger.debug(
+            f"Independent parallel operation: {aircraft1.callsign}/{aircraft2.callsign} "
+            f"on {runway_config.runway_pair} ({spacing:.0f}ft spacing) - "
+            f"lateral {lat_distance:.2f}nm, vertical {vert_separation:.0f}ft"
+        )
 
     return True, None
 

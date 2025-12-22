@@ -114,9 +114,12 @@ class TaxiClearance:
             parts.append(f"hold short Runway {self.hold_short_runway}")
 
         # Add authorized runway crossings (7110.65 3-7-2)
+        # Per 7110.65 3-7-2: "Issue an explicit clearance for each runway
+        # crossing required in a taxi clearance."
+        # Crossings can be issued in initial clearance or separately.
+        # Including in initial clearance is common at high-traffic airports.
         for runway in self.authorized_crossings:
-            # Crossings are issued separately per 7110.65 3-7-2
-            pass
+            parts.append(self.get_crossing_phraseology(runway))
 
         return ", ".join(parts)
 
