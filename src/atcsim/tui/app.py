@@ -2207,6 +2207,10 @@ class ATCSimTUI:
             arrival_scheduler=self.arrival_scheduler,
         )
 
+        # Configure TFM manager for ground stop enforcement per FAA 7110.65 5-7
+        if hasattr(self, 'tfm_manager') and self.tfm_manager is not None:
+            self.sim_manager.configure_tfm_manager(self.tfm_manager)
+
         # Initialize environment controller for interactive control
         from atcsim.demo.environment_controller import EnvironmentController
         self.environment_controller = EnvironmentController(

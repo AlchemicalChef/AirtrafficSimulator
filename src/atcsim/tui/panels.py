@@ -3175,8 +3175,8 @@ def create_environment_panel(
 
         # Ground stop
         text.append("[G] ", style="bold yellow")
-        text.append("Ground Stop JFK   ", style="white")
-        if "JFK" in env_data.ground_stops:
+        text.append("Ground Stop LGA   ", style="white")
+        if "LGA" in env_data.ground_stops:
             text.append("ACTIVE\n", style="red")
         else:
             text.append("OFF\n", style="green")

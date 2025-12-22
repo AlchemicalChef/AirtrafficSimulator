@@ -49,6 +49,7 @@ if TYPE_CHECKING:
     from atcsim.demo.arrival_scheduler import ArrivalScheduler
     from atcsim.maintenance.ad_tracking import ADTracker
     from atcsim.maintenance.parts import PartsTracker
+    from atcsim.atc.tfm import TFMManager
 
 logger = logging.getLogger(__name__)
 
@@ -208,6 +209,19 @@ class SimulationManager:
                 None,
                 "Parts tracking enabled for dispatch checks",
             )
+
+    def configure_tfm_manager(self, tfm_manager: "TFMManager") -> None:
+        """
+        Configure TFM manager for ground stop enforcement.
+
+        Per FAA 7110.65 5-7: Aircraft destined for airports under ground stop
+        shall not be released for departure until the ground stop is lifted.
+
+        Args:
+            tfm_manager: TFM manager instance
+        """
+        self.progression.set_tfm_manager(tfm_manager)
+        logger.info("TFM manager configured - ground stop enforcement enabled")
 
     def check_dispatch_status(
         self,

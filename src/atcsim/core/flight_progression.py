@@ -26,6 +26,7 @@ if TYPE_CHECKING:
     from atcsim.core.engine import SimulationEngine
     from atcsim.atc.go_around import GoAroundReason
     from atcsim.entities.clearance import ClearanceDelivery, ClearanceType
+    from atcsim.atc.tfm import TFMManager
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +88,7 @@ class FlightProgressionManager:
         airport_position: Optional[Position3D] = None,
         clearance_manager: Optional["ClearanceDelivery"] = None,
         require_clearances: bool = True,
+        tfm_manager: Optional["TFMManager"] = None,
     ):
         """
         Initialize the progression manager.
@@ -96,11 +98,13 @@ class FlightProgressionManager:
             airport_position: Reference airport position
             clearance_manager: Optional clearance delivery for validation
             require_clearances: Whether to require clearances for gated transitions
+            tfm_manager: Optional TFM manager for ground stop checking
         """
         self.config = config or ProgressionConfig()
         self.airport_position = airport_position or JFK_POSITION
         self.clearance_manager = clearance_manager
         self.require_clearances = require_clearances
+        self.tfm_manager: Optional["TFMManager"] = tfm_manager
 
         # Track time in current phase for each aircraft
         self._phase_start_times: dict[str, float] = {}
@@ -118,6 +122,39 @@ class FlightProgressionManager:
     def set_clearance_manager(self, clearance_manager: "ClearanceDelivery") -> None:
         """Set the clearance manager for gated transitions."""
         self.clearance_manager = clearance_manager
+
+    def set_tfm_manager(self, tfm_manager: "TFMManager") -> None:
+        """Set the TFM manager for ground stop checking."""
+        self.tfm_manager = tfm_manager
+
+    def _is_destination_ground_stopped(self, aircraft: Aircraft) -> bool:
+        """
+        Check if aircraft's destination is under a ground stop.
+
+        Per FAA 7110.65 5-7, departures to airports under ground stop
+        are prohibited until the ground stop is lifted.
+
+        Args:
+            aircraft: Aircraft to check
+
+        Returns:
+            True if destination is ground stopped, False otherwise
+        """
+        if not self.tfm_manager:
+            return False
+
+        # Get destination from flight plan
+        destination = None
+        if aircraft.flight_plan and aircraft.flight_plan.destination:
+            destination = aircraft.flight_plan.destination
+        elif hasattr(aircraft, 'destination'):
+            destination = aircraft.destination
+
+        if not destination:
+            return False
+
+        # Check TFM for ground stop
+        return self.tfm_manager.is_ground_stopped(destination)
 
     def _has_clearance(self, callsign: str, clearance_type_name: str) -> bool:
         """
@@ -253,9 +290,21 @@ class FlightProgressionManager:
 
         elif phase == FlightPhase.HOLDING_SHORT:
             # TLA+ Property: HOLDING_SHORT → TAKEOFF_ROLL requires TAKEOFF clearance
+            # FAA 7110.65 5-7: No departures to ground-stopped airports
             # Wait for ATC clearance before taking the runway
             if time_in_phase >= 30.0:  # 30 second minimum hold
-                if self._has_clearance(aircraft.callsign, "TAKEOFF"):
+                # Check ground stop FIRST - per FAA 7110.65 5-7
+                if self._is_destination_ground_stopped(aircraft):
+                    # Log periodically
+                    if time_in_phase % 60 < 1:
+                        dest = "unknown"
+                        if aircraft.flight_plan and aircraft.flight_plan.destination:
+                            dest = aircraft.flight_plan.destination
+                        logger.info(
+                            f"7110.65 5-7: {aircraft.callsign} held - ground stop in effect for {dest}"
+                        )
+                    # Cannot depart - stay holding short
+                elif self._has_clearance(aircraft.callsign, "TAKEOFF"):
                     return FlightPhase.TAKEOFF_ROLL
                 # No clearance yet - continue holding (don't log every tick)
                 elif time_in_phase % 60 < 1:  # Log every ~60 seconds

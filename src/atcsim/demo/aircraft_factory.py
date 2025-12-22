@@ -83,6 +83,27 @@ def create_expanded_aircraft() -> list[Aircraft]:
     """
     Create an expanded aircraft fleet for the simulation.
 
+    NOTE: Demo aircraft generation is disabled.
+    Use real flight data from OpenSky Network instead:
+
+        from atcsim.data.pipelines import fetch_lga_flights, OpenSkyClient
+
+        # Get live traffic in NY Metro area
+        client = OpenSkyClient()
+        states = client.get_current_state_vectors(bounds=(40.4, 41.2, -74.5, -73.3))
+
+    Returns:
+        Empty list (demo flights disabled)
+    """
+    # Demo flights disabled - use real data instead
+    return []
+
+
+def _create_expanded_aircraft_legacy() -> list[Aircraft]:
+    """
+    LEGACY: Create an expanded aircraft fleet for the simulation.
+
+    This function is preserved for reference but not used.
     Returns 25 aircraft at various flight phases:
     - 6 departures (preflight to initial climb)
     - 6 arrivals (cruise to taxi in)
@@ -1114,7 +1135,29 @@ def _create_aircraft_for_airport(
 
 def create_additional_fleet() -> list[Aircraft]:
     """
-    Generate 200 additional aircraft distributed across all NY Metro airports.
+    Generate additional aircraft distributed across all NY Metro airports.
+
+    NOTE: Demo aircraft generation is disabled.
+    Use real flight data from OpenSky Network instead:
+
+        from atcsim.data.pipelines import fetch_lga_flights, OpenSkyClient
+
+        # Get live traffic in NY Metro area
+        client = OpenSkyClient()
+        states = client.get_current_state_vectors(bounds=(40.4, 41.2, -74.5, -73.3))
+
+    Returns:
+        Empty list (demo flights disabled)
+    """
+    # Demo flights disabled - use real data instead
+    return []
+
+
+def _create_additional_fleet_legacy() -> list[Aircraft]:
+    """
+    LEGACY: Generate 200 additional aircraft distributed across all NY Metro airports.
+
+    This function is preserved for reference but not used.
 
     Distribution:
         - KJFK: 50 aircraft (major international hub)

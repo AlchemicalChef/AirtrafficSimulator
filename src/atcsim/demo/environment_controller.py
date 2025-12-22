@@ -650,8 +650,8 @@ class EnvironmentController:
                     self.close_runway("4L", "USER")
                     return "Closed runway 4L"
             elif key == "g":
-                active = self.toggle_ground_stop("JFK")
-                return f"Ground stop {'ACTIVE' if active else 'LIFTED'} for JFK"
+                active = self.toggle_ground_stop("LGA")
+                return f"Ground stop {'ACTIVE' if active else 'LIFTED'} for LGA"
             elif key == "x":
                 active = self.fail_equipment("ILS")
                 return f"ILS {'FAILED' if active else 'RESTORED'}"
