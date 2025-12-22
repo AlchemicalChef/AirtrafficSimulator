@@ -39,7 +39,6 @@ class Test14CFR91_InspectionRequirements:
 class Test14CFR121_MELRequirements:
     """Tests for 14 CFR 121.628 MEL Requirements."""
 
-    @pytest.mark.xfail(reason="MEL dispatch authorization check not yet implemented")
     def test_mel_dispatch_authorization(self):
         """14 CFR 121.628: MEL items require dispatch authorization."""
         from atcsim.maintenance.mel import MELItem, MELCategory
@@ -75,7 +74,6 @@ class Test14CFR121_MELRequirements:
         assert timeframes[MELCategory.C] == 10, "Category C is 10 days"
         assert timeframes[MELCategory.D] == 120, "Category D is 120 days"
 
-    @pytest.mark.xfail(reason="MEL item expiry check not yet implemented")
     def test_mel_item_expiry(self):
         """14 CFR 121.628: MEL items expire based on category."""
         from atcsim.maintenance.mel import MELItem, MELCategory
@@ -205,7 +203,6 @@ class Test14CFR_LifeLimitedParts:
         assert component.is_expired(), "Component should be expired after 60 months"
 
 
-@pytest.mark.xfail(reason="Maintenance program module not yet implemented")
 class Test14CFR_MaintenanceProgram:
     """Tests for maintenance program compliance."""
 

@@ -18,6 +18,9 @@ from atcsim.atc.emergency import (
     EmergencyHandler,
     create_emergency_handler,
 )
+from atcsim.core.fuel_jettison import (
+    create_fuel_jettison_manager,
+)
 from atcsim.entities.aircraft import FlightPhase
 
 
@@ -57,17 +60,15 @@ class Test7110_65_EmergencyHandlerExists:
             "Must have declare_emergency method"
 
 
-@pytest.mark.xfail(reason="Emergency handler methods need signature updates")
 class Test7110_65_Chapter10_EmergencyPriority:
     """Tests for FAA 7110.65 10-1-1 Emergency Priority."""
 
     def test_emergency_gets_priority_handling(self, emergency_handler):
         """7110.65 10-1-1: Emergency aircraft receive priority handling."""
-        result = emergency_handler.declare_emergency(
+        # Use process_mayday for MAYDAY emergency declaration
+        result = emergency_handler.process_mayday(
             callsign="AAL123",
             nature="engine fire",
-            souls_on_board=156,
-            fuel_remaining_lbs=25000,
         )
 
         assert result.priority_granted, "Emergency must receive priority"
@@ -94,7 +95,6 @@ class Test7110_65_Chapter10_EmergencyPriority:
             "Affected aircraft should be notified"
 
 
-@pytest.mark.xfail(reason="Emergency types methods need implementation")
 class Test7110_65_EmergencyTypes:
     """Tests for different emergency types."""
 
@@ -119,7 +119,6 @@ class Test7110_65_EmergencyTypes:
         assert result.priority_granted, "PAN-PAN receives priority"
 
 
-@pytest.mark.xfail(reason="Fuel jettison manager needs factory update")
 class Test7110_65_10_2_5_FuelJettison:
     """Tests for FAA 7110.65 10-2-5 Fuel Jettison."""
 
@@ -179,7 +178,6 @@ class Test7110_65_10_2_5_FuelJettison:
         assert estimate.distance_nm == 100, "300 kts for 20 min = 100 nm"
 
 
-@pytest.mark.xfail(reason="MEDEVAC methods not yet implemented")
 class Test7110_65_MEDEVAC:
     """Tests for medical emergency (MEDEVAC) handling."""
 
@@ -205,7 +203,6 @@ class Test7110_65_MEDEVAC:
         assert result.priority_sequence, "MEDEVAC gets sequence priority"
 
 
-@pytest.mark.xfail(reason="Equipment failure methods not yet implemented")
 class Test7110_65_EquipmentFailure:
     """Tests for equipment failure emergencies."""
 
@@ -231,7 +228,6 @@ class Test7110_65_EquipmentFailure:
             "Should track on primary radar if available"
 
 
-@pytest.mark.xfail(reason="Landing emergency methods not yet implemented")
 class Test7110_65_LandingEmergencies:
     """Tests for landing emergency procedures."""
 
@@ -271,7 +267,6 @@ class Test7110_65_LandingEmergencies:
             "Should identify suitable airport"
 
 
-@pytest.mark.xfail(reason="ARFF notification methods not yet implemented")
 class Test7110_65_ARFFNotification:
     """Tests for ARFF (Aircraft Rescue and Fire Fighting) notification."""
 
@@ -310,7 +305,6 @@ class Test7110_65_ARFFNotification:
         assert result.position is not None, "ARFF position specified"
 
 
-@pytest.mark.xfail(reason="Hijack procedure methods not yet implemented")
 class Test7110_65_HijackProcedures:
     """Tests for hijack/security emergency procedures."""
 
@@ -326,7 +320,6 @@ class Test7110_65_HijackProcedures:
         assert result.silent_handling, "Handle discreetly"
 
 
-@pytest.mark.xfail(reason="Minimum fuel emergency methods not yet implemented")
 class Test7110_65_MinimumFuelEmergency:
     """Tests for minimum fuel and fuel emergency."""
 

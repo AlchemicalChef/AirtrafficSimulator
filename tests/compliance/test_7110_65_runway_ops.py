@@ -95,7 +95,6 @@ class Test7110_65_IntersectionDepartures:
             "Should have evaluate_intersection_departure method"
 
 
-@pytest.mark.xfail(reason="Reduced separation methods not yet implemented")
 class Test7110_65_ReducedSeparation:
     """Tests for reduced runway separation procedures."""
 
@@ -120,7 +119,6 @@ class Test7110_65_ReducedSeparation:
         assert not is_eligible, "Reduced separation not allowed in IMC"
 
 
-@pytest.mark.xfail(reason="Runway crossing methods not yet implemented")
 class Test7110_65_RunwayCrossing:
     """Tests for runway crossing procedures."""
 
@@ -157,7 +155,6 @@ class Test7110_65_RunwayCrossing:
         assert "31R" in clearance, "Additional runway must be mentioned"
 
 
-@pytest.mark.xfail(reason="LAHSO methods not yet implemented")
 class Test7110_65_LandAndHoldShort:
     """Tests for Land and Hold Short Operations (LAHSO)."""
 
@@ -190,7 +187,6 @@ class Test7110_65_LandAndHoldShort:
         assert not is_allowed, "LAHSO not allowed on contaminated runway"
 
 
-@pytest.mark.xfail(reason="Runway closure methods not yet implemented")
 class Test7110_65_ClosedRunways:
     """Tests for closed runway procedures."""
 
@@ -209,7 +205,6 @@ class Test7110_65_ClosedRunways:
         assert result.notam_issued, "Closure must trigger NOTAM"
 
 
-@pytest.mark.xfail(reason="Takeoff clearance methods not yet implemented")
 class Test7110_65_TakeoffClearance:
     """Tests for takeoff clearance procedures."""
 

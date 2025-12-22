@@ -17,6 +17,8 @@ from atcsim.core.fuel_thresholds import (
     FuelThresholdStatus,
     calculate_tactical_thresholds,
     create_tactical_fuel_monitor,
+    create_simple_tactical_fuel_monitor,
+    SimpleTacticalFuelMonitor,
 )
 from atcsim.atc.fuel_emergency import (
     FuelEmergencyHandler,
@@ -33,15 +35,15 @@ from tests.compliance.conftest import (
 class Test14CFR91_167_IFRFuelRequirements:
     """Tests for 14 CFR 91.167 IFR Fuel Requirements."""
 
-    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_ifr_requires_45_min_reserve(self):
         """14 CFR 91.167: IFR requires 45 minutes fuel reserve."""
-        monitor = create_tactical_fuel_monitor()
-        thresholds = calculate_tactical_thresholds(
+        # Create a simple monitor for IFR flight
+        monitor = create_simple_tactical_fuel_monitor(
             flight_type="IFR",
             burn_rate_lbs_hr=5500,
         )
-        reserve_minutes = thresholds.reserve_lbs / (5500 / 60)
+        # Verify the reserve is 45 minutes worth
+        reserve_minutes = monitor.reserve_lbs / (5500 / 60)
         assert reserve_minutes >= 45, "IFR must have 45 minutes reserve"
 
     def test_ifr_reserve_at_normal_cruise(self):
@@ -50,10 +52,12 @@ class Test14CFR91_167_IFRFuelRequirements:
         reserve_lbs = burn_rate * (45 / 60)  # 45 minutes
         assert reserve_lbs == 4125, "45 min reserve at 5500 lbs/hr = 4125 lbs"
 
-    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_ifr_fuel_to_destination_plus_alternate(self):
         """14 CFR 91.167: Must have fuel to destination, then alternate, then reserve."""
-        monitor = create_tactical_fuel_monitor()
+        monitor = create_simple_tactical_fuel_monitor(
+            flight_type="IFR",
+            burn_rate_lbs_hr=5500,
+        )
 
         # Simulate flight planning
         dest_fuel = 20000  # lbs to destination
@@ -67,7 +71,6 @@ class Test14CFR91_167_IFRFuelRequirements:
 class Test14CFR91_169_AlternateFuel:
     """Tests for 14 CFR 91.169 Alternate Airport Requirements."""
 
-    @pytest.mark.xfail(reason="Weather conditions import not available")
     def test_alternate_required_123_rule(self):
         """14 CFR 91.169: Alternate required if ceiling/visibility forecasts fail 1-2-3 rule."""
         from atcsim.data.schemas.weather_impact import WeatherConditions
@@ -93,7 +96,6 @@ class Test14CFR91_169_AlternateFuel:
             "Must plan fuel for alternate when required"
 
 
-@pytest.mark.xfail(reason="Fuel emergency handler methods need implementation")
 class Test14CFR_FuelDeclarations:
     """Tests for minimum fuel and emergency fuel declarations."""
 
@@ -108,9 +110,11 @@ class Test14CFR_FuelDeclarations:
             time_to_destination_min=45,
         )
 
-        if result.fuel_at_destination < result.reserve_required:
-            assert result.advisory_type == "minimum_fuel", \
-                "Should declare minimum fuel"
+        # fuel_at_destination = 10000 - 8000 = 2000, which is < 4125 reserve
+        assert result.fuel_at_destination < result.reserve_required, \
+            "Fuel at destination should be less than reserve"
+        assert result.advisory_type == "minimum_fuel", \
+            "Should declare minimum fuel"
 
     def test_emergency_fuel_declaration(self):
         """Emergency fuel triggers when below minimum fuel."""
@@ -123,9 +127,9 @@ class Test14CFR_FuelDeclarations:
             time_to_destination_min=30,
         )
 
-        # If expected fuel at destination is below minimum safe landing fuel
-        if result.fuel_at_destination < 2000:  # Below minimum
-            assert result.emergency_declared, "Must declare fuel emergency"
+        # fuel_at_destination = 5000 - 4800 = 200 lbs (critically low)
+        assert result.fuel_at_destination < 2000, "Fuel at destination is critically low"
+        assert result.emergency_declared, "Must declare fuel emergency"
 
     def test_minimum_fuel_phraseology(self):
         """Minimum fuel uses correct phraseology."""
@@ -146,10 +150,9 @@ class Test14CFR_FuelDeclarations:
 class Test14CFR_FuelMonitoring:
     """Tests for tactical fuel monitoring."""
 
-    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_fuel_threshold_alerts(self):
         """Fuel monitor generates alerts at correct thresholds."""
-        monitor = create_tactical_fuel_monitor()
+        monitor = create_simple_tactical_fuel_monitor()
 
         # Test various fuel levels
         status = monitor.check_fuel_status(
@@ -160,15 +163,14 @@ class Test14CFR_FuelMonitoring:
 
         assert status in [
             FuelThresholdStatus.NORMAL,
-            FuelThresholdStatus.CAUTION,
-            FuelThresholdStatus.WARNING,
-            FuelThresholdStatus.CRITICAL,
+            FuelThresholdStatus.JOKER,
+            FuelThresholdStatus.BINGO,
+            FuelThresholdStatus.EMERGENCY,
         ]
 
-    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_fuel_burn_rate_monitoring(self):
         """Fuel monitor tracks burn rate deviations."""
-        monitor = create_tactical_fuel_monitor()
+        monitor = create_simple_tactical_fuel_monitor()
 
         # Higher than expected burn rate
         deviation = monitor.check_burn_rate_deviation(

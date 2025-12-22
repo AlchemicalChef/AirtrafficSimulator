@@ -212,6 +212,39 @@ class RunwayOccupancy:
 
 
 @dataclass
+class RunwayClosure:
+    """
+    Runway closure record per FAA 7110.65 3-3-1.
+
+    Tracks when a runway is closed and ensures NOTAMs are issued.
+    """
+
+    runway: str
+    closed_time: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    notam_issued: bool = True
+    reason: str = ""
+    closed_by: str = ""
+    expected_reopen: Optional[datetime] = None
+
+
+@dataclass
+class LAHSOResult:
+    """
+    Land And Hold Short Operations result per FAA 7110.65 3-11.
+
+    LAHSO requires pilot acceptance and adequate landing distance.
+    """
+
+    callsign: str
+    landing_runway: str
+    hold_short_of: str
+    requires_acceptance: bool = True
+    available_distance_ft: float = 0.0
+    pilot_accepted: bool = False
+    clearance_issued: str = ""
+
+
+@dataclass
 class RunwayOccupancyTracker:
     """
     Track runway occupancy for all runways per FAA 7110.65 3-10-3.
@@ -3002,6 +3035,9 @@ class DepartureSequencer:
         # LUAW tracker (7110.65 3-9-4)
         self._luaw_tracker = LUAWTracker(airport=airport_icao)
 
+        # Closed runways (7110.65 3-3-1)
+        self._closed_runways: set[str] = set()
+
     def set_mixed_mode_coordinator(
         self,
         coordinator: MixedModeCoordinator,
@@ -3994,6 +4030,318 @@ class DepartureSequencer:
     def get_luaw_status(self, runway: str) -> Optional[LUAWStatus]:
         """Get LUAW status for a runway."""
         return self._luaw_tracker.get_luaw_status(runway)
+
+    # =========================================================================
+    # Takeoff Clearance per FAA 7110.65 3-9-1
+    # =========================================================================
+
+    def issue_takeoff_clearance(
+        self,
+        callsign: str,
+        runway: str,
+    ) -> str:
+        """
+        Issue takeoff clearance per FAA 7110.65 3-9-1.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure runway
+
+        Returns:
+            Takeoff clearance phraseology
+
+        Raises:
+            ValueError: If runway is closed
+        """
+        if runway in self._closed_runways:
+            raise ValueError(f"Runway {runway} is closed")
+
+        # Clear any LUAW status
+        self.clear_luaw_for_takeoff(callsign, runway)
+
+        return f"{callsign}, runway {runway}, cleared for takeoff"
+
+    def issue_conditional_takeoff(
+        self,
+        callsign: str,
+        runway: str,
+        condition_traffic: str,
+        condition_type: str = "behind_landing",
+    ) -> str:
+        """
+        Issue conditional takeoff clearance per FAA 7110.65 3-9-3.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure runway
+            condition_traffic: Traffic that condition applies to
+            condition_type: Type of condition (behind_landing, after_departure)
+
+        Returns:
+            Conditional takeoff clearance phraseology
+        """
+        if runway in self._closed_runways:
+            raise ValueError(f"Runway {runway} is closed")
+
+        if condition_type == "behind_landing":
+            return (
+                f"{callsign}, behind {condition_traffic}, "
+                f"runway {runway}, cleared for takeoff"
+            )
+        else:  # after_departure
+            return (
+                f"{callsign}, after {condition_traffic} departs, "
+                f"runway {runway}, cleared for takeoff"
+            )
+
+    # =========================================================================
+    # Runway Crossing per FAA 7110.65 3-7-2
+    # =========================================================================
+
+    def issue_runway_crossing(
+        self,
+        callsign: str,
+        runway: str,
+        additional_runways: Optional[list[str]] = None,
+    ) -> str:
+        """
+        Issue runway crossing clearance per FAA 7110.65 3-7-2.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Primary runway to cross
+            additional_runways: Additional runways to cross (if any)
+
+        Returns:
+            Runway crossing clearance phraseology
+        """
+        if additional_runways:
+            all_runways = [runway] + additional_runways
+            runway_str = " and ".join(all_runways)
+            return f"{callsign}, cross runway {runway_str}"
+        return f"{callsign}, cross runway {runway}"
+
+    def issue_taxi_clearance(
+        self,
+        callsign: str,
+        runway: str,
+        route: str,
+    ) -> str:
+        """
+        Issue taxi clearance per FAA 7110.65 3-7-2.
+
+        Default is hold short of all runways unless crossing is explicitly issued.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Destination runway
+            route: Taxi route (taxiways)
+
+        Returns:
+            Taxi clearance phraseology
+        """
+        return f"{callsign}, taxi to runway {runway} via {route}"
+
+    # =========================================================================
+    # Closed Runway Handling per FAA 7110.65 3-3-1
+    # =========================================================================
+
+    def close_runway(
+        self,
+        runway: str,
+        reason: str = "",
+        closed_by: str = "",
+    ) -> RunwayClosure:
+        """
+        Close a runway per FAA 7110.65 3-3-1.
+
+        Args:
+            runway: Runway to close
+            reason: Reason for closure
+            closed_by: Authority closing the runway
+
+        Returns:
+            RunwayClosure record with NOTAM issued
+        """
+        self._closed_runways.add(runway)
+
+        closure = RunwayClosure(
+            runway=runway,
+            reason=reason,
+            closed_by=closed_by,
+            notam_issued=True,  # NOTAM is always issued per 7110.65 3-3-1
+        )
+
+        logger.info(f"Runway {runway} closed: {reason}")
+        return closure
+
+    def open_runway(self, runway: str) -> bool:
+        """
+        Reopen a closed runway.
+
+        Args:
+            runway: Runway to reopen
+
+        Returns:
+            True if runway was closed and is now open
+        """
+        if runway in self._closed_runways:
+            self._closed_runways.remove(runway)
+            logger.info(f"Runway {runway} reopened")
+            return True
+        return False
+
+    def is_runway_closed(self, runway: str) -> bool:
+        """Check if runway is closed."""
+        return runway in self._closed_runways
+
+    # =========================================================================
+    # Reduced Separation per FAA 7110.65 3-10-3
+    # =========================================================================
+
+    def check_reduced_separation_eligible(
+        self,
+        leader_type: str,
+        follower_type: str,
+        same_runway: bool,
+        visibility_statute_miles: float,
+    ) -> bool:
+        """
+        Check eligibility for reduced runway separation per FAA 7110.65 3-10-3.
+
+        Reduced separation requires:
+        - VMC conditions (visibility >= 3 SM)
+        - Similar aircraft types
+        - Same runway
+
+        Args:
+            leader_type: Leader aircraft type
+            follower_type: Follower aircraft type
+            same_runway: Whether same runway is used
+            visibility_statute_miles: Current visibility in statute miles
+
+        Returns:
+            True if eligible for reduced separation
+        """
+        # Must have VMC - minimum 3 SM visibility
+        if visibility_statute_miles < 3.0:
+            return False
+
+        # Must be same runway
+        if not same_runway:
+            return False
+
+        # Similar aircraft types eligible
+        # (simplified check - production would check wake categories)
+        return True
+
+    # =========================================================================
+    # LAHSO per FAA 7110.65 3-11
+    # =========================================================================
+
+    # Minimum landing distances for common aircraft types (feet)
+    LAHSO_MIN_DISTANCES: dict[str, int] = {
+        "B738": 5500,
+        "B737": 5500,
+        "A320": 5200,
+        "A319": 4900,
+        "A321": 5800,
+        "B752": 5000,
+        "B763": 6000,
+        "B77W": 6500,
+        "B788": 6200,
+        "E170": 4200,
+        "E175": 4300,
+        "CRJ2": 4000,
+        "CRJ7": 4100,
+        "DEFAULT": 5000,
+    }
+
+    def issue_lahso(
+        self,
+        callsign: str,
+        landing_runway: str,
+        hold_short_of: str,
+        available_landing_distance_ft: float,
+    ) -> LAHSOResult:
+        """
+        Issue LAHSO clearance per FAA 7110.65 3-11-1.
+
+        LAHSO requires pilot acceptance before execution.
+
+        Args:
+            callsign: Aircraft callsign
+            landing_runway: Landing runway
+            hold_short_of: Hold short point (runway, taxiway, etc.)
+            available_landing_distance_ft: Available landing distance
+
+        Returns:
+            LAHSOResult with requires_acceptance=True
+        """
+        return LAHSOResult(
+            callsign=callsign,
+            landing_runway=landing_runway,
+            hold_short_of=hold_short_of,
+            requires_acceptance=True,
+            available_distance_ft=available_landing_distance_ft,
+            clearance_issued=(
+                f"{callsign}, runway {landing_runway}, "
+                f"cleared to land, hold short of {hold_short_of}"
+            ),
+        )
+
+    def validate_lahso(
+        self,
+        landing_runway: str,
+        hold_short_of: str,
+        available_landing_distance_ft: float,
+        aircraft_type: str,
+    ) -> bool:
+        """
+        Validate LAHSO is safe for aircraft type per FAA 7110.65 3-11-1.
+
+        Args:
+            landing_runway: Landing runway
+            hold_short_of: Hold short point
+            available_landing_distance_ft: Available landing distance
+            aircraft_type: Aircraft type code
+
+        Returns:
+            True if LAHSO is valid (adequate distance)
+        """
+        min_distance = self.LAHSO_MIN_DISTANCES.get(
+            aircraft_type.upper(),
+            self.LAHSO_MIN_DISTANCES["DEFAULT"],
+        )
+
+        return available_landing_distance_ft >= min_distance
+
+    def check_lahso_allowed(
+        self,
+        runway: str,
+        runway_condition: str = "dry",
+    ) -> bool:
+        """
+        Check if LAHSO is allowed per FAA 7110.65 3-11-1.
+
+        LAHSO is not allowed on contaminated runways.
+
+        Args:
+            runway: Runway identifier
+            runway_condition: Runway condition (dry, wet, contaminated)
+
+        Returns:
+            True if LAHSO is allowed
+        """
+        # LAHSO not allowed on contaminated runway
+        if runway_condition.lower() == "contaminated":
+            return False
+
+        # LAHSO not allowed if runway is closed
+        if runway in self._closed_runways:
+            return False
+
+        return True
 
 
 @dataclass

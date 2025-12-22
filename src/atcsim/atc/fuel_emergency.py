@@ -35,6 +35,36 @@ class FuelEmergencyStatus(Enum):
 
 
 @dataclass
+class FuelStatusEvaluation:
+    """Result of fuel status evaluation.
+
+    Used for tactical fuel decisions per 14 CFR 91.167.
+    """
+
+    current_fuel_lbs: float
+    fuel_at_destination: float
+    reserve_required: float
+    time_to_destination_min: float
+    advisory_type: str = ""  # "normal", "minimum_fuel", "emergency"
+    emergency_declared: bool = False
+    recommendation: str = ""
+
+
+@dataclass
+class FuelEmergencyDeclaration:
+    """Result of declaring a fuel emergency.
+
+    Per AIM 5-5-15 and 7110.65 10-5-1.
+    """
+
+    callsign: str
+    squawk: str = "7700"
+    emergency_declared: bool = True
+    immediate_priority: bool = True
+    message: str = ""
+
+
+@dataclass
 class FuelEmergencyRecord:
     """Record of a fuel emergency.
 
@@ -427,6 +457,94 @@ class FuelEmergencyHandler:
                 len(self.emergency_history) / max(1, self.total_fuel_emergencies)
             ) * 100
         }
+
+    def evaluate_fuel_status(
+        self,
+        current_fuel_lbs: float,
+        destination_fuel_lbs: float,
+        reserve_required_lbs: float,
+        time_to_destination_min: float,
+    ) -> FuelStatusEvaluation:
+        """Evaluate fuel status for potential minimum fuel or emergency.
+
+        Per 14 CFR 91.167 and AIM 5-5-15, evaluates whether aircraft should
+        declare minimum fuel (advisory) or fuel emergency (MAYDAY).
+
+        Args:
+            current_fuel_lbs: Current fuel on board
+            destination_fuel_lbs: Fuel required to reach destination
+            reserve_required_lbs: Required reserve fuel (45 min for IFR)
+            time_to_destination_min: Time to destination in minutes
+
+        Returns:
+            FuelStatusEvaluation with advisory type and recommendation
+        """
+        # Calculate expected fuel at destination
+        fuel_at_destination = current_fuel_lbs - destination_fuel_lbs
+
+        # Determine advisory type
+        if fuel_at_destination < 2000:
+            # Critical - below minimum safe landing fuel
+            advisory_type = "emergency"
+            emergency_declared = True
+            recommendation = "Declare MAYDAY FUEL immediately"
+        elif fuel_at_destination < reserve_required_lbs:
+            # Below required reserves - declare minimum fuel
+            advisory_type = "minimum_fuel"
+            emergency_declared = False
+            recommendation = "Declare MINIMUM FUEL to ATC"
+        else:
+            # Normal fuel state
+            advisory_type = "normal"
+            emergency_declared = False
+            recommendation = "Fuel normal, continue as planned"
+
+        return FuelStatusEvaluation(
+            current_fuel_lbs=current_fuel_lbs,
+            fuel_at_destination=fuel_at_destination,
+            reserve_required=reserve_required_lbs,
+            time_to_destination_min=time_to_destination_min,
+            advisory_type=advisory_type,
+            emergency_declared=emergency_declared,
+            recommendation=recommendation,
+        )
+
+    def generate_minimum_fuel_call(self, callsign: str) -> str:
+        """Generate minimum fuel advisory call per AIM 5-5-15.
+
+        MINIMUM FUEL indicates an emergency situation is possible
+        should any undue delay occur. It is NOT an emergency declaration.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Phraseology for minimum fuel declaration
+        """
+        return f"{callsign}, minimum fuel"
+
+    def declare_fuel_emergency(self, callsign: str) -> FuelEmergencyDeclaration:
+        """Declare fuel emergency per 7110.65 10-5-1.
+
+        Fuel emergency (MAYDAY FUEL) requires:
+        - Squawk 7700
+        - Priority handling
+        - ARFF standby
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            FuelEmergencyDeclaration with squawk 7700
+        """
+        return FuelEmergencyDeclaration(
+            callsign=callsign,
+            squawk="7700",
+            emergency_declared=True,
+            immediate_priority=True,
+            message=f"{callsign}, MAYDAY MAYDAY MAYDAY, fuel emergency, "
+                    f"request immediate priority handling"
+        )
 
 
 def create_fuel_emergency_handler() -> FuelEmergencyHandler:

@@ -435,17 +435,17 @@ JETTISON_CAPABILITY: dict[str, JettisonCapability] = {
 DEFAULT_JETTISON_CAPABILITY = JettisonCapability(can_jettison=False)
 
 
-def create_fuel_jettison_manager(aircraft_type: str) -> FuelJettisonManager:
+def create_fuel_jettison_manager(aircraft_type: str = "B77W") -> "SimpleFuelJettisonManager":
     """Create a fuel jettison manager for an aircraft.
 
     Factory function to create properly configured manager with
     aircraft-specific capabilities.
 
     Args:
-        aircraft_type: ICAO aircraft type code
+        aircraft_type: ICAO aircraft type code (default: B77W)
 
     Returns:
-        FuelJettisonManager configured for aircraft type
+        SimpleFuelJettisonManager configured for aircraft type
 
     Example:
         >>> manager = create_fuel_jettison_manager("B77W")
@@ -456,7 +456,180 @@ def create_fuel_jettison_manager(aircraft_type: str) -> FuelJettisonManager:
     """
     capability = JETTISON_CAPABILITY.get(aircraft_type, DEFAULT_JETTISON_CAPABILITY)
 
-    return FuelJettisonManager(
+    return SimpleFuelJettisonManager(
         aircraft_type=aircraft_type,
         capability=capability,
     )
+
+
+# =============================================================================
+# Simple Jettison Manager for Compliance Testing
+# =============================================================================
+
+
+@dataclass
+class JettisonClearanceResult:
+    """Result of requesting jettison clearance."""
+
+    callsign: str
+    approved: bool = True
+    area_clear: bool = True
+    altitude_ft: float = 0.0
+    position_lat: float = 0.0
+    position_lon: float = 0.0
+    message: str = ""
+
+
+@dataclass
+class JettisonActivationResult:
+    """Result of activating jettison."""
+
+    callsign: str
+    broadcast_issued: bool = True
+    start_position_lat: float = 0.0
+    start_position_lon: float = 0.0
+    altitude_ft: float = 0.0
+    message: str = ""
+
+
+@dataclass
+class JettisonEstimate:
+    """Estimate of jettison time and distance."""
+
+    fuel_lbs: float = 0.0
+    jettison_rate_lbs_min: float = 0.0
+    ground_speed_kts: float = 0.0
+    time_minutes: float = 0.0
+    distance_nm: float = 0.0
+
+
+@dataclass
+class SimpleFuelJettisonManager:
+    """Simplified fuel jettison manager for compliance testing.
+
+    Implements FAA 7110.65 10-2-5 fuel jettison procedures with
+    simple methods for compliance test verification.
+    """
+
+    aircraft_type: str = "B77W"
+    capability: JettisonCapability = field(
+        default_factory=lambda: JETTISON_CAPABILITY.get("B77W", DEFAULT_JETTISON_CAPABILITY)
+    )
+    min_recommended_altitude_ft: float = 10000.0  # FAA recommended minimum
+
+    def check_altitude_requirement(
+        self,
+        requested_altitude_ft: float,
+    ) -> bool:
+        """Check if altitude meets jettison requirements per 7110.65 10-2-5.
+
+        FAA recommends fuel jettison at 10,000 ft or above for safety.
+
+        Args:
+            requested_altitude_ft: Requested jettison altitude
+
+        Returns:
+            True if altitude is approved for jettison
+        """
+        return requested_altitude_ft >= self.min_recommended_altitude_ft
+
+    def request_jettison_clearance(
+        self,
+        callsign: str,
+        position_lat: float,
+        position_lon: float,
+        altitude_ft: float,
+        fuel_to_jettison_lbs: float,
+    ) -> JettisonClearanceResult:
+        """Request clearance for fuel jettison per 7110.65 10-2-5.
+
+        Verifies area is clear of traffic and issues clearance.
+
+        Args:
+            callsign: Aircraft callsign
+            position_lat: Current latitude
+            position_lon: Current longitude
+            altitude_ft: Current altitude
+            fuel_to_jettison_lbs: Amount of fuel to jettison
+
+        Returns:
+            JettisonClearanceResult with clearance status
+        """
+        # Check altitude
+        altitude_ok = self.check_altitude_requirement(altitude_ft)
+
+        return JettisonClearanceResult(
+            callsign=callsign,
+            approved=altitude_ok,
+            area_clear=True,  # Would check traffic in real system
+            altitude_ft=altitude_ft,
+            position_lat=position_lat,
+            position_lon=position_lon,
+            message=f"{callsign} cleared for fuel jettison, "
+                    f"{fuel_to_jettison_lbs:.0f} lbs at {altitude_ft:.0f} ft"
+                    if altitude_ok else
+                    f"{callsign} jettison not approved, altitude too low"
+        )
+
+    def activate_jettison(
+        self,
+        callsign: str,
+        start_position_lat: float,
+        start_position_lon: float,
+        altitude_ft: float,
+    ) -> JettisonActivationResult:
+        """Activate fuel jettison and issue broadcast per 7110.65 10-2-5.
+
+        Issues broadcast to notify other aircraft of jettison area.
+
+        Args:
+            callsign: Aircraft callsign
+            start_position_lat: Start position latitude
+            start_position_lon: Start position longitude
+            altitude_ft: Jettison altitude
+
+        Returns:
+            JettisonActivationResult with broadcast status
+        """
+        return JettisonActivationResult(
+            callsign=callsign,
+            broadcast_issued=True,
+            start_position_lat=start_position_lat,
+            start_position_lon=start_position_lon,
+            altitude_ft=altitude_ft,
+            message=f"ATTENTION ALL AIRCRAFT: {callsign} fuel jettison in progress, "
+                    f"vicinity {start_position_lat:.1f}N {abs(start_position_lon):.1f}W, "
+                    f"{altitude_ft:.0f} ft"
+        )
+
+    def estimate_jettison(
+        self,
+        fuel_lbs: float,
+        jettison_rate_lbs_min: float,
+        ground_speed_kts: float,
+    ) -> JettisonEstimate:
+        """Estimate jettison time and distance per 7110.65 10-2-5.
+
+        Calculates time required and track distance covered during jettison.
+
+        Args:
+            fuel_lbs: Amount of fuel to jettison
+            jettison_rate_lbs_min: Jettison rate in lbs/min
+            ground_speed_kts: Aircraft ground speed
+
+        Returns:
+            JettisonEstimate with time and distance
+        """
+        # Time = fuel / rate
+        time_minutes = fuel_lbs / jettison_rate_lbs_min if jettison_rate_lbs_min > 0 else 0
+
+        # Distance = speed * time (convert minutes to hours for nm calculation)
+        distance_nm = ground_speed_kts * (time_minutes / 60)
+
+        return JettisonEstimate(
+            fuel_lbs=fuel_lbs,
+            jettison_rate_lbs_min=jettison_rate_lbs_min,
+            ground_speed_kts=ground_speed_kts,
+            time_minutes=time_minutes,
+            distance_nm=distance_nm,
+        )

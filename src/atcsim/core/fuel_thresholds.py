@@ -393,3 +393,100 @@ def create_tactical_fuel_monitor(
         destination=destination,
         alternate=alternate,
     )
+
+
+def create_simple_tactical_fuel_monitor(
+    flight_type: str = "IFR",
+    burn_rate_lbs_hr: float = 5500.0,
+    initial_fuel_lbs: float = 20000.0,
+) -> "SimpleTacticalFuelMonitor":
+    """Create a simple tactical fuel monitor for compliance testing.
+
+    Simplified factory for basic fuel monitoring without full flight planning.
+
+    Args:
+        flight_type: "IFR" or "VFR" (affects reserve requirements)
+        burn_rate_lbs_hr: Cruise fuel burn rate
+        initial_fuel_lbs: Initial fuel quantity
+
+    Returns:
+        SimpleTacticalFuelMonitor instance
+    """
+    # Calculate reserve based on flight type per 14 CFR
+    if flight_type == "IFR":
+        reserve_minutes = 45  # 14 CFR 91.167
+    else:
+        reserve_minutes = 30  # 14 CFR 91.151 (VFR day)
+
+    reserve_lbs = burn_rate_lbs_hr * (reserve_minutes / 60)
+
+    return SimpleTacticalFuelMonitor(
+        burn_rate_lbs_hr=burn_rate_lbs_hr,
+        reserve_lbs=reserve_lbs,
+        current_fuel_lbs=initial_fuel_lbs,
+    )
+
+
+@dataclass
+class SimpleTacticalFuelMonitor:
+    """Simplified tactical fuel monitor for compliance testing.
+
+    Provides basic fuel status checking and burn rate monitoring
+    without requiring full flight planning parameters.
+    """
+
+    burn_rate_lbs_hr: float = 5500.0
+    reserve_lbs: float = 4125.0  # 45 min at 5500 lbs/hr
+    current_fuel_lbs: float = 20000.0
+
+    def check_fuel_status(
+        self,
+        current_fuel_lbs: float,
+        burn_rate_lbs_hr: float,
+        time_remaining_min: float,
+    ) -> FuelThresholdStatus:
+        """Check fuel status against thresholds.
+
+        Args:
+            current_fuel_lbs: Current fuel quantity
+            burn_rate_lbs_hr: Current burn rate
+            time_remaining_min: Time remaining to destination
+
+        Returns:
+            FuelThresholdStatus indicating current status
+        """
+        # Calculate fuel needed to reach destination
+        fuel_needed = burn_rate_lbs_hr * (time_remaining_min / 60)
+
+        # Calculate fuel at destination
+        fuel_at_dest = current_fuel_lbs - fuel_needed
+
+        # Check against reserve
+        if fuel_at_dest < 0:
+            return FuelThresholdStatus.EMERGENCY
+        elif fuel_at_dest < self.reserve_lbs * 0.5:
+            return FuelThresholdStatus.BINGO
+        elif fuel_at_dest < self.reserve_lbs:
+            return FuelThresholdStatus.JOKER
+        else:
+            return FuelThresholdStatus.NORMAL
+
+    def check_burn_rate_deviation(
+        self,
+        planned_burn_lbs_hr: float,
+        actual_burn_lbs_hr: float,
+    ) -> float:
+        """Check deviation between planned and actual burn rate.
+
+        Args:
+            planned_burn_lbs_hr: Planned cruise burn rate
+            actual_burn_lbs_hr: Actual observed burn rate
+
+        Returns:
+            Deviation percentage (positive = higher than planned)
+        """
+        if planned_burn_lbs_hr <= 0:
+            return 0.0
+
+        deviation = ((actual_burn_lbs_hr - planned_burn_lbs_hr) / planned_burn_lbs_hr) * 100
+        return deviation

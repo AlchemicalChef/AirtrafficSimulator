@@ -27,6 +27,45 @@ from atcsim.data.schemas.weather import (
 logger = logging.getLogger(__name__)
 
 
+@dataclass
+class WeatherConditions:
+    """Simple weather conditions for flight planning.
+
+    Used for 14 CFR 91.169 alternate airport 1-2-3 rule evaluation.
+    1 hour before to 1 hour after ETA: ceiling >= 2000ft, visibility >= 3SM.
+
+    Attributes:
+        ceiling_ft: Ceiling height in feet AGL
+        visibility_sm: Visibility in statute miles
+        temperature_c: Temperature in Celsius
+        wind_direction: Wind direction in degrees
+        wind_speed_kt: Wind speed in knots
+    """
+
+    ceiling_ft: Optional[int] = None
+    visibility_sm: float = 10.0
+    temperature_c: float = 15.0
+    wind_direction: Optional[int] = None
+    wind_speed_kt: int = 0
+
+    def requires_alternate_123_rule(self) -> bool:
+        """Check if alternate is required per 14 CFR 91.169 1-2-3 rule.
+
+        The 1-2-3 rule states that an alternate is required if, at the
+        destination airport, from 1 hour before to 1 hour after ETA,
+        the ceiling is forecast to be less than 2000 feet AGL or the
+        visibility is forecast to be less than 3 statute miles.
+
+        Returns:
+            True if alternate is required
+        """
+        if self.ceiling_ft is not None and self.ceiling_ft < 2000:
+            return True
+        if self.visibility_sm < 3:
+            return True
+        return False
+
+
 class BrakingAction(Enum):
     """
     Braking action reports per FAA 7110.65 3-3-5.
