@@ -306,7 +306,21 @@ class AirportAgent(Agent[AirportState]):
         # Initialize goals
         self._initialize_goals()
 
+        # Event callbacks
+        self._on_gate_reassignment: Optional[Callable[[str, str, str, str], None]] = None
+
         logger.info(f"AirportAgent initialized for {airport.icao}")
+
+    def on_gate_reassignment(
+        self, callback: Callable[[str, str, str, str], None]
+    ) -> None:
+        """
+        Register callback for gate reassignment events.
+
+        Args:
+            callback: Function called with (callsign, old_gate, new_gate, airport_icao)
+        """
+        self._on_gate_reassignment = callback
 
     def _init_ground_operations(self) -> None:
         """Initialize ground services and operations coordinator."""
@@ -939,6 +953,68 @@ class AirportAgent(Agent[AirportState]):
             return gate_id[0].upper()
         return "A"
 
+    async def _reassign_gate(self, allocation: GateAllocation) -> bool:
+        """
+        Reassign a flight to a different gate due to conflict.
+
+        Args:
+            allocation: The current gate allocation to reassign
+
+        Returns:
+            True if reassignment was successful, False otherwise
+        """
+        old_gate = allocation.gate_id
+
+        # Find an alternative gate
+        new_gate = await self._allocate_gate(
+            flight_id=allocation.flight_id,
+            callsign=allocation.callsign,
+            aircraft_type=allocation.aircraft_type,
+            arrival_time=allocation.scheduled_arrival,
+            departure_time=allocation.scheduled_departure,
+        )
+
+        if new_gate and new_gate != old_gate:
+            # Remove old allocation
+            if old_gate in self.gate_allocations:
+                del self.gate_allocations[old_gate]
+
+            # Update flight info if tracked
+            if allocation.flight_id in self.inbound_flights:
+                self.inbound_flights[allocation.flight_id].assigned_gate = new_gate
+
+            logger.info(
+                f"Reassigned {allocation.callsign} from gate {old_gate} to {new_gate}"
+            )
+
+            # Trigger callback for TUI/event logging
+            if self._on_gate_reassignment:
+                self._on_gate_reassignment(
+                    allocation.callsign, old_gate, new_gate, self.airport.icao
+                )
+
+            # Notify the flight of the gate change
+            assignment = GateAssignmentContent(
+                flight_id=allocation.flight_id,
+                callsign=allocation.callsign,
+                gate=new_gate,
+                terminal=self._get_gate_terminal(new_gate),
+                expected_arrival=allocation.scheduled_arrival,
+            )
+            message = create_gate_assignment_message(
+                airport_id=self.agent_id,
+                pilot_id=allocation.flight_id,
+                assignment=assignment,
+            )
+            await self.send_message(message)
+
+            return True
+        else:
+            logger.warning(
+                f"Unable to reassign {allocation.callsign} - no alternative gates available"
+            )
+            return False
+
     async def _execute_runway_change(self, action: Action) -> ActionResult:
         """Execute runway configuration change."""
         params = action.parameters
@@ -1033,7 +1109,8 @@ class AirportAgent(Agent[AirportState]):
                                 f"Gate conflict detected at {gate_id}: "
                                 f"{flight.callsign} delayed arrival conflicts with {other_alloc.callsign}"
                             )
-                            # TODO: Implement gate reassignment
+                            # Reassign the other flight to a different gate
+                            await self._reassign_gate(other_alloc)
 
     # -------------------------------------------------------------------------
     # Public Interface

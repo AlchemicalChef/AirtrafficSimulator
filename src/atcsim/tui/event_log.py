@@ -278,3 +278,10 @@ class SimulationEventAdapter:
     def on_system_event(self, message: str, severity: str = "INFO") -> None:
         """Handle a system event."""
         self.event_log.add_event(message, "SYSTEM", severity)
+
+    def on_gate_reassignment(
+        self, callsign: str, old_gate: str, new_gate: str, airport: str
+    ) -> None:
+        """Handle a gate reassignment event."""
+        message = f"Gate change {old_gate}→{new_gate} at {airport}"
+        self.event_log.add_flight_event(message, callsign, "INFO")

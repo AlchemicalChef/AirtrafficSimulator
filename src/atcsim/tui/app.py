@@ -77,6 +77,8 @@ if TYPE_CHECKING:
     from atcsim.core.simulation_manager import SimulationManager
     from atcsim.agents.controller.core import ControllerAgent
     from atcsim.agents.crew_scheduling import CrewScheduler
+    from atcsim.agents.airport import AirportAgent
+    from atcsim.data.pipelines.weather import WeatherCache
     from atcsim.demo.event_scheduler import DemoEventScheduler
     from atcsim.demo.validation_collector import ValidationCollector
     from atcsim.demo.ground_demo import DemoTurnaroundManager
@@ -417,6 +419,30 @@ class ATCSimTUI:
                 ))
             data.braking_action = getattr(self.atis_enhancer, 'braking_action', 'GOOD')
             data.pirep_count = len(getattr(self.atis_enhancer, 'pireps', []))
+
+        # Weather Cache with location-filtered PIREPs
+        if hasattr(self, 'weather_cache') and self.weather_cache is not None:
+            # Get radar view center position for filtering
+            center_lat = self.radar_config.center_lat
+            center_lon = self.radar_config.center_lon
+            radius_nm = min(self.radar_config.range_nm, 150)  # Cap at 150nm
+
+            # Get location-filtered PIREPs
+            filtered_pireps = self.weather_cache.get_pireps(
+                lat=center_lat, lon=center_lon, radius_nm=radius_nm
+            )
+            data.pirep_count = len(filtered_pireps)
+
+            # Extract PIREP details for display
+            for pirep in filtered_pireps[:5]:
+                turb = pirep.turbulence_intensity.name if pirep.turbulence_intensity else "NONE"
+                icing = pirep.icing_intensity.name if pirep.icing_intensity else "NONE"
+                data.nearby_pireps.append((
+                    pirep.location or "UNK",
+                    pirep.altitude_ft or 0,
+                    turb,
+                    icing,
+                ))
 
         # Pilot Procedure Violations
         if hasattr(self, 'pilot_procedure_enforcer') and self.pilot_procedure_enforcer is not None:
@@ -1153,6 +1179,26 @@ class ATCSimTUI:
             self._radar_view_index = index
             self.radar_config = RADAR_CONFIGS[index]
             self.radar_scope = RadarScope(self.radar_config, console=self.console)
+
+    def register_airport_agent(self, airport_agent: "AirportAgent") -> None:
+        """
+        Register an airport agent for event integration.
+
+        Connects gate reassignment events to the TUI event log.
+
+        Args:
+            airport_agent: The AirportAgent to register
+        """
+        airport_agent.on_gate_reassignment(self.event_adapter.on_gate_reassignment)
+
+    def set_weather_cache(self, weather_cache: "WeatherCache") -> None:
+        """
+        Set the weather cache for location-filtered PIREP display.
+
+        Args:
+            weather_cache: WeatherCache instance with PIREP data
+        """
+        self.weather_cache = weather_cache
 
     def _start_keyboard_listener(self) -> None:
         """Start background thread for keyboard input."""

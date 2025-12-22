@@ -1722,6 +1722,8 @@ class ComplianceOpsData:
     active_weather_alerts: list[tuple[str, str]] = None  # (runway, alert_type)
     braking_action: str = "GOOD"
     pirep_count: int = 0
+    # Nearby PIREPs: (location, altitude_ft, turbulence, icing)
+    nearby_pireps: list[tuple[str, int, str, str]] = None
 
     # Pilot Procedures (V-speeds, gear, flaps)
     speed_violations: int = 0
@@ -1743,6 +1745,8 @@ class ComplianceOpsData:
             self.gate_violations = []
         if self.active_weather_alerts is None:
             self.active_weather_alerts = []
+        if self.nearby_pireps is None:
+            self.nearby_pireps = []
 
 
 # =============================================================================
@@ -2054,6 +2058,21 @@ def create_compliance_ops_panel(
         text.append("Braking: ", style="bold")
         ba_color = "yellow" if ops_data.braking_action in ("MEDIUM", "FAIR") else "red"
         text.append(f"{ops_data.braking_action}\n", style=ba_color)
+
+    # Nearby PIREPs (location-filtered)
+    if ops_data.nearby_pireps:
+        text.append("PIREPs Nearby\n", style="bold green")
+        for loc, alt, turb, icing in ops_data.nearby_pireps[:3]:
+            text.append(f"  {loc} FL{alt // 100:03d}", style="cyan")
+            if turb and turb != "NONE":
+                turb_color = "red" if turb in ("SEVERE", "EXTREME") else "yellow"
+                text.append(f" TB:{turb}", style=turb_color)
+            if icing and icing != "NONE":
+                ice_color = "red" if icing in ("SEVERE", "HEAVY") else "yellow"
+                text.append(f" IC:{icing}", style=ice_color)
+            text.append("\n")
+    elif ops_data.pirep_count > 0:
+        text.append(f"PIREPs: {ops_data.pirep_count} active\n", style="dim")
 
     # Pilot Violations (RED)
     total_violations = ops_data.speed_violations + ops_data.configuration_violations
