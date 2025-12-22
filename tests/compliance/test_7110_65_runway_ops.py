@@ -31,7 +31,6 @@ class Test7110_65_LUAW_Constants:
         assert LUAW_TIME_LIMIT_SEC == 90, "LUAW time limit must be 90 seconds"
 
 
-@pytest.mark.xfail(reason="LUAW methods not yet implemented in DepartureSequencer")
 class Test7110_65_LUAW:
     """Tests for Line Up And Wait procedures."""
 

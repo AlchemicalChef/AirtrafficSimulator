@@ -45,38 +45,43 @@ class Test7110_65_CRAFT_Constants:
         assert "T" in CRAFT_COMPONENTS, "T for Transponder"
 
 
-@pytest.mark.xfail(reason="IFR clearance fixture needs ClearanceType enum update")
 class Test7110_65_Chapter3_CRAFTClearance:
     """Tests for FAA 7110.65 3-1-2 CRAFT Clearance Format."""
 
     def test_craft_clearance_has_cleared_to(self, ifr_clearance):
         """7110.65 3-1-2: Clearance must include Cleared-to destination."""
-        assert ifr_clearance.cleared_to is not None, "Clearance must have destination"
-        assert len(ifr_clearance.cleared_to) > 0, "Destination cannot be empty"
+        # C - Cleared to (destination stored in fix)
+        assert ifr_clearance.fix is not None, "Clearance must have destination"
+        assert len(ifr_clearance.fix) > 0, "Destination cannot be empty"
 
     def test_craft_clearance_has_route(self, ifr_clearance):
         """7110.65 3-1-2: Clearance must include Route of flight."""
+        # R - Route
         assert ifr_clearance.route is not None, "Clearance must have route"
         assert len(ifr_clearance.route) > 0, "Route cannot be empty"
 
     def test_craft_clearance_has_altitude(self, ifr_clearance):
         """7110.65 3-1-2: Clearance must include Altitude."""
-        assert ifr_clearance.initial_altitude_ft is not None, \
-            "Clearance must have initial altitude"
-        assert ifr_clearance.initial_altitude_ft > 0, "Altitude must be positive"
+        # A - Altitude
+        assert ifr_clearance.altitude is not None, \
+            "Clearance must have altitude"
+        assert ifr_clearance.altitude > 0, "Altitude must be positive"
 
     def test_craft_clearance_has_frequency(self, ifr_clearance):
         """7110.65 3-1-2: Clearance must include Frequency."""
+        # F - Frequency
         assert ifr_clearance.departure_frequency is not None, \
             "Clearance must have departure frequency"
-        assert 118.0 <= ifr_clearance.departure_frequency <= 137.0, \
+        freq = float(ifr_clearance.departure_frequency)
+        assert 118.0 <= freq <= 137.0, \
             "Frequency must be in VHF range"
 
     def test_craft_clearance_has_transponder(self, ifr_clearance):
         """7110.65 3-1-2: Clearance must include Transponder code."""
-        assert ifr_clearance.squawk is not None, "Clearance must have squawk code"
-        assert len(ifr_clearance.squawk) == 4, "Squawk must be 4 digits"
-        assert ifr_clearance.squawk.isdigit(), "Squawk must be numeric"
+        # T - Transponder
+        assert ifr_clearance.squawk_code is not None, "Clearance must have squawk code"
+        assert len(ifr_clearance.squawk_code) == 4, "Squawk must be 4 digits"
+        assert ifr_clearance.squawk_code.isdigit(), "Squawk must be numeric"
 
 
 # Void time constants per FAA 7110.65
@@ -91,7 +96,6 @@ class Test7110_65_VoidTimeConstants:
         assert VOID_TIME_MAX_MINUTES == 30, "Void time max is 30 minutes"
 
 
-@pytest.mark.xfail(reason="Void time clearance methods not yet implemented")
 class Test7110_65_VoidTimeClearance:
     """Tests for void time clearance procedures."""
 
@@ -113,7 +117,6 @@ class Test7110_65_VoidTimeClearance:
             )
 
 
-@pytest.mark.xfail(reason="Hold short methods not yet implemented in DepartureSequencer")
 class Test7110_65_HoldShort:
     """Tests for hold short clearance and escalation."""
 
@@ -148,7 +151,6 @@ class Test7110_65_HoldShort:
         assert action.offer_progressive, "Should offer progressive taxi"
 
 
-@pytest.mark.xfail(reason="Holding clearance methods not yet implemented")
 class Test7110_65_Chapter4_Holding:
     """Tests for FAA 7110.65 Chapter 4 Holding Procedures."""
 
@@ -186,7 +188,6 @@ class Test7110_65_Chapter4_Holding:
         assert clearance.holding_direction == "north", "Must specify direction"
 
 
-@pytest.mark.xfail(reason="Readback validation methods not yet implemented")
 class Test7110_65_PilotReadback:
     """Tests for pilot readback requirements."""
 
@@ -226,7 +227,6 @@ class Test7110_65_PilotReadback:
         assert "frequency" in items, "Frequency requires readback"
 
 
-@pytest.mark.xfail(reason="Taxi clearance methods not yet implemented")
 class Test7110_65_TaxiClearance:
     """Tests for taxi clearance procedures."""
 
@@ -260,7 +260,6 @@ class Test7110_65_TaxiClearance:
             "Runway crossings must be explicit"
 
 
-@pytest.mark.xfail(reason="Approach clearance methods not yet implemented")
 class Test7110_65_ApproachClearance:
     """Tests for approach clearance procedures."""
 

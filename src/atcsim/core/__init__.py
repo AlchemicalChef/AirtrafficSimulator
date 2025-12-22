@@ -42,6 +42,12 @@ from atcsim.core.taxi_fuel import (
     TaxiFuelManager,
     create_taxi_fuel_manager,
 )
+from atcsim.core.dispatch_checker import (
+    DispatchBlockReason,
+    DispatchCheckResult,
+    DispatchChecker,
+    create_dispatch_checker,
+)
 # Lazy imports for probabilistic_integration and simulation_manager
 # to avoid circular import with atcsim.atc.tcas_model and atcsim.agents
 def __getattr__(name: str):
@@ -121,6 +127,11 @@ __all__ = [
     "TaxiFuelTracker",
     "TaxiFuelManager",
     "create_taxi_fuel_manager",
+    # Dispatch Checker
+    "DispatchBlockReason",
+    "DispatchCheckResult",
+    "DispatchChecker",
+    "create_dispatch_checker",
     # Simulation Manager
     "SimulationEvent",
     "SimulationManager",

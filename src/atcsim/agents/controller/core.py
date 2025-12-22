@@ -722,6 +722,110 @@ class ControllerAgent(Agent[ControllerState]):
         """Verify pilot's readback of clearance."""
         return self._clearance_manager.verify_readback(callsign, readback_correct)
 
+    def set_clearance_delivery(self, delivery: "ClearanceDelivery") -> None:
+        """Set the clearance delivery system for issuing clearances."""
+        self._clearance_delivery = delivery
+        logger.info(f"{self.position_id}: Clearance delivery configured")
+
+    def issue_holding_clearance(
+        self,
+        callsign: str,
+        fix: str,
+        direction: str,
+        leg_length_min: float,
+        efc_time: datetime,
+        inbound_course: Optional[int] = None,
+    ) -> tuple[Clearance, float]:
+        """
+        Issue holding clearance per FAA 7110.65 4-6-1.
+
+        Args:
+            callsign: Aircraft callsign
+            fix: Holding fix
+            direction: Hold direction (left/right/north/south)
+            leg_length_min: Leg length in minutes
+            efc_time: Expect Further Clearance time
+            inbound_course: Optional inbound course
+
+        Returns:
+            Tuple of (clearance, response_time)
+        """
+        if self._clearance_delivery is None:
+            raise ValueError("ClearanceDelivery not configured")
+
+        clearance = self._clearance_delivery.create_holding_clearance(
+            callsign=callsign,
+            fix=fix,
+            direction=direction,
+            leg_length_min=leg_length_min,
+            efc_time=efc_time,
+            inbound_course=inbound_course,
+        )
+        return self.issue_clearance(callsign, clearance)
+
+    def issue_taxi_clearance(
+        self,
+        callsign: str,
+        runway: str,
+        taxi_route: str,
+        cross_runways: Optional[list[str]] = None,
+    ) -> tuple[Clearance, float]:
+        """
+        Issue taxi clearance per FAA 7110.65 3-7-1.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure/arrival runway
+            taxi_route: Taxi route (e.g., "A B C")
+            cross_runways: Runways cleared to cross
+
+        Returns:
+            Tuple of (clearance, response_time)
+        """
+        if self._clearance_delivery is None:
+            raise ValueError("ClearanceDelivery not configured")
+
+        clearance = self._clearance_delivery.create_taxi_clearance(
+            callsign=callsign,
+            runway=runway,
+            taxi_route=taxi_route,
+            cross_runways=cross_runways,
+        )
+        return self.issue_clearance(callsign, clearance)
+
+    def issue_approach_clearance(
+        self,
+        callsign: str,
+        approach_type: str,
+        runway: str,
+        circle_to: Optional[str] = None,
+        circle_direction: Optional[str] = None,
+    ) -> tuple[Clearance, float]:
+        """
+        Issue approach clearance per FAA 7110.65 4-8-1.
+
+        Args:
+            callsign: Aircraft callsign
+            approach_type: Approach type (ILS, VOR, RNAV, etc.)
+            runway: Approach runway
+            circle_to: Circle-to-land runway (if applicable)
+            circle_direction: Circle direction (left/right)
+
+        Returns:
+            Tuple of (clearance, response_time)
+        """
+        if self._clearance_delivery is None:
+            raise ValueError("ClearanceDelivery not configured")
+
+        clearance = self._clearance_delivery.create_approach_clearance(
+            callsign=callsign,
+            approach_type=approach_type,
+            runway=runway,
+            circle_to=circle_to,
+            circle_direction=circle_direction,
+        )
+        return self.issue_clearance(callsign, clearance)
+
     # =========================================================================
     # CONFLICT HANDLING (delegates to handler)
     # =========================================================================

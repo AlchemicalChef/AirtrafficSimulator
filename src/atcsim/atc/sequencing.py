@@ -2999,6 +2999,9 @@ class DepartureSequencer:
         # Mixed-mode coordinator (Phase 3: 7110.65 3-8-8 departure-arrival coordination)
         self._mixed_mode_coordinator: Optional[MixedModeCoordinator] = None
 
+        # LUAW tracker (7110.65 3-9-4)
+        self._luaw_tracker = LUAWTracker(airport=airport_icao)
+
     def set_mixed_mode_coordinator(
         self,
         coordinator: MixedModeCoordinator,
@@ -3761,6 +3764,246 @@ class DepartureSequencer:
             "by_runway": by_runway,
             "ground_stop": self._ground_stop,
         }
+
+    # =========================================================================
+    # Hold Short Escalation per FAA 7110.65 3-7-2
+    # =========================================================================
+
+    def issue_hold_short(
+        self,
+        callsign: str,
+        runway: str,
+        repeat: bool = False,
+    ) -> str:
+        """
+        Issue hold short instruction per FAA 7110.65 3-7-2.
+
+        Per 7110.65 3-7-2:
+        - Initial instruction: Standard hold short phraseology
+        - Repeat instruction: Emphasized with additional verification
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to hold short of
+            repeat: Whether this is a repeat instruction
+
+        Returns:
+            Hold short phraseology
+        """
+        # Track hold short instructions for escalation
+        if not hasattr(self, '_hold_short_counts'):
+            self._hold_short_counts: dict[str, int] = {}
+
+        if callsign not in self._hold_short_counts:
+            self._hold_short_counts[callsign] = 0
+
+        self._hold_short_counts[callsign] += 1
+        count = self._hold_short_counts[callsign]
+
+        if count == 1 and not repeat:
+            # First instruction - standard phraseology
+            phraseology = f"{callsign}, HOLD SHORT OF RUNWAY {runway}"
+        elif count == 2 or repeat:
+            # Second instruction - emphasized
+            phraseology = (
+                f"{callsign}, HOLD SHORT OF RUNWAY {runway}, "
+                f"READ BACK HOLD SHORT INSTRUCTIONS"
+            )
+        else:
+            # Third or more - progressive taxi offered
+            phraseology = (
+                f"{callsign}, ATTENTION, HOLD SHORT OF RUNWAY {runway}, "
+                f"ACKNOWLEDGE"
+            )
+
+        logger.info(f"7110.65 3-7-2: {phraseology}")
+        return phraseology
+
+    def escalate_hold_short(self, callsign: str) -> "HoldShortEscalationAction":
+        """
+        Escalate hold short situation per FAA 7110.65 3-7-2.
+
+        After repeated hold short instructions without proper compliance,
+        escalate to offer progressive taxi and notify supervisor.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            HoldShortEscalationAction with escalation details
+        """
+        if not hasattr(self, '_hold_short_counts'):
+            self._hold_short_counts = {}
+
+        count = self._hold_short_counts.get(callsign, 0)
+
+        # After 2 issued hold shorts, escalating means we're at level 3
+        # Level 1: Initial instruction (count=1)
+        # Level 2: Emphasized instruction (count=2)
+        # Level 3: Progressive/supervisor (escalating after 2)
+        action = HoldShortEscalationAction(
+            callsign=callsign,
+            level=min(count + 1, 3),  # Escalating adds a level
+            offer_progressive=count >= 2,
+            notify_supervisor=count >= 2,
+        )
+
+        if action.notify_supervisor:
+            logger.warning(
+                f"7110.65 3-7-2: Hold short escalation for {callsign} - "
+                f"supervisor notification"
+            )
+
+        return action
+
+    def clear_hold_short_escalation(self, callsign: str) -> None:
+        """Clear hold short escalation tracking for an aircraft."""
+        if hasattr(self, '_hold_short_counts') and callsign in self._hold_short_counts:
+            del self._hold_short_counts[callsign]
+
+    # =========================================================================
+    # LUAW (Line Up And Wait) per FAA 7110.65 3-9-4
+    # =========================================================================
+
+    def get_luaw_time_limit(self) -> int:
+        """
+        Get LUAW time limit per FAA 7110.65 3-9-4.
+
+        Returns:
+            Maximum LUAW time in seconds (90)
+        """
+        return int(LUAWStatus.MAX_LUAW_SECONDS)
+
+    def issue_luaw(
+        self,
+        callsign: str,
+        runway: str,
+        traffic_on_final: Optional[str] = None,
+    ) -> str:
+        """
+        Issue Line Up And Wait instruction per FAA 7110.65 3-9-4.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to line up on
+            traffic_on_final: Optional traffic on final to advise
+
+        Returns:
+            LUAW phraseology string
+        """
+        # Track in LUAW tracker
+        self._luaw_tracker.issue_luaw(
+            callsign=callsign,
+            runway=runway,
+            traffic_callsign=traffic_on_final,
+            traffic_position="final" if traffic_on_final else None,
+        )
+
+        # Build phraseology
+        if traffic_on_final:
+            return (
+                f"{callsign}, runway {runway}, line up and wait, "
+                f"traffic {traffic_on_final} on final"
+            )
+        else:
+            return f"{callsign}, runway {runway}, line up and wait"
+
+    def check_luaw_allowed(
+        self,
+        runway: str,
+        time_of_day: str = "day",
+        runway_lights_operational: bool = True,
+    ) -> bool:
+        """
+        Check if LUAW is allowed per FAA 7110.65 3-9-4.
+
+        Args:
+            runway: Runway identifier
+            time_of_day: "day" or "night"
+            runway_lights_operational: Whether runway lights are working
+
+        Returns:
+            True if LUAW is allowed
+        """
+        # Per 7110.65 3-9-4(c)(3): At night, runway lights must be operational
+        if time_of_day == "night" and not runway_lights_operational:
+            return False
+
+        return True
+
+    def get_luaw_elapsed_time(self, callsign: str) -> float:
+        """
+        Get elapsed time for an aircraft in LUAW.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            Elapsed time in seconds, or 0 if not in LUAW
+        """
+        for runway, status in self._luaw_tracker.active_luaw.items():
+            if status.callsign == callsign:
+                return status.wait_time_seconds
+        return 0.0
+
+    def check_luaw_timeout(self, callsign: str) -> Optional[str]:
+        """
+        Check if LUAW timeout action is needed per 7110.65 3-9-4.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            "cancel" if should cancel, "takeoff" if should clear for takeoff,
+            None if no action needed yet
+        """
+        elapsed = self.get_luaw_elapsed_time(callsign)
+        if elapsed > LUAWStatus.MAX_LUAW_SECONDS:
+            # Timeout - must take action
+            return "cancel"  # Conservative - cancel LUAW
+        elif elapsed > LUAWStatus.MAX_LUAW_SECONDS - 10:
+            # Critical - should clear soon
+            return "takeoff"
+        return None
+
+    def clear_luaw_for_takeoff(self, callsign: str, runway: str) -> Optional[float]:
+        """
+        Clear aircraft for takeoff (ends LUAW).
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway
+
+        Returns:
+            Wait time in seconds, or None if not in LUAW
+        """
+        return self._luaw_tracker.clear_for_takeoff(runway, callsign)
+
+    def cancel_luaw(self, runway: str) -> Optional[LUAWStatus]:
+        """
+        Cancel LUAW for a runway.
+
+        Args:
+            runway: Runway identifier
+
+        Returns:
+            Cancelled LUAWStatus or None
+        """
+        return self._luaw_tracker.cancel_luaw(runway)
+
+    def get_luaw_status(self, runway: str) -> Optional[LUAWStatus]:
+        """Get LUAW status for a runway."""
+        return self._luaw_tracker.get_luaw_status(runway)
+
+
+@dataclass
+class HoldShortEscalationAction:
+    """Result of hold short escalation per FAA 7110.65 3-7-2."""
+
+    callsign: str
+    level: int = 1  # 1=first, 2=emphasized, 3=progressive/supervisor
+    offer_progressive: bool = False
+    notify_supervisor: bool = False
 
 
 class FlowManager:

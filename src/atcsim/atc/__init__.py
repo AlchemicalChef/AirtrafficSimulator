@@ -235,6 +235,42 @@ from atcsim.atc.fuel_emergency import (
     FuelEmergencyHandler,
     create_fuel_emergency_handler,
 )
+from atcsim.atc.craft_clearance import (
+    CRAFT_COMPONENTS,
+    CRAFTValidationError,
+    CRAFTClearance,
+    ClearanceReadback,
+    CRAFTClearanceValidator,
+    create_craft_validator,
+    validate_craft_clearance,
+)
+from atcsim.atc.runway_crossing import (
+    RunwayCrossingStatus,
+    ConflictType,
+    CrossingConflict,
+    RunwayCrossingRequest,
+    RunwayCrossingClearance,
+    RunwayCrossingManager,
+    create_runway_crossing_manager,
+)
+from atcsim.atc.pilot_readback import (
+    ReadbackElement,
+    ReadbackError,
+    ReadbackRequirement,
+    ReadbackResult,
+    IssuedInstruction,
+    PilotReadbackValidator,
+    create_readback_validator,
+    requires_readback,
+)
+from atcsim.atc.congestion_monitor import (
+    CongestionLevel,
+    RunwayCongestion,
+    AirportCongestion,
+    NetworkCongestion,
+    CongestionMonitor,
+    create_congestion_monitor,
+)
 
 __all__ = [
     # ATIS
@@ -446,4 +482,36 @@ __all__ = [
     "FuelEmergencyResponse",
     "FuelEmergencyHandler",
     "create_fuel_emergency_handler",
+    # CRAFT Clearance
+    "CRAFT_COMPONENTS",
+    "CRAFTValidationError",
+    "CRAFTClearance",
+    "ClearanceReadback",
+    "CRAFTClearanceValidator",
+    "create_craft_validator",
+    "validate_craft_clearance",
+    # Runway Crossing
+    "RunwayCrossingStatus",
+    "ConflictType",
+    "CrossingConflict",
+    "RunwayCrossingRequest",
+    "RunwayCrossingClearance",
+    "RunwayCrossingManager",
+    "create_runway_crossing_manager",
+    # Pilot Readback
+    "ReadbackElement",
+    "ReadbackError",
+    "ReadbackRequirement",
+    "ReadbackResult",
+    "IssuedInstruction",
+    "PilotReadbackValidator",
+    "create_readback_validator",
+    "requires_readback",
+    # Congestion Monitor
+    "CongestionLevel",
+    "RunwayCongestion",
+    "AirportCongestion",
+    "NetworkCongestion",
+    "CongestionMonitor",
+    "create_congestion_monitor",
 ]

@@ -931,6 +931,181 @@ def create_arrival_panel(
 
 
 # =============================================================================
+# CONGESTION STATUS PANEL (FAA 7110.65 5-4)
+# =============================================================================
+
+
+@dataclass
+class CongestionStatusData:
+    """Data for congestion monitoring panel.
+
+    Per FAA 7110.65 Chapter 5-4 Traffic Management.
+    """
+
+    # Airport congestion (icao, level, utilization%, queue_depth, delay_min)
+    airports: list[tuple[str, str, float, int, float]] = None
+
+    # Runway congestion (runway, dep_queue, arr_queue, utilization%)
+    runways: list[tuple[str, int, int, float]] = None
+
+    # Network metrics
+    total_airborne: int = 0
+    total_ground: int = 0
+    total_holding: int = 0
+    airports_at_capacity: int = 0
+    airports_ground_stopped: int = 0
+
+    # Flow control status
+    ground_stops: list[tuple[str, str]] = None  # (icao, reason)
+    gdp_active: list[tuple[str, int]] = None  # (icao, delay_minutes)
+    mit_active: list[tuple[str, str, int]] = None  # (origin, dest, miles)
+
+    # Delay metrics
+    system_avg_delay_min: float = 0.0
+    most_congested: Optional[str] = None
+
+    def __post_init__(self):
+        if self.airports is None:
+            self.airports = []
+        if self.runways is None:
+            self.runways = []
+        if self.ground_stops is None:
+            self.ground_stops = []
+        if self.gdp_active is None:
+            self.gdp_active = []
+        if self.mit_active is None:
+            self.mit_active = []
+
+
+def create_congestion_panel(
+    congestion_data: Optional[CongestionStatusData] = None,
+) -> Panel:
+    """Create congestion monitoring panel.
+
+    Displays:
+    - Airport congestion levels with queue depths
+    - Runway utilization and queues
+    - Active flow control programs (GS, GDP, MIT)
+    - Network-wide metrics
+    - System delay trends
+
+    Per FAA 7110.65 5-4 Traffic Management.
+
+    Args:
+        congestion_data: Optional CongestionStatusData with current status
+
+    Returns:
+        Rich Panel with congestion monitoring status
+    """
+    text = Text()
+
+    if congestion_data:
+        # Ground stops (highest priority)
+        if congestion_data.ground_stops:
+            text.append("GROUND STOP\n", style="bold red blink")
+            for icao, reason in congestion_data.ground_stops[:3]:
+                text.append(f"  {icao}: ", style="red")
+                text.append(f"{reason}\n", style="white")
+            text.append("\n")
+
+        # GDP active
+        if congestion_data.gdp_active:
+            text.append("GDP ACTIVE ", style="bold yellow")
+            text.append(f"({len(congestion_data.gdp_active)})\n", style="yellow")
+            for icao, delay_min in congestion_data.gdp_active[:3]:
+                text.append(f"  {icao}: ", style="yellow")
+                text.append(f"+{delay_min}min\n", style="white")
+            text.append("\n")
+
+        # Miles-in-trail
+        if congestion_data.mit_active:
+            text.append("MIT ", style="bold cyan")
+            text.append(f"({len(congestion_data.mit_active)})\n", style="cyan")
+            for origin, dest, miles in congestion_data.mit_active[:2]:
+                text.append(f"  {origin}→{dest}: ", style="cyan")
+                text.append(f"{miles}mi\n", style="white")
+            text.append("\n")
+
+        # Airport congestion levels
+        if congestion_data.airports:
+            text.append("AIRPORT STATUS\n", style="bold")
+            for icao, level, util, queue, delay in congestion_data.airports[:4]:
+                # Color based on level
+                level_colors = {
+                    "GREEN": "green",
+                    "YELLOW": "yellow",
+                    "ORANGE": "bright_yellow",
+                    "RED": "red",
+                    "GROUND_STOP": "red blink",
+                }
+                color = level_colors.get(level, "white")
+
+                text.append(f"  {icao} ", style="white")
+                text.append(f"[{level[:3]}] ", style=color)
+                text.append(f"{util:.0f}% ", style=color)
+
+                # Queue indicator
+                if queue > 0:
+                    q_color = "green" if queue < 5 else "yellow" if queue < 10 else "red"
+                    text.append(f"Q:{queue} ", style=q_color)
+
+                # Delay indicator
+                if delay > 0:
+                    d_color = "green" if delay < 10 else "yellow" if delay < 30 else "red"
+                    text.append(f"+{delay:.0f}m", style=d_color)
+                text.append("\n")
+            text.append("\n")
+
+        # Runway queues
+        if congestion_data.runways:
+            text.append("RUNWAY QUEUES\n", style="bold dim")
+            for runway, dep_q, arr_q, util in congestion_data.runways[:4]:
+                text.append(f"  {runway}: ", style="cyan")
+                text.append(f"D:{dep_q} ", style="green" if dep_q < 3 else "yellow" if dep_q < 6 else "red")
+                text.append(f"A:{arr_q} ", style="blue" if arr_q < 3 else "yellow" if arr_q < 6 else "red")
+                util_color = "green" if util < 70 else "yellow" if util < 90 else "red"
+                text.append(f"({util:.0f}%)\n", style=util_color)
+            text.append("\n")
+
+        # Network summary
+        text.append("─" * 28 + "\n", style="dim")
+        text.append("Network: ", style="bold dim")
+        text.append(f"Air:{congestion_data.total_airborne} ", style="cyan")
+        text.append(f"Gnd:{congestion_data.total_ground} ", style="green")
+        if congestion_data.total_holding > 0:
+            text.append(f"Hold:{congestion_data.total_holding} ", style="yellow")
+        text.append("\n")
+
+        # Capacity status
+        if congestion_data.airports_at_capacity > 0 or congestion_data.airports_ground_stopped > 0:
+            text.append("Capacity: ", style="bold dim")
+            if congestion_data.airports_ground_stopped > 0:
+                text.append(f"{congestion_data.airports_ground_stopped} GS ", style="red")
+            if congestion_data.airports_at_capacity > 0:
+                text.append(f"{congestion_data.airports_at_capacity} @cap", style="yellow")
+            text.append("\n")
+
+        # System delay
+        if congestion_data.system_avg_delay_min > 0:
+            delay_color = "green" if congestion_data.system_avg_delay_min < 10 else "yellow" if congestion_data.system_avg_delay_min < 30 else "red"
+            text.append("Sys Delay: ", style="dim")
+            text.append(f"{congestion_data.system_avg_delay_min:.0f}min avg\n", style=delay_color)
+
+    else:
+        text.append("CONGESTION MONITOR\n", style="bold cyan")
+        text.append("System nominal\n", style="dim green")
+        text.append("No flow control active\n", style="dim")
+
+    return Panel(
+        text,
+        title="Congestion (5-4)",
+        border_style="magenta",
+        padding=(0, 1),
+        expand=True,
+    )
+
+
+# =============================================================================
 # METRICS BAR
 # =============================================================================
 

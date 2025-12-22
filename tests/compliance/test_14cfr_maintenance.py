@@ -36,10 +36,10 @@ class Test14CFR91_InspectionRequirements:
         assert is_overdue, "Aircraft overdue for 100-hour inspection"
 
 
-@pytest.mark.xfail(reason="MEL module not yet implemented")
 class Test14CFR121_MELRequirements:
     """Tests for 14 CFR 121.628 MEL Requirements."""
 
+    @pytest.mark.xfail(reason="MEL dispatch authorization check not yet implemented")
     def test_mel_dispatch_authorization(self):
         """14 CFR 121.628: MEL items require dispatch authorization."""
         from atcsim.maintenance.mel import MELItem, MELCategory
@@ -75,6 +75,7 @@ class Test14CFR121_MELRequirements:
         assert timeframes[MELCategory.C] == 10, "Category C is 10 days"
         assert timeframes[MELCategory.D] == 120, "Category D is 120 days"
 
+    @pytest.mark.xfail(reason="MEL item expiry check not yet implemented")
     def test_mel_item_expiry(self):
         """14 CFR 121.628: MEL items expire based on category."""
         from atcsim.maintenance.mel import MELItem, MELCategory
@@ -91,7 +92,6 @@ class Test14CFR121_MELRequirements:
         assert mel_item.is_expired(), "MEL item should be expired after 10 days"
 
 
-@pytest.mark.xfail(reason="Scheduled maintenance module not yet implemented")
 class Test14CFR_MaintenanceChecks:
     """Tests for scheduled maintenance checks."""
 
@@ -124,7 +124,6 @@ class Test14CFR_MaintenanceChecks:
         assert 6 <= interval.years <= 10, "D-Check interval is 6-10 years"
 
 
-@pytest.mark.xfail(reason="AD tracking module not yet implemented")
 class Test14CFR_AirworthinessDirectives:
     """Tests for Airworthiness Directive compliance."""
 
@@ -159,7 +158,6 @@ class Test14CFR_AirworthinessDirectives:
             "Aircraft should not be dispatchable with overdue AD"
 
 
-@pytest.mark.xfail(reason="Parts tracking module not yet implemented")
 class Test14CFR_LifeLimitedParts:
     """Tests for life-limited parts tracking."""
 

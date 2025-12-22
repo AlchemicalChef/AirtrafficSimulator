@@ -170,23 +170,30 @@ def departure_sequencer() -> DepartureSequencer:
 @pytest.fixture
 def clearance_delivery() -> ClearanceDelivery:
     """Create a clearance delivery system."""
-    return ClearanceDelivery(airport_icao="KJFK")
+    return ClearanceDelivery(facility="KJFK")
 
 
 @pytest.fixture
 def ifr_clearance() -> Clearance:
-    """Create a standard IFR clearance."""
+    """Create a standard IFR clearance with all CRAFT components.
+
+    CRAFT = Cleared-to, Route, Altitude, Frequency, Transponder
+    """
     return Clearance(
-        clearance_type=ClearanceType.IFR,
-        cleared_to="KLAX",
-        departure_procedure="DEEZZ5",
-        initial_altitude_ft=5000,
-        expect_altitude_ft=37000,
-        departure_frequency=135.9,
-        squawk="4521",
-        route="DEEZZ5 MERIT J584 GRAMM",
-        void_time=None,
-        release_time=None,
+        clearance_type=ClearanceType.IFR_CLEARANCE,
+        aircraft_callsign="AAL123",
+        issued_by="KJFK_CLR",
+        # C - Cleared to (stored in fix for destination)
+        fix="KLAX",
+        # R - Route
+        route=["DEEZZ5", "MERIT", "J584", "GRAMM"],
+        # A - Altitude (initial)
+        altitude=5000,
+        # F - Frequency
+        departure_frequency="135.9",
+        frequency="121.9",
+        # T - Transponder
+        squawk_code="4521",
     )
 
 
