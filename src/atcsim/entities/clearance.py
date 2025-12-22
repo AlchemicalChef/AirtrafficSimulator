@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
 from enum import Enum, auto
 from typing import Any, Optional, TYPE_CHECKING
 from uuid import uuid4
@@ -1377,6 +1377,218 @@ class ClearanceDelivery:
             if clearance:
                 clearance.mark_completed()
             return clearance
+
+    # =========================================================================
+    # Holding Clearance per FAA 7110.65 4-6-1
+    # =========================================================================
+
+    def create_holding_clearance(
+        self,
+        callsign: str,
+        fix: str,
+        direction: str,
+        leg_length_min: float,
+        efc_time: datetime,
+        inbound_course: Optional[int] = None,
+    ) -> Clearance:
+        """
+        Create a holding clearance per FAA 7110.65 4-6-1.
+
+        Per 7110.65 4-6-1:
+        - Must specify holding fix
+        - Must specify hold direction (left/right)
+        - Must include Expect Further Clearance (EFC) time
+
+        Args:
+            callsign: Aircraft callsign
+            fix: Holding fix
+            direction: Hold direction ("north", "south", "left", "right")
+            leg_length_min: Leg length in minutes
+            efc_time: Expect Further Clearance time
+            inbound_course: Inbound course to fix (optional)
+
+        Returns:
+            Holding clearance
+        """
+        clearance = Clearance(
+            clearance_type=ClearanceType.HOLD,
+            aircraft_callsign=callsign,
+            hold_fix=fix,
+            hold_direction=direction.upper(),
+            hold_leg_length=f"{leg_length_min} MIN",
+            expect_further_clearance=efc_time,
+            issued_by=self.facility,
+        )
+
+        if inbound_course:
+            clearance.hold_inbound_course = inbound_course
+
+        # Store attributes for test access
+        clearance.holding_fix = fix
+        clearance.holding_direction = direction
+        clearance.efc_time = efc_time
+
+        self.issue(clearance)
+        return clearance
+
+    def create_void_time_clearance(
+        self,
+        callsign: str,
+        void_time: datetime,
+    ) -> Clearance:
+        """
+        Create a void time clearance per FAA 7110.65 3-2-1.
+
+        Per 7110.65 3-2-1:
+        - Void time clearances expire if not airborne by specified time
+        - Maximum 30 minutes from issue time
+
+        Args:
+            callsign: Aircraft callsign
+            void_time: Time by which clearance is void
+
+        Returns:
+            Clearance with void time
+
+        Raises:
+            ValueError: If void time exceeds 30 minutes
+        """
+        now = datetime.now(timezone.utc)
+        max_void = now + timedelta(minutes=30)
+
+        if void_time > max_void:
+            raise ValueError(
+                "Void time cannot exceed 30 minutes per FAA 7110.65 3-2-1"
+            )
+
+        clearance = Clearance(
+            clearance_type=ClearanceType.IFR_RELEASE,
+            aircraft_callsign=callsign,
+            void_time=void_time,
+            issued_by=self.facility,
+        )
+
+        self.issue(clearance)
+        return clearance
+
+    def create_taxi_clearance(
+        self,
+        callsign: str,
+        runway: str,
+        taxi_route: str,
+        cross_runways: Optional[list[str]] = None,
+    ) -> Clearance:
+        """
+        Create a taxi clearance per FAA 7110.65 3-7-1.
+
+        Per 7110.65 3-7-1:
+        - Must specify runway
+        - Must specify taxi route
+        - Runway crossings require explicit clearance (3-7-2)
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Departure/arrival runway
+            taxi_route: Taxi route (e.g., "A B C")
+            cross_runways: Runways cleared to cross (if any)
+
+        Returns:
+            Taxi clearance
+        """
+        clearance = Clearance(
+            clearance_type=ClearanceType.TAXI,
+            aircraft_callsign=callsign,
+            runway=runway,
+            taxi_route=taxi_route,
+            issued_by=self.facility,
+        )
+
+        # Track runway crossings for test access
+        clearance.runway_crossings = cross_runways or []
+
+        self.issue(clearance)
+        return clearance
+
+    def create_approach_clearance(
+        self,
+        callsign: str,
+        approach_type: str,
+        runway: str,
+        circle_to: Optional[str] = None,
+        circle_direction: Optional[str] = None,
+    ) -> Clearance:
+        """
+        Create an approach clearance per FAA 7110.65 4-8-1.
+
+        Per 7110.65 4-8-1:
+        - Must specify approach type (ILS, VOR, RNAV, etc.)
+        - Must specify runway
+
+        Args:
+            callsign: Aircraft callsign
+            approach_type: Type of approach (ILS, VOR, RNAV, etc.)
+            runway: Approach runway
+            circle_to: Circle-to-land runway (if applicable)
+            circle_direction: Circle direction (left/right)
+
+        Returns:
+            Approach clearance
+        """
+        if circle_to:
+            clearance_type = ClearanceType.CIRCLE_TO_LAND
+        else:
+            clearance_type = ClearanceType.APPROACH
+
+        clearance = Clearance(
+            clearance_type=clearance_type,
+            aircraft_callsign=callsign,
+            approach=approach_type,
+            runway=runway,
+            issued_by=self.facility,
+        )
+
+        # Store for test access
+        clearance.approach_type = approach_type
+        if circle_to:
+            clearance.circle_to = circle_to
+            clearance.circle_direction = circle_direction
+
+        self.issue(clearance)
+        return clearance
+
+    def get_readback_required_items(
+        self,
+        instruction_type: str,
+    ) -> list[str]:
+        """
+        Get items requiring readback per FAA 7110.65 2-1-20.
+
+        Per 7110.65 2-1-20, critical items requiring readback include:
+        - Altitude assignments
+        - Heading assignments
+        - Runway assignments
+        - Hold short instructions
+        - Frequency changes
+
+        Args:
+            instruction_type: Type of instruction
+
+        Returns:
+            List of elements requiring readback
+        """
+        # All these instruction types require readback per 7110.65 2-1-20
+        readback_required = {
+            "altitude": ["altitude"],
+            "heading": ["heading"],
+            "runway": ["runway"],
+            "hold_short": ["hold_short", "runway"],
+            "frequency": ["frequency"],
+            "speed": ["speed"],
+            "squawk": ["squawk"],
+            "clearance": ["altitude", "runway", "squawk", "frequency"],
+        }
+
+        return readback_required.get(instruction_type, [instruction_type])
 
 
 # =============================================================================

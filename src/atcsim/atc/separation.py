@@ -371,10 +371,10 @@ WAKE_SEPARATION_MATRIX = {
 
 # Departure wake turbulence intervals (seconds) per FAA 7110.65 3-9-6/3-9-7
 WAKE_DEPARTURE_INTERVALS = {
-    # Super leading - 2 min (120s) for heavy, 3 min (180s) for smaller
+    # Super leading - 2 min (120s) for Super/Heavy, 3 min (180s) for Large/Small/Light per 7110.65 7-4-4
     (AircraftCategory.SUPER, AircraftCategory.SUPER): 120,   # 2 min - Super still generates wake
     (AircraftCategory.SUPER, AircraftCategory.HEAVY): 120,   # 2 min
-    (AircraftCategory.SUPER, AircraftCategory.LARGE): 120,   # 2 min
+    (AircraftCategory.SUPER, AircraftCategory.LARGE): 180,   # 3 min per 7110.65 7-4-4
     (AircraftCategory.SUPER, AircraftCategory.SMALL): 180,   # 3 min
     (AircraftCategory.SUPER, AircraftCategory.LIGHT): 180,   # 3 min
     # Heavy leading - 2 min (120s) for Heavy/Large, 3 min (180s) for Small/Light per 7110.65 7-4-4

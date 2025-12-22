@@ -36,6 +36,7 @@ from atcsim.tui.panels import (
     create_ground_movement_panel,
     create_fuel_panel,
     create_arrival_panel,
+    create_congestion_panel,
     create_runway_safety_panel,
     create_surveillance_panel,
     create_voice_comm_panel,
@@ -60,6 +61,7 @@ from atcsim.tui.panels import (
     VoiceCommData,
     FuelStatusData,
     GroundMovementData,
+    CongestionStatusData,
     ATISData,
     RunwayConfigData,
     DeicingData,
@@ -786,6 +788,89 @@ class ATCSimTUI:
             total_aircraft=tracked_count,
         )
 
+    def _collect_congestion_data(self) -> CongestionStatusData:
+        """Collect congestion monitoring data for display.
+
+        Per FAA 7110.65 5-4 Traffic Management.
+
+        Returns:
+            CongestionStatusData with current congestion status
+        """
+        from atcsim.entities.aircraft import FlightPhase
+
+        aircraft_list = self.engine.get_all_aircraft()
+
+        # Count aircraft by state
+        total_airborne = 0
+        total_ground = 0
+        total_holding = 0
+
+        # Track per-airport queues
+        airport_queues: dict[str, dict[str, int]] = {}
+
+        for aircraft in aircraft_list:
+            phase = aircraft.phase
+
+            if phase == FlightPhase.HOLDING:
+                total_holding += 1
+                total_airborne += 1
+            elif phase.is_on_ground:
+                total_ground += 1
+            else:
+                total_airborne += 1
+
+            # Track departures at origin
+            origin = getattr(aircraft, 'origin', None)
+            if origin and phase in (
+                FlightPhase.PREFLIGHT, FlightPhase.PUSHBACK,
+                FlightPhase.TAXI_OUT, FlightPhase.HOLDING_SHORT
+            ):
+                if origin not in airport_queues:
+                    airport_queues[origin] = {'dep': 0, 'arr': 0}
+                airport_queues[origin]['dep'] += 1
+
+            # Track arrivals at destination
+            dest = getattr(aircraft, 'destination', None)
+            if dest and phase in (FlightPhase.APPROACH, FlightPhase.FINAL_APPROACH):
+                if dest not in airport_queues:
+                    airport_queues[dest] = {'dep': 0, 'arr': 0}
+                airport_queues[dest]['arr'] += 1
+
+        # Build airport congestion list
+        airports = []
+        for icao, queues in sorted(airport_queues.items()):
+            total_queue = queues['dep'] + queues['arr']
+            # Estimate utilization based on queue size
+            util = min(100.0, total_queue * 10.0)  # 10% per queued aircraft
+
+            # Determine level
+            if util >= 90:
+                level = "RED"
+            elif util >= 75:
+                level = "ORANGE"
+            elif util >= 50:
+                level = "YELLOW"
+            else:
+                level = "GREEN"
+
+            # Estimate delay (2 min per aircraft in queue)
+            delay = total_queue * 2.0
+
+            airports.append((icao, level, util, total_queue, delay))
+
+        # Sort by utilization (most congested first)
+        airports.sort(key=lambda x: x[2], reverse=True)
+
+        return CongestionStatusData(
+            airports=airports[:4],  # Top 4 most congested
+            total_airborne=total_airborne,
+            total_ground=total_ground,
+            total_holding=total_holding,
+            airports_at_capacity=sum(1 for a in airports if a[1] in ("RED", "ORANGE")),
+            airports_ground_stopped=0,  # Would be set from TFM manager
+            system_avg_delay_min=sum(a[4] for a in airports) / len(airports) if airports else 0.0,
+        )
+
     def _collect_ground_movement_data(self) -> GroundMovementData:
         """Collect ground movement data for display.
 
@@ -1165,9 +1250,15 @@ class ATCSimTUI:
                 Layout(create_ground_movement_panel(self._collect_ground_movement_data()), size=8),
             ])
         elif self._current_page == 2:  # Fuel
+            # Split fuel and congestion side by side
+            fuel_row = Layout(name="fuel_row")
+            fuel_row.split_row(
+                Layout(create_fuel_panel(self._collect_fuel_data()), name="fuel"),
+                Layout(create_congestion_panel(self._collect_congestion_data()), name="congestion"),
+            )
             panels.extend([
-                Layout(create_fuel_panel(self._collect_fuel_data()), size=10),
-                Layout(create_arrival_panel(None), size=12),
+                Layout(fuel_row, size=12),
+                Layout(create_arrival_panel(None), size=10),
                 Layout(create_faa_compliance_panel(self.validation), size=8),
             ])
         elif self._current_page == 3:  # Safety

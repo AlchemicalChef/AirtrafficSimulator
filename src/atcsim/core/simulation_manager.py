@@ -35,6 +35,11 @@ from atcsim.atc.geometric_cd import (
 from atcsim.atc.safety_alerts import SafetyAlert, AlertType, AlertSeverity
 from atcsim.entities.aircraft import Aircraft, FlightPhase, Position3D
 from atcsim.entities.clearance import ClearanceDelivery, Clearance, ClearanceType
+from atcsim.core.dispatch_checker import (
+    DispatchChecker,
+    DispatchCheckResult,
+    create_dispatch_checker,
+)
 import math
 
 if TYPE_CHECKING:
@@ -42,6 +47,8 @@ if TYPE_CHECKING:
     from atcsim.agents.integration import FacilityController
     from atcsim.agents.crew_scheduling import CrewScheduler
     from atcsim.demo.arrival_scheduler import ArrivalScheduler
+    from atcsim.maintenance.ad_tracking import ADTracker
+    from atcsim.maintenance.parts import PartsTracker
 
 logger = logging.getLogger(__name__)
 
@@ -86,6 +93,7 @@ class SimulationManager:
         arrival_scheduler: Optional["ArrivalScheduler"] = None,
         progression_config: Optional[ProgressionConfig] = None,
         behavior_config: Optional[ProactiveBehaviorConfig] = None,
+        dispatch_checker: Optional[DispatchChecker] = None,
     ):
         """
         Initialize the simulation manager.
@@ -97,6 +105,7 @@ class SimulationManager:
             arrival_scheduler: Optional arrival scheduler for staggered arrivals
             progression_config: Flight progression configuration
             behavior_config: Proactive behavior configuration
+            dispatch_checker: Optional dispatch checker for maintenance compliance
         """
         self.engine = engine
         self.facility_controllers = facility_controllers or []
@@ -107,6 +116,9 @@ class SimulationManager:
         self.progression = FlightProgressionManager(config=progression_config)
         self.proactive = ProactivePilotManager(config=behavior_config)
         self.conflict_detector = GeometricConflictDetector(is_terminal=True)
+
+        # Dispatch checker for maintenance compliance (per 14 CFR 121.363)
+        self.dispatch_checker = dispatch_checker or create_dispatch_checker()
 
         # Create clearance delivery system and connect to flight progression
         self.clearance_delivery = ClearanceDelivery(facility="N90")
@@ -121,6 +133,7 @@ class SimulationManager:
         self._requests_generated = 0
         self._conflicts_detected = 0
         self._clearances_issued = 0
+        self._dispatch_blocks = 0  # Aircraft blocked from dispatch due to maintenance
 
         # Callbacks
         self.on_event: Optional[Callable[[SimulationEvent], None]] = None
@@ -165,6 +178,51 @@ class SimulationManager:
                     self._controller_lookup[facility]["GC"] = fc
                 elif "_TWR" in pos_id:
                     self._controller_lookup[facility]["TWR"] = fc
+
+    def configure_maintenance_tracking(
+        self,
+        ad_tracker: Optional["ADTracker"] = None,
+        parts_tracker: Optional["PartsTracker"] = None,
+    ) -> None:
+        """
+        Configure maintenance tracking for dispatch checks.
+
+        Per 14 CFR 121.363: The certificate holder is responsible for
+        airworthiness of each aircraft it operates.
+
+        Args:
+            ad_tracker: Airworthiness Directive tracker
+            parts_tracker: Life-limited parts tracker
+        """
+        if ad_tracker:
+            self.dispatch_checker.set_ad_tracker(ad_tracker)
+            self._log_event(
+                "MAINTENANCE",
+                None,
+                "AD tracking enabled for dispatch checks",
+            )
+        if parts_tracker:
+            self.dispatch_checker.set_parts_tracker(parts_tracker)
+            self._log_event(
+                "MAINTENANCE",
+                None,
+                "Parts tracking enabled for dispatch checks",
+            )
+
+    def check_dispatch_status(
+        self,
+        aircraft: Aircraft,
+    ) -> DispatchCheckResult:
+        """
+        Check if an aircraft can be dispatched.
+
+        Args:
+            aircraft: Aircraft to check
+
+        Returns:
+            DispatchCheckResult with detailed status
+        """
+        return self.dispatch_checker.check_dispatch(aircraft)
 
     def _determine_nearest_airport(self, aircraft: Aircraft) -> str:
         """Determine the nearest airport for an aircraft based on its position."""
@@ -520,6 +578,7 @@ class SimulationManager:
             "requests_generated": self._requests_generated,
             "conflicts_detected": self._conflicts_detected,
             "clearances_issued": self._clearances_issued,
+            "dispatch_blocks": self._dispatch_blocks,
             "events_logged": len(self._events),
         }
 
@@ -577,6 +636,23 @@ class SimulationManager:
             # (we're bootstrapping the initial state)
 
             if aircraft.phase in GROUND_DEPARTURE_PHASES:
+                # Check dispatch eligibility before issuing departure clearances
+                # Per 14 CFR 121.363: Must verify airworthiness before dispatch
+                dispatch_result = self.dispatch_checker.check_dispatch(aircraft)
+                if not dispatch_result.can_dispatch:
+                    self._dispatch_blocks += 1
+                    self._log_event(
+                        "DISPATCH_BLOCKED",
+                        callsign,
+                        f"Cannot dispatch: {', '.join(dispatch_result.block_details)}",
+                        severity="WARNING",
+                    )
+                    logger.warning(
+                        f"Dispatch blocked for {callsign}: "
+                        f"{dispatch_result.block_details}"
+                    )
+                    continue  # Skip clearance issuance for this aircraft
+
                 # Departing aircraft need: IFR_CLEARANCE, PUSHBACK, TAXI, TAKEOFF
                 clearances_to_issue = [
                     ClearanceType.IFR_CLEARANCE,

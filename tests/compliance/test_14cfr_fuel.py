@@ -30,10 +30,10 @@ from tests.compliance.conftest import (
 )
 
 
-@pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
 class Test14CFR91_167_IFRFuelRequirements:
     """Tests for 14 CFR 91.167 IFR Fuel Requirements."""
 
+    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_ifr_requires_45_min_reserve(self):
         """14 CFR 91.167: IFR requires 45 minutes fuel reserve."""
         monitor = create_tactical_fuel_monitor()
@@ -50,6 +50,7 @@ class Test14CFR91_167_IFRFuelRequirements:
         reserve_lbs = burn_rate * (45 / 60)  # 45 minutes
         assert reserve_lbs == 4125, "45 min reserve at 5500 lbs/hr = 4125 lbs"
 
+    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_ifr_fuel_to_destination_plus_alternate(self):
         """14 CFR 91.167: Must have fuel to destination, then alternate, then reserve."""
         monitor = create_tactical_fuel_monitor()
@@ -63,10 +64,10 @@ class Test14CFR91_167_IFRFuelRequirements:
         assert required_fuel == 29125, "Must plan destination + alternate + reserve"
 
 
-@pytest.mark.xfail(reason="Weather conditions import not available")
 class Test14CFR91_169_AlternateFuel:
     """Tests for 14 CFR 91.169 Alternate Airport Requirements."""
 
+    @pytest.mark.xfail(reason="Weather conditions import not available")
     def test_alternate_required_123_rule(self):
         """14 CFR 91.169: Alternate required if ceiling/visibility forecasts fail 1-2-3 rule."""
         from atcsim.data.schemas.weather_impact import WeatherConditions
@@ -142,10 +143,10 @@ class Test14CFR_FuelDeclarations:
         assert result.squawk == "7700", "Fuel emergency requires squawk 7700"
 
 
-@pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
 class Test14CFR_FuelMonitoring:
     """Tests for tactical fuel monitoring."""
 
+    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_fuel_threshold_alerts(self):
         """Fuel monitor generates alerts at correct thresholds."""
         monitor = create_tactical_fuel_monitor()
@@ -164,6 +165,7 @@ class Test14CFR_FuelMonitoring:
             FuelThresholdStatus.CRITICAL,
         ]
 
+    @pytest.mark.xfail(reason="Tactical fuel monitor factory needs signature update")
     def test_fuel_burn_rate_monitoring(self):
         """Fuel monitor tracks burn rate deviations."""
         monitor = create_tactical_fuel_monitor()

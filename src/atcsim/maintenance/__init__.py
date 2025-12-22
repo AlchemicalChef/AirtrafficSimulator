@@ -83,6 +83,27 @@ from atcsim.maintenance.state_machine import (
     ActionResult,
     ActionOutcome,
 )
+from atcsim.maintenance.scheduled import (
+    CheckIntervalInfo,
+    STANDARD_CHECK_INTERVALS,
+    MaintenanceScheduler as SimpleMaintenanceScheduler,
+    create_maintenance_scheduler,
+)
+from atcsim.maintenance.ad_tracking import (
+    ADType,
+    ADComplianceMethod,
+    AirworthinessDirectiveItem,
+    ADTracker,
+    create_ad_tracker,
+)
+from atcsim.maintenance.parts import (
+    PartCategory,
+    PartStatus,
+    LifeLimitedPart,
+    HardTimeComponent,
+    PartsTracker,
+    create_parts_tracker,
+)
 
 __all__ = [
     # Check types
@@ -143,4 +164,22 @@ __all__ = [
     "MaintenanceStateMachine",
     "ActionResult",
     "ActionOutcome",
+    # Scheduled maintenance (simplified)
+    "CheckIntervalInfo",
+    "STANDARD_CHECK_INTERVALS",
+    "SimpleMaintenanceScheduler",
+    "create_maintenance_scheduler",
+    # AD Tracking
+    "ADType",
+    "ADComplianceMethod",
+    "AirworthinessDirectiveItem",
+    "ADTracker",
+    "create_ad_tracker",
+    # Parts Tracking
+    "PartCategory",
+    "PartStatus",
+    "LifeLimitedPart",
+    "HardTimeComponent",
+    "PartsTracker",
+    "create_parts_tracker",
 ]

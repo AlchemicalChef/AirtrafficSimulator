@@ -570,11 +570,14 @@ def calculate_reserve_fuel(
     cruise_rate = get_fuel_burn_rate(aircraft_type, FlightPhase.CRUISE)
 
     if flight_type == FlightType.INTERNATIONAL:
-        # 45 minutes
+        # 45 minutes for international per 14 CFR 91.167
+        return cruise_rate * 0.75
+    elif flight_type == FlightType.PART_121:
+        # 45 minutes final reserve for Part 121 per 14 CFR 121.639
         return cruise_rate * 0.75
     else:
-        # 30 minutes for domestic (simplified, actual is 45 for IFR)
-        return cruise_rate * 0.75
+        # 30 minutes for VFR domestic day per 14 CFR 91.151
+        return cruise_rate * 0.5
 
 
 def calculate_alternate_fuel(
@@ -685,7 +688,7 @@ def create_fuel_plan(
     trip_fuel = calculate_trip_fuel(aircraft_type, trip_distance_nm)
     alternate_fuel = calculate_alternate_fuel(aircraft_type, alternate_distance_nm)
     reserve_fuel = calculate_reserve_fuel(aircraft_type, flight_type)
-    contingency_fuel = trip_fuel * 0.05  # 5% contingency
+    contingency_fuel = trip_fuel * 0.10  # 10% contingency per 14 CFR 121.639
     taxi_fuel = calculate_fuel_burn(aircraft_type, FlightPhase.TAXI, taxi_time_min)
 
     return FuelPlan(

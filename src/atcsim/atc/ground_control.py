@@ -12,8 +12,9 @@ Key regulatory requirements:
 
 from dataclasses import dataclass, field
 from enum import Enum, auto
-from typing import Optional
+from typing import Optional, TYPE_CHECKING
 from datetime import datetime
+import logging
 
 from atcsim.ground.taxiway_network import (
     TaxiwayNetwork,
@@ -21,6 +22,11 @@ from atcsim.ground.taxiway_network import (
     TaxiConflict,
     NodeType,
 )
+
+if TYPE_CHECKING:
+    from atcsim.atc.sequencing import DepartureSequencer, HoldShortEscalationAction
+
+logger = logging.getLogger(__name__)
 
 
 class ClearanceType(Enum):
@@ -177,6 +183,9 @@ class GroundController:
 
         # Active runway operations (coordinate with Tower)
         self._active_runways: set[str] = set()
+
+        # Departure sequencer for hold short escalation (FAA 7110.65 3-7-2)
+        self._departure_sequencer: Optional["DepartureSequencer"] = None
 
     def request_taxi_departure(
         self,
@@ -642,6 +651,104 @@ class GroundController:
                 return f"continue on {taxiway}"
 
         return None
+
+    # =========================================================================
+    # HOLD SHORT ESCALATION (FAA 7110.65 3-7-2)
+    # =========================================================================
+
+    def set_departure_sequencer(self, sequencer: "DepartureSequencer") -> None:
+        """
+        Set departure sequencer for hold short escalation tracking.
+
+        Args:
+            sequencer: DepartureSequencer with hold short escalation methods
+        """
+        self._departure_sequencer = sequencer
+        logger.info("Ground control: Departure sequencer configured for hold short escalation")
+
+    def issue_hold_short_runway(
+        self,
+        callsign: str,
+        runway: str,
+        repeat: bool = False,
+    ) -> str:
+        """
+        Issue hold short instruction per FAA 7110.65 3-7-2.
+
+        Uses the departure sequencer for escalation tracking.
+        Three-level escalation:
+        - Level 1: Standard instruction
+        - Level 2: Emphasized with readback request
+        - Level 3: Attention with acknowledgment required
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway to hold short of
+            repeat: Whether this is a repeat instruction
+
+        Returns:
+            Phraseology for the hold short instruction
+        """
+        if self._departure_sequencer:
+            phraseology = self._departure_sequencer.issue_hold_short(
+                callsign=callsign,
+                runway=runway,
+                repeat=repeat,
+            )
+            logger.info(f"Ground: Hold short issued to {callsign} for runway {runway}")
+            return phraseology
+
+        # Fallback if no sequencer configured
+        if repeat:
+            return f"{callsign}, HOLD SHORT OF RUNWAY {runway}, READ BACK HOLD SHORT INSTRUCTIONS"
+        return f"{callsign}, HOLD SHORT OF RUNWAY {runway}"
+
+    def escalate_hold_short(
+        self,
+        callsign: str,
+    ) -> Optional["HoldShortEscalationAction"]:
+        """
+        Escalate hold short situation after repeated non-compliance.
+
+        Per FAA 7110.65 3-7-2, after repeated instructions without
+        compliance, escalate to offer progressive taxi and notify supervisor.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            HoldShortEscalationAction with escalation details, or None if
+            no sequencer configured
+        """
+        if not self._departure_sequencer:
+            logger.warning("Cannot escalate hold short: no departure sequencer")
+            return None
+
+        action = self._departure_sequencer.escalate_hold_short(callsign)
+
+        if action.notify_supervisor:
+            logger.warning(
+                f"Ground: Hold short escalation for {callsign} - "
+                f"supervisor notification required"
+            )
+
+        if action.offer_progressive:
+            logger.info(
+                f"Ground: Offering progressive taxi to {callsign}"
+            )
+
+        return action
+
+    def clear_hold_short_status(self, callsign: str) -> None:
+        """
+        Clear hold short escalation tracking after aircraft complies.
+
+        Args:
+            callsign: Aircraft callsign
+        """
+        if self._departure_sequencer:
+            self._departure_sequencer.clear_hold_short_escalation(callsign)
+            logger.debug(f"Ground: Cleared hold short status for {callsign}")
 
 
 def create_ground_controller(network: TaxiwayNetwork) -> GroundController:

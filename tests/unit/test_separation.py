@@ -191,21 +191,22 @@ class TestWakeDepartureIntervals:
     """Tests for wake turbulence departure intervals."""
 
     def test_super_departure_intervals(self):
-        """Verify Super category departure interval requirements per FAA 3-9-6/3-9-7."""
-        # Super→Super: 2 min (120s) - Super still generates significant wake
+        """Verify Super category departure interval requirements per FAA 7110.65 7-4-4."""
+        # Super→Super/Heavy: 2 min (120s) - Super still generates significant wake
+        # Super→Large/Small/Light: 3 min (180s) per 7110.65 7-4-4
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.SUPER)] == 120
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.HEAVY)] == 120
-        assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.LARGE)] == 120
+        assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.LARGE)] == 180
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.SMALL)] == 180
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.SUPER, AircraftCategory.LIGHT)] == 180
 
     def test_heavy_departure_intervals(self):
-        """Verify Heavy category departure interval requirements per FAA 3-9-6/3-9-7."""
-        # Heavy→Heavy: 2 min (120s) per 7110.65
+        """Verify Heavy category departure interval requirements per FAA 7110.65 7-4-4."""
+        # Heavy→Heavy/Large: 2 min (120s) per 7110.65
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.HEAVY, AircraftCategory.HEAVY)] == 120
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.HEAVY, AircraftCategory.LARGE)] == 120
-        assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.HEAVY, AircraftCategory.SMALL)] == 120
-        # Heavy→Light: 3 min (180s) for light aircraft per 7110.65
+        # Heavy→Small/Light: 3 min (180s) per 7110.65 7-4-4
+        assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.HEAVY, AircraftCategory.SMALL)] == 180
         assert WAKE_DEPARTURE_INTERVALS[(AircraftCategory.HEAVY, AircraftCategory.LIGHT)] == 180
 
     def test_large_departure_intervals(self):
@@ -1243,8 +1244,8 @@ class TestRVRDependentSeparation:
             is_departure=True,
         )
 
-        # Wake turbulence interval (120s) should be used instead of CAT I (60s)
-        assert req.departure_interval_sec == 120
+        # Wake turbulence interval (180s for Heavy→Small per 7110.65 7-4-4) should be used instead of CAT I (60s)
+        assert req.departure_interval_sec == 180
 
     def test_validate_rvr_separation_departure_ok(self):
         """Validate adequate departure interval."""
