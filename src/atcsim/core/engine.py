@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import os
 from dataclasses import dataclass, field
 from enum import Enum, auto
 from typing import Callable, Optional
@@ -47,6 +48,11 @@ class SimulationState(Enum):
     ERROR = auto()
 
 
+def _get_max_aircraft_from_env() -> int:
+    """Get MAX_AIRCRAFT from environment variable, defaulting to 100."""
+    return int(os.getenv("MAX_AIRCRAFT", "100"))
+
+
 @dataclass
 class SimulationConfig:
     """Configuration for the simulation engine."""
@@ -62,7 +68,7 @@ class SimulationConfig:
     agent_updates_per_second: float = 1.0  # Agent decision rate
 
     # Limits
-    max_aircraft: int = 100
+    max_aircraft: int = field(default_factory=_get_max_aircraft_from_env)
     max_events_per_tick: int = 1000
 
 

@@ -6,19 +6,25 @@ Provides CLI interface and demo mode for the simulation.
 
 from __future__ import annotations
 
+import argparse
 import asyncio
 import logging
+import os
 import sys
 from datetime import datetime, timezone, timedelta
 from dataclasses import dataclass
 from typing import Optional
 
+from dotenv import load_dotenv
 from rich.console import Console
 from rich.live import Live
 from rich.table import Table
 from rich.panel import Panel
 from rich.layout import Layout
 from rich.text import Text
+
+# Load environment variables from .env file
+load_dotenv()
 
 from atcsim.core.engine import SimulationEngine, SimulationConfig
 from atcsim.core.time_manager import TimeManagerConfig, TimeMode
@@ -3564,17 +3570,278 @@ async def run_tui_demo(
     console.print(f"  Events: {stats['events_processed']:,}")
 
 
+def parse_args():
+    """Parse command-line arguments."""
+    parser = argparse.ArgumentParser(
+        description="ATC Simulator - High-fidelity air traffic simulation",
+        formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog="""
+Examples:
+  atcsim                                          # Run default demo
+  atcsim --list-scenarios                         # List all scenarios
+  atcsim --scenario jfk-hub --duration 4          # JFK hub, 4 hours
+  atcsim --scenario n90 --density heavy           # N90 TRACON, heavy traffic
+  atcsim --scenario ewr-hub --evening-bank        # EWR evening bank
+  atcsim --scenario phl-nyc --include-satellites  # PHL-NYC with satellites
+        """
+    )
+
+    # Scenario selection
+    parser.add_argument(
+        '--scenario', '-s',
+        type=str,
+        help='Scenario to run (use --list-scenarios to see all)',
+        choices=[
+            'n90', 'jfk-hub', 'ewr-hub', 'lga-shuttle',
+            'phl-nyc', 'phl-hub',
+            'midwest', 'dtw-hub', 'great-lakes'
+        ]
+    )
+
+    parser.add_argument(
+        '--list-scenarios', '-l',
+        action='store_true',
+        help='List all available scenarios and exit'
+    )
+
+    # Common parameters
+    parser.add_argument(
+        '--duration',
+        type=float,
+        help='Scenario duration in hours (default varies by scenario)'
+    )
+
+    parser.add_argument(
+        '--density',
+        type=str,
+        choices=['light', 'moderate', 'heavy', 'very-heavy'],
+        help='Traffic density level'
+    )
+
+    parser.add_argument(
+        '--time-scale',
+        type=float,
+        default=60.0,
+        help='Time acceleration multiplier (default: 60x)'
+    )
+
+    # Scenario-specific flags
+    parser.add_argument(
+        '--morning-bank',
+        action='store_true',
+        help='Use morning bank timing (for hub scenarios)'
+    )
+
+    parser.add_argument(
+        '--evening-bank',
+        action='store_true',
+        help='Use evening bank timing (for hub scenarios)'
+    )
+
+    parser.add_argument(
+        '--include-satellites',
+        action='store_true',
+        help='Include satellite airports (for N90/PHL scenarios)'
+    )
+
+    parser.add_argument(
+        '--include-inter-tracon',
+        action='store_true',
+        help='Include inter-TRACON traffic (for N90 scenario)'
+    )
+
+    parser.add_argument(
+        '--include-regionals',
+        action='store_true',
+        help='Include regional flights (for PHL scenarios)'
+    )
+
+    parser.add_argument(
+        '--include-east-coast',
+        action='store_true',
+        help='Include east coast connectors (for Midwest scenario)'
+    )
+
+    return parser.parse_args()
+
+
+def list_scenarios():
+    """Print all available scenarios."""
+    console.print("\n[bold cyan]Available Scenarios:[/bold cyan]\n")
+
+    scenarios = [
+        ("n90", "New York TRACON (N90)", "JFK/LGA/EWR/TEB + satellites", "3h", "120"),
+        ("jfk-hub", "JFK Delta Hub", "Hub bank operations", "4h", "80"),
+        ("ewr-hub", "EWR United Hub", "Hub bank operations", "4h", "70"),
+        ("lga-shuttle", "LGA Shuttle", "DCA/BOS shuttles", "2h", "40"),
+        ("phl-nyc", "PHL-NYC Corridor", "Inter-TRACON coordination", "2h", "Variable"),
+        ("phl-hub", "PHL American Hub", "Hub bank operations", "4h", "Variable"),
+        ("midwest", "Midwest Inter-TRACON", "CLE/DTW/PIT/IND/CMH/BUF", "3h", "Variable"),
+        ("dtw-hub", "DTW Delta Hub", "Hub bank operations", "4h", "Variable"),
+        ("great-lakes", "Great Lakes Corridor", "CLE/DTW/BUF triangle", "2h", "Variable"),
+    ]
+
+    table = Table(show_header=True, header_style="bold magenta")
+    table.add_column("Code", style="cyan", no_wrap=True)
+    table.add_column("Name", style="green")
+    table.add_column("Description", style="white")
+    table.add_column("Default Duration", justify="right", style="yellow")
+    table.add_column("Max Aircraft", justify="right", style="blue")
+
+    for code, name, desc, duration, aircraft in scenarios:
+        table.add_row(code, name, desc, duration, aircraft)
+
+    console.print(table)
+    console.print("\n[dim]Use: atcsim --scenario <code> [options][/dim]\n")
+
+
+def run_scenario_from_cli(args):
+    """Run a scenario based on CLI arguments."""
+    from atcsim.scenario.scenarios import (
+        create_n90_scenario,
+        create_jfk_hub_scenario,
+        create_ewr_hub_scenario,
+        create_lga_shuttle_scenario,
+        create_phl_nyc_scenario,
+        create_phl_hub_scenario,
+        create_midwest_scenario,
+        create_dtw_hub_scenario,
+        create_great_lakes_corridor,
+    )
+    from atcsim.scenario.definition import TrafficDensity
+    from atcsim.scenario.execution import ScenarioExecution
+
+    # Map density strings to enum
+    density_map = {
+        'light': TrafficDensity.LIGHT,
+        'moderate': TrafficDensity.MODERATE,
+        'heavy': TrafficDensity.HEAVY,
+        'very-heavy': TrafficDensity.VERY_HEAVY,
+    }
+
+    # Determine morning/evening bank
+    morning_bank = True
+    if args.evening_bank:
+        morning_bank = False
+    elif args.morning_bank:
+        morning_bank = True
+
+    # Create scenario based on selection
+    scenario = None
+
+    if args.scenario == 'n90':
+        kwargs = {}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        if args.density:
+            kwargs['density'] = density_map[args.density]
+        if args.include_satellites:
+            kwargs['include_satellites'] = True
+        if args.include_inter_tracon:
+            kwargs['include_inter_tracon'] = True
+        scenario = create_n90_scenario(**kwargs)
+
+    elif args.scenario == 'jfk-hub':
+        kwargs = {'morning_bank': morning_bank}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_jfk_hub_scenario(**kwargs)
+
+    elif args.scenario == 'ewr-hub':
+        kwargs = {'morning_bank': morning_bank}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_ewr_hub_scenario(**kwargs)
+
+    elif args.scenario == 'lga-shuttle':
+        kwargs = {}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_lga_shuttle_scenario(**kwargs)
+
+    elif args.scenario == 'phl-nyc':
+        kwargs = {}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        if args.density:
+            kwargs['density'] = density_map[args.density]
+        if args.include_regionals:
+            kwargs['include_regionals'] = True
+        if args.include_satellites:
+            kwargs['include_satellites'] = True
+        scenario = create_phl_nyc_scenario(**kwargs)
+
+    elif args.scenario == 'phl-hub':
+        kwargs = {'morning_bank': morning_bank}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_phl_hub_scenario(**kwargs)
+
+    elif args.scenario == 'midwest':
+        kwargs = {}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        if args.density:
+            kwargs['density'] = density_map[args.density]
+        if args.include_east_coast:
+            kwargs['include_east_coast'] = True
+        scenario = create_midwest_scenario(**kwargs)
+
+    elif args.scenario == 'dtw-hub':
+        kwargs = {'morning_bank': morning_bank}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_dtw_hub_scenario(**kwargs)
+
+    elif args.scenario == 'great-lakes':
+        kwargs = {}
+        if args.duration:
+            kwargs['duration_hours'] = args.duration
+        scenario = create_great_lakes_corridor(**kwargs)
+
+    if scenario:
+        console.print(f"\n[bold green]Scenario created:[/bold green] {scenario.name}")
+        console.print(f"[dim]Duration: {scenario.duration_seconds/3600:.1f} hours[/dim]")
+        console.print(f"[dim]Airports: {', '.join(scenario.airports)}[/dim]")
+        console.print(f"[dim]Aircraft spawns: {len(scenario.traffic.aircraft_spawns)}[/dim]\n")
+
+        console.print("[yellow]Note: Full scenario execution system is under development.[/yellow]")
+        console.print("[yellow]For now, running default demo with similar parameters...[/yellow]\n")
+
+        # Run TUI demo with adjusted parameters based on scenario
+        duration_seconds = scenario.duration_seconds
+        asyncio.run(run_tui_demo(duration_seconds=duration_seconds, time_scale=args.time_scale))
+    else:
+        console.print("[red]Error: No scenario selected[/red]")
+        return 1
+
+    return 0
+
+
 def main() -> int:
     """Main entry point."""
     try:
-        # Run TUI demo by default (radar scope + dashboard)
-        # Use: duration_seconds=14400.0 (4 hours), time_scale=60.0 (~4 min real time)
+        args = parse_args()
+
+        # List scenarios and exit
+        if args.list_scenarios:
+            list_scenarios()
+            return 0
+
+        # Run specific scenario if requested
+        if args.scenario:
+            return run_scenario_from_cli(args)
+
+        # Default: Run TUI demo
+        console.print("[dim]No scenario specified. Running default demo...[/dim]")
+        console.print("[dim]Use --help to see available scenarios[/dim]\n")
+
         if MAS_DEMO_AVAILABLE:
             asyncio.run(run_tui_demo(duration_seconds=14400.0, time_scale=60.0))
         else:
-            # Fallback to 1-hour expanded demo
             asyncio.run(run_expanded_demo(duration_seconds=3600.0, time_scale=60.0))
         return 0
+
     except KeyboardInterrupt:
         console.print("\n[yellow]Simulation interrupted by user[/yellow]")
         return 1
