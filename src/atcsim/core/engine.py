@@ -33,6 +33,22 @@ except ImportError:
     Agent = None
     AgentType = None
 
+# Agent integration imports (optional)
+try:
+    from atcsim.agents.integration import (
+        SimulationCoordinator,
+        AircraftPilot,
+        create_simulation,
+    )
+    from atcsim.agents.human_factors import ExperienceLevel
+    AGENT_INTEGRATION_AVAILABLE = True
+except ImportError:
+    AGENT_INTEGRATION_AVAILABLE = False
+    SimulationCoordinator = None
+    AircraftPilot = None
+    create_simulation = None
+    ExperienceLevel = None
+
 
 logger = logging.getLogger(__name__)
 
@@ -180,6 +196,11 @@ class SimulationEngine:
             self.agent_scheduler = None
             logger.info("MAS not available, running without agent scheduler")
 
+        # Agent Integration Coordinator (handles pilot behavior, TCAS, proactive requests)
+        self._coordinator: Optional["SimulationCoordinator"] = None
+        self._enable_proactive_behavior: bool = False
+        self._aircraft_pilots: dict[str, "AircraftPilot"] = {}
+
         # Callbacks
         self._on_tick_callbacks: list[Callable[[float], None]] = []
         self._on_state_change_callbacks: list[Callable[[SimulationState], None]] = []
@@ -248,6 +269,10 @@ class SimulationEngine:
 
         self.world.add_aircraft(aircraft)
 
+        # Create pilot if proactive behavior is enabled
+        if self._enable_proactive_behavior:
+            self._create_pilot_for_aircraft(aircraft)
+
         # Schedule flight created event
         self.event_bus.schedule_immediate(
             EventType.FLIGHT_CREATED,
@@ -265,6 +290,11 @@ class SimulationEngine:
             # Clean up fuel monitoring state
             self._aircraft_fuel_status.pop(callsign, None)
 
+            # Clean up pilot from coordinator
+            if self._coordinator and callsign in self._aircraft_pilots:
+                self._coordinator.remove_aircraft(callsign)
+                del self._aircraft_pilots[callsign]
+
             self.event_bus.schedule_immediate(
                 EventType.FLIGHT_COMPLETE,
                 self.time_manager.sim_time.epoch_seconds,
@@ -280,6 +310,88 @@ class SimulationEngine:
     def get_all_aircraft(self) -> list[Aircraft]:
         """Get all aircraft in the simulation."""
         return list(self.world.aircraft.values())
+
+    # -------------------------------------------------------------------------
+    # Agent Integration (Proactive Pilot Behavior)
+    # -------------------------------------------------------------------------
+
+    def enable_proactive_behavior(
+        self,
+        seed: Optional[int] = None,
+        airport_icao: str = "",
+        runways: Optional[list[str]] = None,
+    ) -> bool:
+        """
+        Enable proactive pilot behavior for the simulation.
+
+        When enabled, pilots will automatically generate clearance requests
+        based on flight phase transitions (e.g., request takeoff when holding
+        short, request climb when below cruise altitude).
+
+        Args:
+            seed: Random seed for reproducibility
+            airport_icao: Airport ICAO code for sequencing
+            runways: List of runways for sequencing
+
+        Returns:
+            True if proactive behavior was enabled, False if not available
+        """
+        if not AGENT_INTEGRATION_AVAILABLE:
+            logger.warning("Agent integration not available, cannot enable proactive behavior")
+            return False
+
+        # Create the coordinator
+        self._coordinator = create_simulation(
+            seed=seed,
+            airport_icao=airport_icao,
+            runways=runways,
+            enable_separation=True,
+            enable_sequencing=bool(airport_icao and runways),
+        )
+        self._enable_proactive_behavior = True
+
+        # Create pilots for existing aircraft
+        for aircraft in self.world.aircraft.values():
+            self._create_pilot_for_aircraft(aircraft)
+
+        logger.info("Proactive pilot behavior enabled")
+        return True
+
+    def _create_pilot_for_aircraft(self, aircraft: Aircraft) -> Optional["AircraftPilot"]:
+        """
+        Create an AircraftPilot for an aircraft and add to coordinator.
+
+        Args:
+            aircraft: Aircraft to create pilot for
+
+        Returns:
+            AircraftPilot instance or None if not available
+        """
+        if not AGENT_INTEGRATION_AVAILABLE or not self._coordinator:
+            return None
+
+        # Create pilot with proactive behavior enabled
+        ac_pilot = AircraftPilot.create(
+            aircraft=aircraft,
+            experience=ExperienceLevel.STANDARD,
+            enable_proactive=True,
+        )
+
+        # Add to coordinator
+        self._coordinator.add_aircraft(ac_pilot)
+        self._aircraft_pilots[aircraft.callsign] = ac_pilot
+
+        logger.debug(f"Created pilot for {aircraft.callsign} with proactive behavior")
+        return ac_pilot
+
+    def get_aircraft_pilot(self, callsign: str) -> Optional["AircraftPilot"]:
+        """Get the AircraftPilot for a given callsign."""
+        return self._aircraft_pilots.get(callsign)
+
+    @property
+    def coordinator(self) -> Optional["SimulationCoordinator"]:
+        """Get the simulation coordinator (if proactive behavior enabled)."""
+        return self._coordinator
 
     # -------------------------------------------------------------------------
     # Agent Management (MAS)
@@ -555,6 +667,20 @@ class SimulationEngine:
         if self._last_agent_update >= self._agent_update_interval:
             await self._update_agents(self._last_agent_update)
             self._last_agent_update = 0.0
+
+        # Update agent integration coordinator (proactive behavior, TCAS, etc.)
+        if self._coordinator:
+            try:
+                coordinator_events = self._coordinator.step(delta_t)
+                # Log proactive requests for visibility
+                for event in coordinator_events:
+                    if event.get("type") == "proactive_request":
+                        logger.info(
+                            f"Proactive request: {event['callsign']} - "
+                            f"{event['request_type']}"
+                        )
+            except Exception as e:
+                logger.error(f"Error in coordinator step: {e}")
 
         # Schedule tick event
         self.event_bus.schedule_immediate(

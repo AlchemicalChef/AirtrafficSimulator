@@ -88,6 +88,10 @@ class TaxiClearance:
     # Progressive taxi flag (for low visibility or complex areas)
     progressive: bool = False
 
+    # Traffic advisories (per 7110.65 3-7-4)
+    # "Traffic (information), (location), (direction), (aircraft type)"
+    traffic_advisories: list[str] = field(default_factory=list)
+
     def to_phraseology(self) -> str:
         """Generate standard ATC phraseology for the clearance.
 
@@ -120,6 +124,10 @@ class TaxiClearance:
         # Including in initial clearance is common at high-traffic airports.
         for runway in self.authorized_crossings:
             parts.append(self.get_crossing_phraseology(runway))
+
+        # Add traffic advisories (per 7110.65 3-7-4)
+        for advisory in self.traffic_advisories:
+            parts.append(advisory)
 
         return ", ".join(parts)
 
@@ -231,11 +239,48 @@ class GroundController:
         if not route:
             return None
 
-        # Check for conflicts
+        # Check for conflicts (per 7110.65 3-7-4)
         conflicts = self.network.check_route_conflicts(callsign, route, current_time)
+        traffic_advisories: list[str] = []
+
         if conflicts:
-            # Could return None or issue with caution
-            pass
+            # Categorize conflicts by severity
+            blocking_conflicts = [
+                c for c in conflicts if c.severity in ("critical", "urgent")
+            ]
+            advisory_conflicts = [
+                c for c in conflicts if c.severity == "warning"
+            ]
+
+            # For blocking conflicts, try to find an alternate route
+            if blocking_conflicts:
+                # Try to avoid the conflict locations
+                conflict_nodes = [c.location_node_id for c in blocking_conflicts]
+                alt_route = self._find_alternate_route(
+                    gate_node_id, runway_node_id, wingspan_ft, avoid, conflict_nodes
+                )
+                if alt_route:
+                    route = alt_route
+                else:
+                    # No alternate route available - cannot issue clearance
+                    return None
+
+            # For advisory conflicts, add traffic advisories
+            for conflict in advisory_conflicts:
+                # Per 7110.65 3-7-4(c): Include direction and position
+                node = self.network.nodes.get(conflict.location_node_id)
+                location = node.name if node else conflict.location_node_id
+                # Map conflict type to direction per 7110.65
+                direction = {
+                    "head_on": "opposite direction",
+                    "intersection": "crossing",
+                    "following": "ahead",
+                }.get(conflict.conflict_type, "")
+                if direction:
+                    advisory = f"traffic {conflict.callsign_2} {direction}, {location}"
+                else:
+                    advisory = f"traffic {conflict.callsign_2}, {location}"
+                traffic_advisories.append(advisory)
 
         # Determine hold-short points
         hold_short = None
@@ -258,7 +303,8 @@ class GroundController:
             issued_at=current_time,
             destination_runway=runway,
             hold_short_runway=hold_short,
-            hold_short_point=hold_short_point
+            hold_short_point=hold_short_point,
+            traffic_advisories=traffic_advisories,
         )
 
         # Track movement
@@ -311,13 +357,55 @@ class GroundController:
         if not route:
             return None
 
+        # Check for conflicts (per 7110.65 3-7-4)
+        conflicts = self.network.check_route_conflicts(callsign, route, current_time)
+        traffic_advisories: list[str] = []
+
+        if conflicts:
+            # Categorize conflicts by severity
+            blocking_conflicts = [
+                c for c in conflicts if c.severity in ("critical", "urgent")
+            ]
+            advisory_conflicts = [
+                c for c in conflicts if c.severity == "warning"
+            ]
+
+            # For blocking conflicts, try to find an alternate route
+            if blocking_conflicts:
+                conflict_nodes = [c.location_node_id for c in blocking_conflicts]
+                alt_route = self._find_alternate_route(
+                    runway_node_id, gate_node_id, wingspan_ft, [], conflict_nodes
+                )
+                if alt_route:
+                    route = alt_route
+                else:
+                    return None
+
+            # For advisory conflicts, add traffic advisories
+            for conflict in advisory_conflicts:
+                # Per 7110.65 3-7-4(c): Include direction and position
+                node = self.network.nodes.get(conflict.location_node_id)
+                location = node.name if node else conflict.location_node_id
+                # Map conflict type to direction per 7110.65
+                direction = {
+                    "head_on": "opposite direction",
+                    "intersection": "crossing",
+                    "following": "ahead",
+                }.get(conflict.conflict_type, "")
+                if direction:
+                    advisory = f"traffic {conflict.callsign_2} {direction}, {location}"
+                else:
+                    advisory = f"traffic {conflict.callsign_2}, {location}"
+                traffic_advisories.append(advisory)
+
         # Create clearance
         clearance = TaxiClearance(
             callsign=callsign,
             clearance_type=ClearanceType.TAXI_GATE,
             route=route,
             issued_at=current_time,
-            destination_gate=gate
+            destination_gate=gate,
+            traffic_advisories=traffic_advisories,
         )
 
         # Track movement
@@ -596,6 +684,68 @@ class GroundController:
                 return node.id
         # If no exit defined, use entry as fallback
         return self._find_runway_entry_node(runway)
+
+    def _find_alternate_route(
+        self,
+        origin_id: str,
+        destination_id: str,
+        wingspan_ft: float,
+        avoid_runways: list[str],
+        avoid_nodes: list[str],
+    ) -> Optional[TaxiRoute]:
+        """Find an alternate route avoiding specific nodes.
+
+        Used when conflicts are detected along the primary route.
+        Per 7110.65 3-7-4, ensure aircraft don't enter occupied areas.
+
+        Args:
+            origin_id: Origin node ID
+            destination_id: Destination node ID
+            wingspan_ft: Aircraft wingspan for restriction checking
+            avoid_runways: Runways to avoid crossing
+            avoid_nodes: Node IDs to avoid (conflict locations)
+
+        Returns:
+            Alternate TaxiRoute if found, None otherwise
+        """
+        # Try to find a route that avoids the conflict nodes
+        # This uses the standard A* but with higher costs for conflict nodes
+        from atcsim.ground.taxiway_network import TaxiRoute
+
+        if not hasattr(self.network, 'find_route_avoiding'):
+            # Fallback: Try standard routing with the conflict nodes marked as blocked
+            # by temporarily increasing their weights
+            original_congestion = {}
+            for node_id in avoid_nodes:
+                node = self.network.nodes.get(node_id)
+                if node:
+                    original_congestion[node_id] = node.congestion_factor
+                    node.congestion_factor = 100.0  # Very high cost
+
+            try:
+                alt_route = self.network.find_route(
+                    origin_id, destination_id, wingspan_ft, avoid_runways=avoid_runways
+                )
+            finally:
+                # Restore original congestion factors
+                for node_id, factor in original_congestion.items():
+                    node = self.network.nodes.get(node_id)
+                    if node:
+                        node.congestion_factor = factor
+
+            # Only accept the alternate route if it actually avoids all conflict nodes
+            if alt_route:
+                route_nodes = set(alt_route.node_ids)
+                conflict_nodes = set(avoid_nodes)
+                if not route_nodes.intersection(conflict_nodes):
+                    return alt_route
+
+            return None
+
+        # Use dedicated method if available
+        return self.network.find_route_avoiding(
+            origin_id, destination_id, wingspan_ft, avoid_runways, avoid_nodes
+        )
 
     def generate_progressive_taxi(
         self,

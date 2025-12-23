@@ -26,6 +26,11 @@ from atcsim.agents.pilot import (
     TCASResponse,
     create_pilot,
 )
+from atcsim.agents.proactive_behavior import (
+    ProactiveBehaviorConfig,
+    PendingRequest,
+    create_pilot_request_from_pending,
+)
 from atcsim.agents.controller import (
     ControllerAgent,
     RequestPriority,
@@ -51,6 +56,7 @@ from atcsim.atc.tcas_model import (
     TCASAlertType,
     TCASState,
     PilotResponse,
+    RAType,
 )
 from atcsim.data.weather_transitions import (
     WeatherTransitionModel,
@@ -72,11 +78,17 @@ from atcsim.atc.sequencing import (
     FlowManager,
     SequenceEntry,
     SequenceStatus,
+    LUAWTracker,
+    LUAWStatus,
 )
 from atcsim.atc.safety_alerts import (
     SafetyAlert,
     AlertType,
     AlertSeverity,
+)
+from atcsim.ground.coordinators import (
+    DeicingCoordinator,
+    PrecipitationType,
 )
 from atcsim.agents.crew_scheduling import (
     CrewScheduler,
@@ -172,6 +184,8 @@ class AircraftPilot:
         aircraft: "Aircraft",
         experience: ExperienceLevel = ExperienceLevel.STANDARD,
         seed: Optional[int] = None,
+        enable_proactive: bool = False,
+        proactive_config: Optional[ProactiveBehaviorConfig] = None,
     ) -> "AircraftPilot":
         """
         Create an AircraftPilot from an Aircraft entity.
@@ -180,6 +194,8 @@ class AircraftPilot:
             aircraft: The aircraft entity
             experience: Pilot experience level
             seed: Random seed for reproducibility
+            enable_proactive: Enable proactive pilot behavior
+            proactive_config: Configuration for proactive behavior
 
         Returns:
             AircraftPilot instance linking aircraft and pilot agent
@@ -190,12 +206,50 @@ class AircraftPilot:
             seed=seed,
         )
 
+        # Set aircraft reference for proactive behavior
+        pilot.set_aircraft(aircraft)
+
+        # Enable proactive behavior if requested
+        if enable_proactive:
+            pilot.enable_proactive_behavior(config=proactive_config)
+
         return cls(
             aircraft_id=aircraft.id,
             callsign=aircraft.callsign,
             pilot=pilot,
             _aircraft_ref=lambda: aircraft,
         )
+
+    def enable_proactive_behavior(
+        self,
+        config: Optional[ProactiveBehaviorConfig] = None,
+    ) -> None:
+        """
+        Enable proactive pilot behavior.
+
+        When enabled, the pilot will automatically generate appropriate
+        clearance requests based on flight phase transitions.
+
+        Args:
+            config: Optional configuration for proactive behavior
+        """
+        if self.aircraft:
+            self.pilot.set_aircraft(self.aircraft)
+        self.pilot.enable_proactive_behavior(config=config)
+
+    def check_proactive_requests(self, sim_time: float) -> list[PendingRequest]:
+        """
+        Check for and generate any proactive requests.
+
+        Should be called periodically during simulation.
+
+        Args:
+            sim_time: Current simulation time in seconds
+
+        Returns:
+            List of newly generated requests
+        """
+        return self.pilot.check_proactive_requests(sim_time)
 
     @property
     def aircraft(self) -> Optional["Aircraft"]:
@@ -760,6 +814,9 @@ class FacilityController:
     _arrival_sequencer: Optional[ArrivalSequencer] = None
     _departure_sequencer: Optional[DepartureSequencer] = None
 
+    # Deicing coordinator reference (for departure eligibility checks)
+    _deicing_coordinator: Optional[DeicingCoordinator] = None
+
     # Event callbacks
     on_clearance_issued: Optional[Callable[[str, Clearance], None]] = None
     on_request_decision: Optional[Callable[[PilotRequest, RequestDecision], None]] = None
@@ -855,6 +912,107 @@ class FacilityController:
 
         return RequestDecision.STANDBY
 
+    def _check_sequence_for_approach(
+        self,
+        callsign: str,
+    ) -> tuple[bool, Optional[int], Optional[str], Optional[float]]:
+        """
+        Check sequence position before issuing approach clearance.
+
+        Per FAA 7110.65, approach clearances should consider:
+        - Sequence position relative to preceding aircraft
+        - Required spacing for wake turbulence
+        - Estimated delay if not cleared
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            (clear_now, sequence_position, preceding_callsign, expected_delay_minutes)
+        """
+        if not self._arrival_sequencer:
+            return (True, None, None, None)
+
+        entry = self._arrival_sequencer.get_entry(callsign)
+        if not entry:
+            return (True, None, None, None)
+
+        # Check if aircraft is in sequence
+        if entry.status == SequenceStatus.CLEARED:
+            return (True, entry.sequence_number, entry.preceding_callsign, 0.0)
+
+        # Check if at front of sequence (sequence_number == 1)
+        if entry.sequence_number <= 1:
+            return (True, entry.sequence_number, entry.preceding_callsign, 0.0)
+
+        # Aircraft is not at front - calculate expected delay
+        delay = self._arrival_sequencer.get_delay(callsign)
+
+        # If delay is minimal (< 2 minutes), can still clear for approach
+        if delay < 2.0:
+            return (True, entry.sequence_number, entry.preceding_callsign, delay)
+
+        # Significant delay - should not clear yet
+        logger.info(
+            f"{self.position_id}: {callsign} is #{entry.sequence_number} in sequence, "
+            f"expect {delay:.1f}min delay (preceding: {entry.preceding_callsign})"
+        )
+        return (False, entry.sequence_number, entry.preceding_callsign, delay)
+
+    def _add_spacing_restrictions(
+        self,
+        callsign: str,
+        clearance: Clearance,
+    ) -> Clearance:
+        """
+        Add speed/altitude restrictions for proper spacing.
+
+        Per FAA 7110.65 5-7-2, controllers may issue speed adjustments
+        to maintain proper spacing in the sequence.
+
+        Args:
+            callsign: Aircraft callsign
+            clearance: Original clearance
+
+        Returns:
+            Modified clearance with spacing restrictions if needed
+        """
+        if not self._arrival_sequencer:
+            return clearance
+
+        entry = self._arrival_sequencer.get_entry(callsign)
+        if not entry or not entry.preceding_callsign:
+            return clearance
+
+        # Get required spacing from sequence entry
+        required_spacing_nm = entry.spacing_nm
+        required_spacing_sec = entry.spacing_sec
+
+        # If significant spacing required, add speed restriction
+        if required_spacing_sec > 60:
+            # Reduce speed to 180kt for extended spacing
+            if clearance.speed is None or clearance.speed > 180:
+                clearance = Clearance(
+                    clearance_type=clearance.clearance_type,
+                    callsign=clearance.callsign,
+                    controller_id=clearance.controller_id,
+                    altitude=clearance.altitude,
+                    heading=clearance.heading,
+                    speed=180,  # Slow for spacing
+                    route=clearance.route,
+                    restrictions=clearance.restrictions + [
+                        f"maintain {required_spacing_nm:.1f}nm spacing behind {entry.preceding_callsign}"
+                    ] if clearance.restrictions else [
+                        f"maintain {required_spacing_nm:.1f}nm spacing behind {entry.preceding_callsign}"
+                    ],
+                )
+                logger.debug(
+                    f"{self.position_id}: Added speed restriction for {callsign} "
+                    f"({required_spacing_sec:.0f}s spacing behind {entry.preceding_callsign})"
+                )
+
+        return clearance
+
     def issue_clearance_to(
         self,
         callsign: str,
@@ -884,9 +1042,16 @@ class FacilityController:
         if check_separation and self._separation_manager:
             sep_result = self.check_separation_for_clearance(callsign, clearance)
             if not sep_result.is_safe:
+                # Extract conflicting aircraft callsigns from conflicts
+                conflicting = set()
+                for conflict in sep_result.conflicts:
+                    if conflict.aircraft1 != callsign:
+                        conflicting.add(conflict.aircraft1)
+                    if conflict.aircraft2 != callsign:
+                        conflicting.add(conflict.aircraft2)
                 logger.warning(
                     f"{self.position_id}: Clearance to {callsign} rejected - "
-                    f"would violate separation with: {sep_result.conflicting_aircraft}"
+                    f"would violate separation with: {', '.join(conflicting) or 'unknown'}"
                 )
                 # Notify via callback
                 if self.on_separation_conflict:
@@ -897,6 +1062,42 @@ class FacilityController:
                             conflict.severity,
                         )
                 return None
+
+        # Check sequence position for approach clearances
+        if clearance.clearance_type == ClearanceType.APPROACH:
+            can_clear, seq_pos, preceding, delay = self._check_sequence_for_approach(callsign)
+            if not can_clear and delay and delay > 2.0:
+                # Cannot clear yet - log expect further delay
+                logger.info(
+                    f"{self.position_id}: {callsign} - expect further delay, "
+                    f"#{seq_pos} in sequence, approx {delay:.0f} minutes"
+                )
+                # Could issue holding or delay instructions here
+                # For now, return None to indicate clearance not issued
+                return None
+
+            # Add spacing restrictions if needed
+            clearance = self._add_spacing_restrictions(callsign, clearance)
+
+            # Update sequence status to CLEARED
+            if self._arrival_sequencer:
+                self._arrival_sequencer.clear_for_approach(callsign)
+                entry = self._arrival_sequencer.get_entry(callsign)
+                if entry and self.on_sequence_update:
+                    self.on_sequence_update(callsign, entry)
+
+        # Check departure eligibility for TAKEOFF clearances (FAA AC 120-60B)
+        if clearance.clearance_type == ClearanceType.TAKEOFF:
+            if self._deicing_coordinator:
+                can_depart, reason = self._deicing_coordinator.can_depart(callsign)
+                if not can_depart:
+                    logger.warning(
+                        f"{self.position_id}: TAKEOFF clearance blocked for {callsign} - {reason}"
+                    )
+                    # Invoke departure blocked callback on coordinator
+                    for callback in self._deicing_coordinator._on_departure_blocked:
+                        callback(callsign, reason or "Clean aircraft requirement not met")
+                    return None
 
         # Controller issues clearance
         issued_clearance, response_time = self.controller.issue_clearance(
@@ -921,6 +1122,52 @@ class FacilityController:
 
         return decision, readback
 
+    def get_pending_requests_for_aircraft(self, callsign: str) -> list[PilotRequest]:
+        """
+        Get pending requests for a specific aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            List of pending requests for this aircraft
+        """
+        return [
+            req for req in self.controller.pending_requests
+            if req.callsign == callsign
+        ]
+
+    def remove_pending_requests_for_aircraft(self, callsign: str) -> list[PilotRequest]:
+        """
+        Remove and return pending requests for a specific aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            List of removed requests
+        """
+        removed = []
+        remaining = []
+        for req in self.controller.pending_requests:
+            if req.callsign == callsign:
+                removed.append(req)
+            else:
+                remaining.append(req)
+        # Update the handler's pending requests
+        self.controller._request_handler.pending_requests = remaining
+        return removed
+
+    def add_pending_requests(self, requests: list[PilotRequest]) -> None:
+        """
+        Add pending requests to this controller.
+
+        Args:
+            requests: List of requests to add
+        """
+        for req in requests:
+            self.controller.receive_request(req)
+
     def initiate_handoff(
         self,
         callsign: str,
@@ -940,6 +1187,14 @@ class FacilityController:
             logger.warning(f"{self.position_id}: Cannot handoff {callsign} - not tracked")
             return False
 
+        # Collect pending requests BEFORE handoff
+        pending_requests = self.remove_pending_requests_for_aircraft(callsign)
+        if pending_requests:
+            logger.info(
+                f"{self.position_id}: Transferring {len(pending_requests)} pending "
+                f"requests for {callsign} during handoff"
+            )
+
         # Controller initiates handoff
         handoff_time = self.controller.initiate_handoff(
             callsign, receiving_facility.position_id
@@ -956,10 +1211,23 @@ class FacilityController:
             if aircraft_pilot:
                 receiving_facility.accept_aircraft(aircraft_pilot)
 
+            # Transfer pending requests to receiving controller
+            if pending_requests:
+                receiving_facility.add_pending_requests(pending_requests)
+                logger.debug(
+                    f"{receiving_facility.position_id}: Received {len(pending_requests)} "
+                    f"transferred requests for {callsign}"
+                )
+
             if self.on_handoff_initiated:
                 self.on_handoff_initiated(callsign, receiving_facility.position_id)
 
             return True
+
+        # If handoff failed, restore pending requests
+        if pending_requests:
+            self.add_pending_requests(pending_requests)
+            logger.debug(f"{self.position_id}: Restored pending requests after failed handoff")
 
         return False
 
@@ -991,6 +1259,13 @@ class FacilityController:
         """Set references to arrival and departure sequencers."""
         self._arrival_sequencer = arrival
         self._departure_sequencer = departure
+
+    def set_deicing_coordinator(
+        self,
+        deicing: Optional[DeicingCoordinator],
+    ) -> None:
+        """Set reference to deicing coordinator for departure eligibility checks."""
+        self._deicing_coordinator = deicing
 
     def check_separation_for_clearance(
         self,
@@ -1277,6 +1552,22 @@ class SimulationCoordinator:
     on_separation_violation: Optional[Callable[[SeparationState], None]] = None
     on_sequence_change: Optional[Callable[[str, SequenceEntry], None]] = None
     on_crew_fatigue: Optional[Callable[[str, str, float], None]] = None  # (crew_id, name, fdp_remaining)
+    on_luaw_warning: Optional[Callable[[LUAWStatus], None]] = None  # 60-second warning
+    on_luaw_critical: Optional[Callable[[LUAWStatus], None]] = None  # 80-second critical
+    on_luaw_expired: Optional[Callable[[LUAWStatus], None]] = None  # 90-second limit exceeded
+
+    # LUAW tracker (FAA 7110.65 3-9-4)
+    _luaw_tracker: Optional[LUAWTracker] = None
+    on_pilot_request: Optional[Callable[[str, str, dict], None]] = None  # (callsign, request_type, details)
+    on_request_response: Optional[Callable[[str, str, RequestDecision, Optional[Clearance]], None]] = None
+    # (callsign, request_type, decision, clearance_if_approved)
+
+    # Deicing coordinator (FAA AC 120-60B)
+    deicing_coordinator: Optional[DeicingCoordinator] = None
+    on_contamination_detected: Optional[Callable[[str], None]] = None  # callsign
+    on_departure_blocked: Optional[Callable[[str, str], None]] = None  # callsign, reason
+    on_holdover_warning: Optional[Callable[[str, int], None]] = None  # callsign, minutes_remaining
+    on_retreatment_required: Optional[Callable[[str], None]] = None  # callsign
 
     def __post_init__(self) -> None:
         """Initialize default models if not provided."""
@@ -1288,6 +1579,227 @@ class SimulationCoordinator:
             self.tcas_model = TCASPerformanceModel()
         if self.crew_scheduler is None:
             self.crew_scheduler = CrewScheduler()
+
+        # Initialize LUAW tracker for runway operations
+        if self._luaw_tracker is None and self.airport_icao:
+            self._luaw_tracker = LUAWTracker(
+                airport=self.airport_icao,
+                on_warning=self._handle_luaw_warning,
+                on_critical=self._handle_luaw_critical,
+                on_expired=self._handle_luaw_expired,
+            )
+
+        # Initialize deicing coordinator for ground operations
+        if self.deicing_coordinator is None and self.airport_icao:
+            self.deicing_coordinator = DeicingCoordinator()
+            # Wire up callbacks
+            self.deicing_coordinator.on_contamination_detected(
+                self._handle_contamination_detected
+            )
+            self.deicing_coordinator.on_departure_blocked(
+                self._handle_departure_blocked
+            )
+            self.deicing_coordinator.on_holdover_warning(
+                self._handle_holdover_warning
+            )
+            self.deicing_coordinator.on_retreatment_required(
+                self._handle_retreatment_required
+            )
+
+    def _handle_contamination_detected(self, callsign: str) -> None:
+        """Handle aircraft contamination detection per AC 120-60B."""
+        logger.warning(f"CONTAMINATION DETECTED: {callsign} - aircraft requires cleaning")
+        if self.on_contamination_detected:
+            self.on_contamination_detected(callsign)
+
+    def _handle_departure_blocked(self, callsign: str, reason: str) -> None:
+        """Handle blocked departure per AC 120-60B clean aircraft requirement."""
+        logger.warning(f"DEPARTURE BLOCKED: {callsign} - {reason}")
+        if self.on_departure_blocked:
+            self.on_departure_blocked(callsign, reason)
+
+    def _handle_holdover_warning(self, callsign: str, minutes_remaining: int) -> None:
+        """Handle holdover time warning."""
+        logger.warning(f"HOLDOVER WARNING: {callsign} - {minutes_remaining} minutes remaining")
+        if self.on_holdover_warning:
+            self.on_holdover_warning(callsign, minutes_remaining)
+
+    def _handle_retreatment_required(self, callsign: str) -> None:
+        """Handle retreatment required per AC 120-60B."""
+        logger.warning(f"RETREATMENT REQUIRED: {callsign} - holdover time expired")
+        if self.on_retreatment_required:
+            self.on_retreatment_required(callsign)
+
+    def _handle_luaw_warning(self, status: LUAWStatus) -> None:
+        """Handle LUAW 60-second warning."""
+        logger.warning(
+            f"LUAW WARNING: {status.callsign} on runway {status.runway} "
+            f"waiting {status.wait_time_seconds:.0f}s (limit: {status.MAX_LUAW_SECONDS}s)"
+        )
+        if self.on_luaw_warning:
+            self.on_luaw_warning(status)
+
+    def _handle_luaw_critical(self, status: LUAWStatus) -> None:
+        """Handle LUAW 80-second critical alert."""
+        logger.warning(
+            f"LUAW CRITICAL: {status.callsign} on runway {status.runway} "
+            f"waiting {status.wait_time_seconds:.0f}s - TAKEOFF OR CLEAR RUNWAY IMMEDIATELY"
+        )
+        if self.on_luaw_critical:
+            self.on_luaw_critical(status)
+
+    def _handle_luaw_expired(self, status: LUAWStatus) -> None:
+        """Handle LUAW 90-second limit exceeded."""
+        logger.error(
+            f"LUAW EXPIRED: {status.callsign} on runway {status.runway} "
+            f"exceeded {status.MAX_LUAW_SECONDS}s limit ({status.wait_time_seconds:.0f}s)"
+        )
+        if self.on_luaw_expired:
+            self.on_luaw_expired(status)
+
+    def issue_luaw(
+        self,
+        callsign: str,
+        runway: str,
+        traffic_callsign: Optional[str] = None,
+        traffic_position: Optional[str] = None,
+    ) -> Optional[LUAWStatus]:
+        """
+        Issue Line Up And Wait instruction per FAA 7110.65 3-9-4.
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+            traffic_callsign: Traffic the aircraft is waiting for
+            traffic_position: Position of traffic ("short final", etc.)
+
+        Returns:
+            LUAWStatus if issued, None if tracker not available
+        """
+        if not self._luaw_tracker:
+            if self.airport_icao:
+                self._luaw_tracker = LUAWTracker(
+                    airport=self.airport_icao,
+                    on_warning=self._handle_luaw_warning,
+                    on_critical=self._handle_luaw_critical,
+                    on_expired=self._handle_luaw_expired,
+                )
+            else:
+                return None
+
+        return self._luaw_tracker.issue_luaw(
+            callsign=callsign,
+            runway=runway,
+            traffic_callsign=traffic_callsign,
+            traffic_position=traffic_position,
+        )
+
+    def clear_luaw_for_takeoff(self, callsign: str, runway: str) -> Optional[float]:
+        """
+        Clear aircraft for takeoff (ends LUAW).
+
+        Args:
+            callsign: Aircraft callsign
+            runway: Runway identifier
+
+        Returns:
+            Wait time in seconds, or None if not in LUAW
+        """
+        if not self._luaw_tracker:
+            return None
+        return self._luaw_tracker.clear_for_takeoff(runway, callsign)
+
+    def get_luaw_status(self, runway: str) -> Optional[LUAWStatus]:
+        """Get LUAW status for a runway."""
+        if not self._luaw_tracker:
+            return None
+        return self._luaw_tracker.get_luaw_status(runway)
+
+    def _check_luaw_limits(self) -> list[dict]:
+        """
+        Check all active LUAW for warnings/expirations.
+
+        Returns:
+            List of LUAW alert events
+        """
+        events = []
+        if not self._luaw_tracker:
+            return events
+
+        alerts = self._luaw_tracker.check_all_luaw()
+        for runway, status, alert_level in alerts:
+            events.append({
+                "type": "luaw_alert",
+                "runway": runway,
+                "callsign": status.callsign,
+                "level": alert_level,
+                "wait_time": status.wait_time_seconds,
+                "time_remaining": status.time_remaining,
+            })
+
+        return events
+
+    def _step_deicing(self, dt: float) -> list[dict]:
+        """
+        Process deicing operations and check holdover times.
+
+        Per FAA AC 120-60B:
+        - Monitor holdover times for deiced aircraft
+        - Detect contamination from weather conditions
+        - Block departures when clean aircraft requirement not met
+
+        Args:
+            dt: Time step in seconds
+
+        Returns:
+            List of deicing-related events
+        """
+        events = []
+        if not self.deicing_coordinator:
+            return events
+
+        # Step the deicing coordinator to check holdover expirations
+        self.deicing_coordinator.step(self.current_time)
+
+        # Check for contamination on ground aircraft during adverse weather
+        if self.weather_model and self.weather_model.state:
+            weather = self.weather_model.state
+            # Check if conditions warrant contamination detection
+            # Use icing flag as proxy for cold weather requiring deicing
+            if weather.icing or (weather.precipitation and weather.fog):
+                # Check all ground aircraft
+                for callsign, pilot in self.aircraft_pilots.items():
+                    if pilot.aircraft:
+                        # Check if aircraft is on ground (low altitude)
+                        alt = getattr(pilot.aircraft.state.position, 'altitude_msl', 0)
+                        if alt < 500:  # On ground
+                            # Detect contamination if not already tracked
+                            if not self.deicing_coordinator.is_aircraft_contaminated(callsign):
+                                if self.deicing_coordinator.detect_contamination(
+                                    callsign, self.current_time
+                                ):
+                                    events.append({
+                                        "type": "contamination_detected",
+                                        "callsign": callsign,
+                                        "time": self.simulation_hours,
+                                    })
+
+        return events
+
+    def check_can_depart(self, callsign: str) -> tuple[bool, Optional[str]]:
+        """
+        Check if aircraft can depart per AC 120-60B clean aircraft requirement.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            (can_depart, reason_if_blocked)
+        """
+        if not self.deicing_coordinator:
+            return True, None
+
+        return self.deicing_coordinator.can_depart(callsign, self.current_time)
 
     def add_aircraft(self, aircraft_pilot: AircraftPilot) -> None:
         """Add an aircraft to the simulation."""
@@ -1317,6 +1829,9 @@ class SimulationCoordinator:
                 self.arrival_sequencer,
                 self.departure_sequencer,
             )
+        # Wire up deicing coordinator for departure eligibility checks
+        if self.deicing_coordinator:
+            controller.set_deicing_coordinator(self.deicing_coordinator)
 
     def remove_controller(self, position_id: str) -> Optional[FacilityController]:
         """Remove a controller from the simulation."""
@@ -1358,16 +1873,40 @@ class SimulationCoordinator:
                 if self.on_weather_change:
                     self.on_weather_change(self.weather_model.state)
 
+                # Update deicing coordinator with new weather conditions
+                if self.deicing_coordinator:
+                    weather_state = self.weather_model.state
+                    # Infer temperature from icing condition (crude approximation)
+                    # If icing is true, assume cold temps; otherwise mild
+                    inferred_temp = 0.0 if weather_state.icing else 15.0
+                    # Infer precipitation type from weather flags
+                    if weather_state.icing:
+                        precip_type = PrecipitationType.FREEZING_RAIN
+                    elif weather_state.precipitation:
+                        precip_type = PrecipitationType.RAIN
+                    else:
+                        precip_type = PrecipitationType.NONE
+                    self.deicing_coordinator.update_weather(
+                        oat_celsius=inferred_temp,
+                        precipitation=precip_type,
+                    )
+
                 # Notify aircraft of weather change
-                for aircraft_pilot in self.aircraft_pilots.values():
+                for callsign, aircraft_pilot in self.aircraft_pilots.items():
                     request = aircraft_pilot.assess_weather(
                         self.weather_model.state
                     )
                     if request:
+                        # Route weather deviation to controller
+                        decision = self._route_weather_deviation_to_controller(
+                            callsign, request
+                        )
+
                         step_events.append({
                             "type": "weather_deviation_request",
-                            "callsign": aircraft_pilot.callsign,
+                            "callsign": callsign,
                             "request": request,
+                            "decision": decision.name if decision else "NO_CONTROLLER",
                             "time": self.simulation_hours,
                         })
 
@@ -1405,7 +1944,19 @@ class SimulationCoordinator:
         crew_events = self._step_crew_scheduling(dt)
         step_events.extend(crew_events)
 
-        # 7. Update fatigue for all agents
+        # 7. Proactive pilot behavior - generate requests based on flight phase
+        proactive_events = self._step_proactive_behavior()
+        step_events.extend(proactive_events)
+
+        # 8. LUAW timing enforcement (FAA 7110.65 3-9-4)
+        luaw_events = self._check_luaw_limits()
+        step_events.extend(luaw_events)
+
+        # 9. Deicing operations (FAA AC 120-60B)
+        deicing_events = self._step_deicing(dt)
+        step_events.extend(deicing_events)
+
+        # 10. Update fatigue for all agents
         for aircraft_pilot in self.aircraft_pilots.values():
             aircraft_pilot.update_duty_time(self.simulation_hours)
 
@@ -1538,6 +2089,83 @@ class SimulationCoordinator:
         if not self.tcas_model or not self.separation_manager:
             return events
 
+        # Monitor existing MANEUVERING encounters for RA modifications
+        resolved_pairs = []
+        for pair_key, encounter in self.active_tcas_encounters.items():
+            if encounter.state != TCASState.MANEUVERING:
+                continue
+
+            # Parse callsigns from pair_key (format: "callsign1:callsign2")
+            try:
+                callsigns = pair_key.split(":")
+                if len(callsigns) != 2:
+                    continue
+
+                ac1_pilot = self.aircraft_pilots.get(callsigns[0])
+                ac2_pilot = self.aircraft_pilots.get(callsigns[1])
+
+                if not ac1_pilot or not ac2_pilot:
+                    resolved_pairs.append(pair_key)
+                    continue
+                if not ac1_pilot.aircraft or not ac2_pilot.aircraft:
+                    resolved_pairs.append(pair_key)
+                    continue
+
+                # Get current vertical rates
+                ac1_vs = getattr(ac1_pilot.aircraft.state, 'vertical_speed_fpm', 0) or 0
+                ac2_vs = getattr(ac2_pilot.aircraft.state, 'vertical_speed_fpm', 0) or 0
+
+                # Get current vertical separation
+                alt1 = ac1_pilot.aircraft.state.position.altitude_msl
+                alt2 = ac2_pilot.aircraft.state.position.altitude_msl
+                vertical_sep = abs(alt2 - alt1)
+
+                # Update encounter state and check for RA modification
+                new_ra = self.tcas_model.update_encounter_state(
+                    encounter,
+                    own_vs=ac1_vs,
+                    intruder_vs=ac2_vs,
+                    vertical_separation=vertical_sep,
+                    delta_time=dt,
+                )
+
+                if new_ra is not None:
+                    # RA was modified - notify pilots
+                    new_maneuver = self.tcas_model._ra_type_to_maneuver_string(new_ra)
+                    logger.warning(
+                        f"TCAS RA modified for {callsigns[0]}: {new_ra.name} ({new_maneuver})"
+                    )
+
+                    events.append({
+                        "type": "tcas_ra_modified",
+                        "aircraft": callsigns[0],
+                        "intruder": callsigns[1],
+                        "new_ra": new_ra.name,
+                        "maneuver": new_maneuver,
+                        "reversal_count": encounter.reversal_count,
+                        "time": self.simulation_hours,
+                    })
+
+                # Check if encounter is resolved (good separation achieved)
+                if vertical_sep > 1000 and encounter.closure_rate < 0:
+                    encounter.state = TCASState.RESOLVED
+                    resolved_pairs.append(pair_key)
+                    events.append({
+                        "type": "tcas_resolved",
+                        "aircraft": callsigns[0],
+                        "intruder": callsigns[1],
+                        "final_separation_ft": vertical_sep,
+                        "time": self.simulation_hours,
+                    })
+                    logger.info(f"TCAS encounter resolved: {callsigns[0]} vs {callsigns[1]}")
+
+            except Exception as e:
+                logger.debug(f"Error updating TCAS encounter {pair_key}: {e}")
+
+        # Remove resolved encounters
+        for pair_key in resolved_pairs:
+            del self.active_tcas_encounters[pair_key]
+
         # Check current conflicts for TCAS triggers
         try:
             conflicts = self.separation_manager.get_conflicts()
@@ -1656,6 +2284,29 @@ class SimulationCoordinator:
                     self.on_tcas_encounter(
                         conflict.aircraft1, conflict.aircraft2, encounter
                     )
+
+                # Transition to MANEUVERING if at least one pilot complies
+                # This enables RA monitoring in subsequent steps
+                pilot_complied = False
+                if response1 and response1.response == PilotResponse.COMPLY:
+                    pilot_complied = True
+                    encounter.pilot_response = PilotResponse.COMPLY
+                if response2 and response2.response == PilotResponse.COMPLY:
+                    pilot_complied = True
+
+                if pilot_complied:
+                    encounter.state = TCASState.MANEUVERING
+                    encounter.time_in_maneuver = 0.0
+                    # Set initial RA type based on first pilot's maneuver
+                    if maneuver1 == "CLIMB":
+                        encounter.ra_type = RAType.CLIMB
+                    elif maneuver1 == "DESCEND":
+                        encounter.ra_type = RAType.DESCEND
+                    # Store initial vertical rates
+                    encounter.own_vertical_rate = getattr(
+                        ac1_pilot.aircraft.state, 'vertical_speed_fpm', 0
+                    ) or 0
+                    encounter.altitude_agl = alt1  # Use as reference altitude
 
             except Exception as e:
                 logger.error(f"Error processing TCAS encounter: {e}")
@@ -1780,6 +2431,267 @@ class SimulationCoordinator:
                 )
 
         return events
+
+    def _step_proactive_behavior(self) -> list[dict]:
+        """
+        Process proactive pilot behavior.
+
+        Checks each aircraft for phase-appropriate requests and generates
+        events when pilots proactively request clearances.
+
+        Returns:
+            List of proactive request events
+        """
+        events = []
+        sim_time_seconds = self.simulation_hours * 3600.0
+
+        for callsign, aircraft_pilot in self.aircraft_pilots.items():
+            try:
+                # Check for proactive requests based on flight phase
+                requests = aircraft_pilot.check_proactive_requests(sim_time_seconds)
+
+                for request in requests:
+                    # Route request to appropriate controller
+                    decision = self._route_request_to_controller(callsign, request)
+
+                    events.append({
+                        "type": "proactive_request",
+                        "callsign": callsign,
+                        "request_type": request.request_type.name,
+                        "details": request.details,
+                        "priority": request.priority.name,
+                        "decision": decision.name if decision else "NO_CONTROLLER",
+                        "time": self.simulation_hours,
+                    })
+
+                    logger.info(
+                        f"{callsign}: Proactive {request.request_type.name} request generated"
+                    )
+
+                    # Notify via callback if set
+                    if self.on_pilot_request:
+                        self.on_pilot_request(
+                            callsign,
+                            request.request_type.name.lower(),
+                            request.details,
+                        )
+
+            except Exception as e:
+                logger.debug(f"Error checking proactive behavior for {callsign}: {e}")
+
+        return events
+
+    def _find_controller_for_aircraft(self, callsign: str) -> Optional["FacilityController"]:
+        """
+        Find the controller responsible for a given aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            FacilityController if found, None otherwise
+        """
+        for controller in self.controllers.values():
+            if callsign in controller.aircraft_pilots:
+                return controller
+        return None
+
+    def _route_request_to_controller(
+        self,
+        callsign: str,
+        request: PendingRequest,
+    ) -> Optional[RequestDecision]:
+        """
+        Route a proactive request to the appropriate controller.
+
+        Args:
+            callsign: Aircraft callsign
+            request: The pending request to route
+
+        Returns:
+            Controller's decision if processed, None if no controller found
+        """
+        controller = self._find_controller_for_aircraft(callsign)
+        if not controller:
+            logger.debug(f"No controller found for {callsign}, request not routed")
+            return None
+
+        # Convert PendingRequest to PilotRequest
+        pilot_request = create_pilot_request_from_pending(request)
+
+        # Route to controller for processing
+        try:
+            decision = controller.handle_request(pilot_request)
+            logger.info(
+                f"{callsign}: Request {request.request_type.name} routed to controller, "
+                f"decision: {decision.name}"
+            )
+
+            # Generate clearance if approved
+            clearance = None
+            if decision == RequestDecision.APPROVED:
+                clearance = self._generate_clearance_for_request(
+                    callsign, request, controller
+                )
+
+            # Notify via callback
+            if self.on_request_response:
+                self.on_request_response(
+                    callsign,
+                    request.request_type.name.lower(),
+                    decision,
+                    clearance,
+                )
+
+            return decision
+        except Exception as e:
+            logger.warning(f"Error routing request for {callsign}: {e}")
+            return None
+
+    def _generate_clearance_for_request(
+        self,
+        callsign: str,
+        request: PendingRequest,
+        controller: "FacilityController",
+    ) -> Optional[Clearance]:
+        """
+        Generate appropriate clearance for an approved request.
+
+        Args:
+            callsign: Aircraft callsign
+            request: The approved request
+            controller: Controller issuing the clearance
+
+        Returns:
+            Clearance object if generated, None otherwise
+        """
+        from atcsim.agents.proactive_behavior import RequestType
+
+        aircraft_pilot = self.aircraft_pilots.get(callsign)
+        if not aircraft_pilot:
+            return None
+
+        # Map request type to clearance type
+        clearance_type_map = {
+            RequestType.PUSHBACK: ClearanceType.PUSHBACK,
+            RequestType.TAXI: ClearanceType.TAXI,
+            RequestType.TAKEOFF: ClearanceType.TAKEOFF,
+            RequestType.ALTITUDE: ClearanceType.CLIMB_MAINTAIN,
+            RequestType.DESCENT: ClearanceType.DESCEND_MAINTAIN,
+            RequestType.APPROACH: ClearanceType.APPROACH,
+            RequestType.LANDING: ClearanceType.LAND,
+        }
+
+        clearance_type = clearance_type_map.get(request.request_type)
+        if not clearance_type:
+            return None
+
+        # Build clearance based on request type
+        clearance = Clearance(
+            clearance_type=clearance_type,
+            aircraft_callsign=callsign,
+            issued_by=controller.position_id,
+        )
+
+        # Add request-specific details
+        details = request.details or {}
+        if request.request_type == RequestType.ALTITUDE:
+            clearance.altitude = details.get("requested_altitude")
+        elif request.request_type == RequestType.PUSHBACK:
+            clearance.gate = details.get("gate")
+        elif request.request_type == RequestType.TAKEOFF:
+            clearance.runway = details.get("runway")
+        elif request.request_type == RequestType.TAXI:
+            clearance.taxi_route = details.get("route", [])
+        elif request.request_type == RequestType.APPROACH:
+            clearance.runway = details.get("runway")
+        elif request.request_type == RequestType.LANDING:
+            clearance.runway = details.get("runway")
+
+        # Issue clearance to pilot
+        try:
+            result = controller.issue_clearance_to(
+                callsign, clearance, check_separation=True
+            )
+            if result:
+                logger.info(f"{callsign}: Clearance issued for {request.request_type.name}")
+                return clearance
+        except Exception as e:
+            logger.warning(f"Error issuing clearance to {callsign}: {e}")
+
+        return None
+
+    def _route_weather_deviation_to_controller(
+        self,
+        callsign: str,
+        deviation_request: dict,
+    ) -> Optional[RequestDecision]:
+        """
+        Route a weather deviation request to the appropriate controller.
+
+        Args:
+            callsign: Aircraft callsign
+            deviation_request: Weather deviation request details
+
+        Returns:
+            Controller's decision if processed, None if no controller found
+        """
+        controller = self._find_controller_for_aircraft(callsign)
+        if not controller:
+            logger.debug(f"No controller found for {callsign}, deviation not routed")
+            return None
+
+        # Create pilot request for weather deviation
+        pilot_request = PilotRequest(
+            callsign=callsign,
+            request_type="deviation",
+            requested_value=f"weather deviation {deviation_request.get('direction', 'LEFT')} "
+                           f"{deviation_request.get('distance_nm', 20)}nm",
+            priority=RequestPriority.URGENT,  # Weather deviations are typically urgent
+        )
+
+        try:
+            decision = controller.handle_request(pilot_request)
+            logger.info(
+                f"{callsign}: Weather deviation request routed, decision: {decision.name}"
+            )
+
+            # If approved, generate heading clearance
+            if decision == RequestDecision.APPROVED:
+                aircraft_pilot = self.aircraft_pilots.get(callsign)
+                if aircraft_pilot and aircraft_pilot.aircraft:
+                    # Calculate deviation heading
+                    current_heading = aircraft_pilot.aircraft.state.heading
+                    deviation_amount = 30  # Standard 30 degree deviation
+                    if deviation_request.get("direction") == "LEFT":
+                        new_heading = (current_heading - deviation_amount) % 360
+                    else:
+                        new_heading = (current_heading + deviation_amount) % 360
+
+                    clearance = Clearance(
+                        clearance_type=ClearanceType.HEADING,
+                        callsign=callsign,
+                        heading=new_heading,
+                        issued_by=controller.position_id,
+                    )
+
+                    controller.issue_clearance_to(
+                        callsign, clearance, check_separation=True
+                    )
+
+            # Notify via callback
+            if self.on_request_response:
+                self.on_request_response(
+                    callsign,
+                    "deviation",
+                    decision,
+                    None,  # Clearance handled separately
+                )
+
+            return decision
+        except Exception as e:
+            logger.warning(f"Error routing weather deviation for {callsign}: {e}")
+            return None
 
     def _notify_controllers_of_conflict(self, conflict: SeparationState) -> None:
         """

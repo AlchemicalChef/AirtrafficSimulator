@@ -499,9 +499,21 @@ class Agent(ABC, Generic[T]):
     # -------------------------------------------------------------------------
 
     async def send_message(self, message: "AgentMessage") -> None:
-        """Send a message (via message broker)."""
-        # This will be handled by the scheduler/message broker
-        pass
+        """
+        Send a message to another agent via the environment.
+
+        The environment routes messages through the message broker
+        to ensure proper delivery and tracking.
+
+        Args:
+            message: Message to send
+        """
+        if self._environment and hasattr(self._environment, 'route_message'):
+            await self._environment.route_message(message)
+        else:
+            logger.warning(
+                f"Agent {self.agent_id}: Cannot send message - no environment set"
+            )
 
     async def receive_message(self, message: "AgentMessage") -> None:
         """Receive a message from another agent."""

@@ -60,6 +60,19 @@ from atcsim.ground.constants import (
     STANDARD_SERVICE_THRESHOLD_MIN,
     FULL_SERVICE_THRESHOLD_MIN,
 )
+from atcsim.ground.pushback import (
+    PushbackManager,
+    PushbackOperation,
+    PushbackDirection,
+    PushbackPhase,
+)
+from atcsim.ground.deicing import (
+    DeicingManager,
+    DeicingOperation,
+    DeicingPhase,
+    PrecipitationType,
+    FluidType,
+)
 
 if TYPE_CHECKING:
     pass
@@ -1039,6 +1052,635 @@ class GateCoordinator:
 
 
 # =============================================================================
+# Pushback Coordinator
+# =============================================================================
+
+
+@dataclass
+class PushbackCoordinator:
+    """
+    Coordinates pushback operations.
+
+    Responsibilities:
+    - Request tug dispatch
+    - Coordinate engine start timing
+    - Track pushback progress
+    - Handle pushback delays and cancellations
+    """
+
+    pushback_manager: Optional[PushbackManager] = None
+    services_manager: Optional[GroundServicesManager] = None
+
+    # Active pushback operations by callsign
+    active_pushbacks: Dict[str, str] = field(default_factory=dict)  # callsign -> operation_id
+
+    # Callbacks
+    _on_pushback_complete: List[Callable[[str], None]] = field(default_factory=list)
+    _on_pushback_delayed: List[Callable[[str, float], None]] = field(default_factory=list)
+
+    def on_pushback_complete(self, callback: Callable[[str], None]) -> None:
+        """Register callback for pushback completion."""
+        self._on_pushback_complete.append(callback)
+
+    def on_pushback_delayed(self, callback: Callable[[str, float], None]) -> None:
+        """Register callback for pushback delays."""
+        self._on_pushback_delayed.append(callback)
+
+    def request_pushback(
+        self,
+        callsign: str,
+        aircraft_type: str,
+        gate: str,
+        target_spot: str,
+        current_time: datetime,
+        direction: PushbackDirection = PushbackDirection.TAIL_LEFT,
+    ) -> Optional[str]:
+        """
+        Request pushback for an aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            aircraft_type: ICAO aircraft type code
+            gate: Current gate position
+            target_spot: Target taxiway spot after pushback
+            current_time: Current simulation time
+            direction: Pushback direction
+
+        Returns:
+            Pushback operation ID if successful, None otherwise
+        """
+        if not self.pushback_manager:
+            return None
+
+        operation = self.pushback_manager.request_pushback(
+            callsign=callsign,
+            aircraft_type=aircraft_type,
+            gate=gate,
+            target_spot=target_spot,
+            direction=direction,
+            current_time=current_time,
+        )
+
+        if operation:
+            self.active_pushbacks[callsign] = operation.id
+            return operation.id
+
+        return None
+
+    def approve_pushback(self, callsign: str, current_time: datetime) -> bool:
+        """Approve pushback (ATC clearance received)."""
+        if callsign not in self.active_pushbacks:
+            return False
+
+        op_id = self.active_pushbacks[callsign]
+        if self.pushback_manager:
+            return self.pushback_manager.approve_pushback(op_id, current_time)
+        return False
+
+    def start_pushback(self, callsign: str, current_time: datetime) -> bool:
+        """Start pushback (tug connected, brakes released)."""
+        if callsign not in self.active_pushbacks:
+            return False
+
+        op_id = self.active_pushbacks[callsign]
+        if self.pushback_manager:
+            return self.pushback_manager.start_push(op_id, current_time)
+        return False
+
+    def complete_pushback(self, callsign: str, current_time: datetime) -> bool:
+        """Complete pushback operation."""
+        if callsign not in self.active_pushbacks:
+            return False
+
+        op_id = self.active_pushbacks[callsign]
+        if self.pushback_manager:
+            success = self.pushback_manager.complete_pushback(op_id, current_time)
+            if success:
+                del self.active_pushbacks[callsign]
+                for callback in self._on_pushback_complete:
+                    callback(callsign)
+                return True
+        return False
+
+    def cancel_pushback(self, callsign: str) -> bool:
+        """Cancel a pushback operation."""
+        if callsign not in self.active_pushbacks:
+            return False
+
+        op_id = self.active_pushbacks[callsign]
+        if self.pushback_manager:
+            self.pushback_manager.cancel_pushback(op_id)
+            del self.active_pushbacks[callsign]
+            return True
+        return False
+
+    def get_pushback_status(self, callsign: str) -> Optional[PushbackPhase]:
+        """Get current pushback phase for an aircraft."""
+        if callsign not in self.active_pushbacks:
+            return None
+
+        op_id = self.active_pushbacks[callsign]
+        if self.pushback_manager:
+            op = self.pushback_manager.active_operations.get(op_id)
+            if op:
+                return op.phase
+        return None
+
+
+# =============================================================================
+# De-icing Coordinator
+# =============================================================================
+
+
+@dataclass
+class DeicingCoordinator:
+    """
+    Coordinates de-icing operations.
+
+    Responsibilities:
+    - Evaluate de-icing requirements based on weather (incl. dew point per AC 120-60B)
+    - Dispatch to de-ice pads
+    - Track holdover time (HOT)
+    - Enforce TOA (Time of Application) window
+    - Block contaminated aircraft from departure
+    - Trigger re-treatment when needed
+
+    Reference: FAA AC 120-60B, SAE AS6286
+    """
+
+    deicing_manager: Optional[DeicingManager] = None
+
+    # Active de-icing operations by callsign
+    active_deicing: Dict[str, str] = field(default_factory=dict)  # callsign -> operation_id
+
+    # Current weather conditions
+    current_oat_celsius: float = 15.0
+    current_precipitation: PrecipitationType = PrecipitationType.NONE
+    current_dew_point_celsius: float = 5.0  # Per AC 120-60B frost formation check
+    current_humidity_percent: float = 50.0
+
+    # Aircraft contamination tracking (callsign -> contamination_detected_time)
+    contaminated_aircraft: Dict[str, datetime] = field(default_factory=dict)
+
+    # Holdover expiry tracking (callsign -> expiry_time)
+    holdover_expiry: Dict[str, datetime] = field(default_factory=dict)
+
+    # Callbacks
+    _on_deicing_complete: List[Callable[[str, str], None]] = field(default_factory=list)
+    _on_holdover_warning: List[Callable[[str, int], None]] = field(default_factory=list)
+    _on_retreatment_required: List[Callable[[str], None]] = field(default_factory=list)
+    _on_contamination_detected: List[Callable[[str], None]] = field(default_factory=list)
+    _on_departure_blocked: List[Callable[[str, str], None]] = field(default_factory=list)  # (callsign, reason)
+
+    def on_deicing_complete(self, callback: Callable[[str, str], None]) -> None:
+        """Register callback for de-icing completion (callsign, deicing_code)."""
+        self._on_deicing_complete.append(callback)
+
+    def on_holdover_warning(self, callback: Callable[[str, int], None]) -> None:
+        """Register callback for holdover time warnings (callsign, minutes_remaining)."""
+        self._on_holdover_warning.append(callback)
+
+    def on_retreatment_required(self, callback: Callable[[str], None]) -> None:
+        """Register callback when re-treatment is required."""
+        self._on_retreatment_required.append(callback)
+
+    def on_contamination_detected(self, callback: Callable[[str], None]) -> None:
+        """Register callback when contamination is detected on aircraft."""
+        self._on_contamination_detected.append(callback)
+
+    def on_departure_blocked(self, callback: Callable[[str, str], None]) -> None:
+        """Register callback when departure is blocked (callsign, reason)."""
+        self._on_departure_blocked.append(callback)
+
+    def requires_deicing(
+        self,
+        oat_celsius: Optional[float] = None,
+        precipitation: Optional[PrecipitationType] = None,
+        dew_point_celsius: Optional[float] = None,
+        humidity_percent: Optional[float] = None,
+    ) -> bool:
+        """
+        Determine if de-icing is required based on conditions.
+
+        Per AC 120-60B, de-icing is required when:
+        - Frost, ice, or snow is present on aircraft surfaces
+        - Active freezing precipitation is occurring
+        - OAT at or below freezing with visible moisture
+        - Dew point depression indicates frost formation risk
+
+        Args:
+            oat_celsius: Outside air temperature (uses current if not provided)
+            precipitation: Precipitation type (uses current if not provided)
+            dew_point_celsius: Dew point temperature (uses current if not provided)
+            humidity_percent: Relative humidity (uses current if not provided)
+
+        Returns:
+            True if de-icing is required
+        """
+        oat = oat_celsius if oat_celsius is not None else self.current_oat_celsius
+        precip = precipitation if precipitation is not None else self.current_precipitation
+        dew_point = dew_point_celsius if dew_point_celsius is not None else self.current_dew_point_celsius
+        humidity = humidity_percent if humidity_percent is not None else self.current_humidity_percent
+
+        # Calculate dew point depression (spread)
+        dew_point_depression = oat - dew_point
+
+        # No precipitation and warm - no de-icing needed
+        # Per AC 120-60B, use 10°C threshold to account for cold-soaked aircraft
+        if precip == PrecipitationType.NONE and oat > 10:
+            return False
+
+        # Active freezing precipitation always requires de-icing
+        # Per AC 120-60B: includes freezing drizzle, freezing rain, and ice pellets
+        if precip in (
+            PrecipitationType.FREEZING_DRIZZLE_LIGHT,
+            PrecipitationType.FREEZING_DRIZZLE_MODERATE,
+            PrecipitationType.FREEZING_RAIN_LIGHT,
+            PrecipitationType.FREEZING_RAIN_MODERATE,
+            PrecipitationType.ICE_PELLETS_LIGHT,
+            PrecipitationType.ICE_PELLETS_MODERATE,
+        ):
+            return True
+
+        # Snow with temps at or below freezing
+        if precip in (
+            PrecipitationType.SNOW_LIGHT,
+            PrecipitationType.SNOW_MODERATE,
+            PrecipitationType.SNOW_HEAVY,
+        ) and oat <= 0:
+            return True
+
+        # Frost conditions
+        if precip == PrecipitationType.FROST:
+            return True
+
+        # Cold aircraft with rain
+        if precip == PrecipitationType.RAIN_ON_COLD_AIRCRAFT:
+            return True
+
+        # Freezing fog
+        if precip == PrecipitationType.FREEZING_FOG:
+            return True
+
+        # Possible frost formation (near freezing with moisture)
+        if oat <= 0 and oat >= -3 and precip == PrecipitationType.NONE:
+            return True  # Frost possible, check required
+
+        # ======================================================================
+        # DEW POINT MONITORING (AC 120-60B Enhancement)
+        # ======================================================================
+        # Frost can form when:
+        # 1. OAT is at or below freezing AND
+        # 2. OAT is within 3°C of dew point (small dew point depression) AND
+        # 3. High humidity present
+        # This catches cases where precipitation type is NONE but frost
+        # formation is likely due to atmospheric conditions
+
+        if oat <= 3 and dew_point_depression <= 3 and humidity >= 70:
+            # High frost formation risk - AC 120-60B recommends inspection
+            # Required if temp near freezing
+            if oat <= 0:
+                return True
+            # Advisory if temp slightly above freezing with cold-soaked aircraft risk
+            if oat <= 3 and dew_point <= 0:
+                return True  # Cold-soaked aircraft may have frost
+
+        # Clear night with high humidity - frost formation possible
+        # Per AC 120-60B: clear skies, calm winds, high humidity near freezing
+        if (precip == PrecipitationType.NONE and
+            oat <= 5 and oat >= -10 and
+            dew_point_depression <= 2 and
+            humidity >= 80):
+            return True  # Radiative cooling frost likely
+
+        return False
+
+    def request_deicing(
+        self,
+        callsign: str,
+        aircraft_type: str,
+        current_time: datetime,
+    ) -> Optional[str]:
+        """
+        Request de-icing for an aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            aircraft_type: ICAO aircraft type code
+            current_time: Current simulation time
+
+        Returns:
+            De-icing operation ID if successful
+        """
+        if not self.deicing_manager:
+            return None
+
+        operation = self.deicing_manager.request_deicing(
+            callsign=callsign,
+            aircraft_type=aircraft_type,
+            oat_celsius=self.current_oat_celsius,
+            precipitation=self.current_precipitation,
+            current_time=current_time,
+        )
+
+        if operation:
+            self.active_deicing[callsign] = operation.id
+            return operation.id
+
+        return None
+
+    def complete_deicing(self, callsign: str, current_time: datetime) -> bool:
+        """Complete de-icing operation."""
+        if callsign not in self.active_deicing:
+            return False
+
+        op_id = self.active_deicing[callsign]
+        if self.deicing_manager:
+            op = self.deicing_manager.active_operations.get(op_id)
+            if op:
+                self.deicing_manager.complete_deicing(op_id, current_time)
+                del self.active_deicing[callsign]
+                deicing_code = op.deicing_code or ""
+                for callback in self._on_deicing_complete:
+                    callback(callsign, deicing_code)
+                return True
+        return False
+
+    def check_holdover_time(
+        self,
+        callsign: str,
+        current_time: datetime,
+    ) -> Optional[int]:
+        """
+        Check remaining holdover time for an aircraft.
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current simulation time
+
+        Returns:
+            Minutes remaining in holdover period, or None if not de-iced
+        """
+        if callsign not in self.active_deicing:
+            return None
+
+        op_id = self.active_deicing[callsign]
+        if self.deicing_manager:
+            remaining = self.deicing_manager.get_holdover_remaining(op_id, current_time)
+            if remaining is not None:
+                # Check for warnings at 10, 5, and 2 minutes per AC 120-60B
+                if remaining <= 10 and remaining > 5:
+                    for callback in self._on_holdover_warning:
+                        callback(callsign, remaining)
+                elif remaining <= 5 and remaining > 2:
+                    for callback in self._on_holdover_warning:
+                        callback(callsign, remaining)
+                elif remaining <= 0:
+                    for callback in self._on_retreatment_required:
+                        callback(callsign)
+            return remaining
+
+        return None
+
+    def update_weather(
+        self,
+        oat_celsius: float,
+        precipitation: PrecipitationType,
+        dew_point_celsius: Optional[float] = None,
+        humidity_percent: Optional[float] = None,
+    ) -> None:
+        """
+        Update current weather conditions.
+
+        Args:
+            oat_celsius: Outside air temperature
+            precipitation: Precipitation type
+            dew_point_celsius: Dew point temperature (optional)
+            humidity_percent: Relative humidity (optional)
+        """
+        self.current_oat_celsius = oat_celsius
+        self.current_precipitation = precipitation
+        if dew_point_celsius is not None:
+            self.current_dew_point_celsius = dew_point_celsius
+        if humidity_percent is not None:
+            self.current_humidity_percent = humidity_percent
+
+    # =========================================================================
+    # CONTAMINATION DETECTION (AC 120-60B)
+    # =========================================================================
+
+    def detect_contamination(
+        self,
+        callsign: str,
+        current_time: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Mark aircraft as having detected contamination.
+
+        Per AC 120-60B, contamination must be detected and reported
+        before de-icing/anti-icing procedures can properly address it.
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Time of detection (defaults to now)
+
+        Returns:
+            True if contamination recorded
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        self.contaminated_aircraft[callsign] = current_time
+
+        for callback in self._on_contamination_detected:
+            callback(callsign)
+
+        return True
+
+    def clear_contamination(self, callsign: str) -> bool:
+        """
+        Clear contamination status after successful de-icing.
+
+        Should only be called after verified clean aircraft inspection.
+
+        Args:
+            callsign: Aircraft callsign
+
+        Returns:
+            True if contamination cleared
+        """
+        if callsign in self.contaminated_aircraft:
+            del self.contaminated_aircraft[callsign]
+            return True
+        return False
+
+    def is_aircraft_contaminated(self, callsign: str) -> bool:
+        """Check if aircraft has unresolved contamination."""
+        return callsign in self.contaminated_aircraft
+
+    # =========================================================================
+    # TOA WINDOW ENFORCEMENT (AC 120-60B)
+    # =========================================================================
+
+    def set_holdover_expiry(
+        self,
+        callsign: str,
+        expiry_time: datetime,
+    ) -> None:
+        """
+        Set holdover time expiry for an aircraft.
+
+        Called after de-icing to track the TOA (Time of Application) window.
+
+        Args:
+            callsign: Aircraft callsign
+            expiry_time: When holdover protection expires
+        """
+        self.holdover_expiry[callsign] = expiry_time
+
+    def is_holdover_expired(
+        self,
+        callsign: str,
+        current_time: Optional[datetime] = None,
+    ) -> bool:
+        """
+        Check if holdover time has expired.
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current time (defaults to now)
+
+        Returns:
+            True if holdover has expired
+        """
+        if callsign not in self.holdover_expiry:
+            return False
+
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        return current_time > self.holdover_expiry[callsign]
+
+    def can_depart(
+        self,
+        callsign: str,
+        current_time: Optional[datetime] = None,
+    ) -> tuple[bool, Optional[str]]:
+        """
+        Check if aircraft can depart per AC 120-60B clean aircraft requirements.
+
+        Departure is blocked if:
+        1. Aircraft has unresolved contamination
+        2. Holdover time has expired (needs re-treatment)
+        3. Active freezing precipitation and no de-icing done
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current time (defaults to now)
+
+        Returns:
+            (can_depart, reason_if_blocked)
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        # Check for unresolved contamination
+        if self.is_aircraft_contaminated(callsign):
+            reason = "CONTAMINATION_DETECTED"
+            for callback in self._on_departure_blocked:
+                callback(callsign, reason)
+            return (False, reason)
+
+        # Check if holdover has expired
+        if self.is_holdover_expired(callsign, current_time):
+            reason = "HOLDOVER_EXPIRED"
+            for callback in self._on_departure_blocked:
+                callback(callsign, reason)
+            # Trigger re-treatment callback
+            for callback in self._on_retreatment_required:
+                callback(callsign)
+            return (False, reason)
+
+        # Check if de-icing needed but not done
+        if self.requires_deicing():
+            if callsign not in self.holdover_expiry:
+                reason = "DEICING_REQUIRED"
+                for callback in self._on_departure_blocked:
+                    callback(callsign, reason)
+                return (False, reason)
+
+        return (True, None)
+
+    # =========================================================================
+    # RE-TREATMENT LOGIC (AC 120-60B)
+    # =========================================================================
+
+    def request_retreatment(
+        self,
+        callsign: str,
+        current_time: datetime,
+    ) -> Optional[str]:
+        """
+        Request re-treatment for an aircraft.
+
+        Per AC 120-60B, re-treatment is required when:
+        - Holdover time expires before takeoff
+        - Weather conditions change to more severe
+        - Contamination is detected after initial de-icing
+
+        Args:
+            callsign: Aircraft callsign
+            current_time: Current simulation time
+
+        Returns:
+            New de-icing operation ID if successful
+        """
+        # Clear previous holdover tracking
+        if callsign in self.holdover_expiry:
+            del self.holdover_expiry[callsign]
+
+        # Clear any contamination (will be verified post-treatment)
+        self.clear_contamination(callsign)
+
+        # Request new de-icing
+        return self.request_deicing(
+            callsign=callsign,
+            aircraft_type="",  # Re-treatment - type already known
+            current_time=current_time,
+        )
+
+    def step(self, current_time: Optional[datetime] = None) -> list[dict]:
+        """
+        Process de-icing status checks.
+
+        Should be called periodically to check for holdover expirations
+        and generate warnings/alerts.
+
+        Args:
+            current_time: Current simulation time
+
+        Returns:
+            List of events (warnings, expirations)
+        """
+        if current_time is None:
+            current_time = datetime.now(timezone.utc)
+
+        events = []
+
+        # Check all tracked aircraft for holdover status
+        for callsign in list(self.holdover_expiry.keys()):
+            remaining = self.check_holdover_time(callsign, current_time)
+            if remaining is not None and remaining <= 0:
+                events.append({
+                    "type": "holdover_expired",
+                    "callsign": callsign,
+                    "time": current_time.isoformat(),
+                })
+
+        return events
+
+
+# =============================================================================
 # Ground Operations Coordinator (Orchestration Layer)
 # =============================================================================
 
@@ -1051,6 +1693,22 @@ class TurnaroundState:
     load_plan_id: Optional[str] = None
     catering_plan_id: Optional[str] = None
     gate_operation_id: Optional[str] = None
+
+    # Post-turnaround operations
+    pushback_operation_id: Optional[str] = None
+    deicing_operation_id: Optional[str] = None
+
+    # Completion tracking
+    is_pushback_complete: bool = False
+    is_deicing_complete: bool = False
+
+    @property
+    def is_ground_complete(self) -> bool:
+        """Check if all ground operations are complete (including pushback)."""
+        turnaround_done = self.turnaround.is_complete
+        pushback_done = self.pushback_operation_id is None or self.is_pushback_complete
+        deicing_done = self.deicing_operation_id is None or self.is_deicing_complete
+        return turnaround_done and pushback_done and deicing_done
 
 
 @dataclass
@@ -1087,9 +1745,15 @@ class GroundOperationsCoordinator:
     baggage: BaggageCoordinator = field(default_factory=BaggageCoordinator)
     catering: CateringCoordinator = field(default_factory=CateringCoordinator)
     gate: GateCoordinator = field(default_factory=GateCoordinator)
+    pushback: PushbackCoordinator = field(default_factory=PushbackCoordinator)
+    deicing: DeicingCoordinator = field(default_factory=DeicingCoordinator)
 
     # Ground services manager
     services_manager: Optional[GroundServicesManager] = None
+
+    # Weather state for deicing decisions
+    current_oat_celsius: float = 15.0
+    current_precipitation: PrecipitationType = PrecipitationType.NONE
 
     # Active turnarounds
     turnarounds: Dict[str, TurnaroundState] = field(default_factory=dict)
@@ -1106,11 +1770,14 @@ class GroundOperationsCoordinator:
             self.baggage.services_manager = self.services_manager
             self.catering.services_manager = self.services_manager
             self.gate.services_manager = self.services_manager
+            # Pushback and deicing managers are set separately
 
         # Register internal callbacks
         self.fueling.on_fueling_complete(self._on_fueling_complete)
         self.baggage.on_load_complete(self._on_baggage_complete)
         self.catering.on_catering_complete(self._on_catering_complete)
+        self.pushback.on_pushback_complete(self._on_pushback_complete)
+        self.deicing.on_deicing_complete(self._on_deicing_complete)
 
     def set_services_manager(self, manager: GroundServicesManager) -> None:
         """Set the ground services manager for all coordinators."""
@@ -1119,6 +1786,21 @@ class GroundOperationsCoordinator:
         self.baggage.services_manager = manager
         self.catering.services_manager = manager
         self.gate.services_manager = manager
+
+    def set_pushback_manager(self, manager: PushbackManager) -> None:
+        """Set the pushback manager."""
+        self.pushback.pushback_manager = manager
+
+    def set_deicing_manager(self, manager: DeicingManager) -> None:
+        """Set the deicing manager."""
+        self.deicing.deicing_manager = manager
+
+    def update_weather(
+        self, oat_celsius: float, precipitation: PrecipitationType
+    ) -> None:
+        """Update current weather state for deicing decisions."""
+        self.current_oat_celsius = oat_celsius
+        self.current_precipitation = precipitation
 
     def on_turnaround_delayed(
         self, callback: Callable[[str, float, str], None]
@@ -1367,16 +2049,184 @@ class GroundOperationsCoordinator:
                 self.catering.complete_catering(state.catering_plan_id)
 
     def _on_fueling_complete(self, callsign: str, fuel_lbs: float) -> None:
-        """Handle fueling completion callback."""
-        pass  # Activity tracking handled in advance_turnaround
+        """
+        Handle fueling completion callback.
+
+        Checks for delays and notifies listeners if fueling exceeded planned time.
+        """
+        for state in self.turnarounds.values():
+            if state.turnaround.callsign == callsign:
+                if state.fuel_plan_id:
+                    plan = self.fueling.fuel_plans.get(state.fuel_plan_id)
+                    if plan and plan.actual_end and plan.planned_end:
+                        delay_seconds = (plan.actual_end - plan.planned_end).total_seconds()
+                        delay_minutes = delay_seconds / 60.0
+                        if delay_minutes > 0:
+                            for callback in self._on_turnaround_delayed:
+                                callback(
+                                    state.turnaround.id,
+                                    delay_minutes,
+                                    f"Fueling delay: {delay_minutes:.1f} min",
+                                )
+                break
 
     def _on_baggage_complete(self, callsign: str) -> None:
-        """Handle baggage loading completion callback."""
-        pass
+        """
+        Handle baggage loading completion callback.
+
+        Checks for delays and notifies listeners if baggage loading exceeded planned time.
+        Also verifies any tight connection bags were handled properly.
+        """
+        for state in self.turnarounds.values():
+            if state.turnaround.callsign == callsign:
+                if state.load_plan_id:
+                    plan = self.baggage.load_plans.get(state.load_plan_id)
+                    if plan:
+                        # Check load completion for delays
+                        if plan.actual_load_end and plan.planned_load_end:
+                            delay_seconds = (plan.actual_load_end - plan.planned_load_end).total_seconds()
+                            delay_minutes = delay_seconds / 60.0
+                            if delay_minutes > 0:
+                                for callback in self._on_turnaround_delayed:
+                                    callback(
+                                        state.turnaround.id,
+                                        delay_minutes,
+                                        f"Baggage loading delay: {delay_minutes:.1f} min",
+                                    )
+                break
 
     def _on_catering_complete(self, callsign: str) -> None:
-        """Handle catering completion callback."""
-        pass
+        """
+        Handle catering completion callback.
+
+        Checks for delays and notifies listeners if catering exceeded planned time.
+        """
+        for state in self.turnarounds.values():
+            if state.turnaround.callsign == callsign:
+                if state.catering_plan_id:
+                    plan = self.catering.catering_plans.get(state.catering_plan_id)
+                    if plan and plan.actual_end and plan.planned_end:
+                        delay_seconds = (plan.actual_end - plan.planned_end).total_seconds()
+                        delay_minutes = delay_seconds / 60.0
+                        if delay_minutes > 0:
+                            for callback in self._on_turnaround_delayed:
+                                callback(
+                                    state.turnaround.id,
+                                    delay_minutes,
+                                    f"Catering delay: {delay_minutes:.1f} min",
+                                )
+                break
+
+    def _on_pushback_complete(self, callsign: str) -> None:
+        """
+        Handle pushback completion callback.
+
+        Marks pushback as complete for the turnaround state.
+        Checks if deicing is also complete and notifies listeners.
+        """
+        for state in self.turnarounds.values():
+            if state.turnaround.callsign == callsign:
+                state.is_pushback_complete = True
+                if state.is_ground_complete:
+                    for callback in self._on_turnaround_complete:
+                        callback(callsign)
+                break
+
+    def _on_deicing_complete(self, callsign: str, deicing_code: str) -> None:
+        """
+        Handle deicing completion callback.
+
+        Marks deicing as complete for the turnaround state.
+        Checks if pushback is also complete and notifies listeners.
+
+        Args:
+            callsign: Aircraft callsign
+            deicing_code: The deicing code assigned to this operation
+        """
+        for state in self.turnarounds.values():
+            if state.turnaround.callsign == callsign:
+                state.is_deicing_complete = True
+                if state.is_ground_complete:
+                    for callback in self._on_turnaround_complete:
+                        callback(callsign)
+                break
+
+    def complete_turnaround(
+        self,
+        turnaround_id: str,
+        current_time: datetime,
+        target_spot: str = "",
+        facing_direction: PushbackDirection = PushbackDirection.TAIL_LEFT,
+    ) -> Dict[str, Optional[str]]:
+        """
+        Complete a turnaround and initiate pushback/deicing as needed.
+
+        This should be called when the turnaround activities (boarding, etc.)
+        are complete and the aircraft is ready to leave the gate.
+
+        Args:
+            turnaround_id: Turnaround ID
+            current_time: Current simulation time
+            target_spot: Target taxiway spot after pushback
+            facing_direction: Pushback direction
+
+        Returns:
+            Dict with pushback_id and deicing_id (None if not needed)
+        """
+        state = self.turnarounds.get(turnaround_id)
+        if not state:
+            return {"pushback_id": None, "deicing_id": None}
+
+        callsign = state.turnaround.callsign
+        gate = state.turnaround.gate
+
+        result: Dict[str, Optional[str]] = {
+            "pushback_id": None,
+            "deicing_id": None,
+        }
+
+        # Check if deicing is required
+        requires_deicing = self.deicing.requires_deicing(
+            oat_celsius=self.current_oat_celsius,
+            precipitation=self.current_precipitation,
+        )
+
+        if requires_deicing:
+            # Update deicing coordinator weather
+            self.deicing.update_weather(
+                self.current_oat_celsius,
+                self.current_precipitation,
+            )
+            deicing_op_id = self.deicing.request_deicing(
+                callsign=callsign,
+                aircraft_type=state.turnaround.aircraft_type,
+                current_time=current_time,
+            )
+            if deicing_op_id:
+                state.deicing_operation_id = deicing_op_id
+                result["deicing_id"] = deicing_op_id
+        else:
+            state.is_deicing_complete = True
+
+        # Request pushback
+        # Use gate as default target spot if not specified
+        spot = target_spot if target_spot else f"{gate}_SPOT"
+
+        pushback_op_id = self.pushback.request_pushback(
+            callsign=callsign,
+            aircraft_type=state.turnaround.aircraft_type,
+            gate=gate,
+            target_spot=spot,
+            current_time=current_time,
+            direction=facing_direction,
+        )
+        if pushback_op_id:
+            state.pushback_operation_id = pushback_op_id
+            result["pushback_id"] = pushback_op_id
+        else:
+            state.is_pushback_complete = True
+
+        return result
 
     def get_turnaround_status(self, turnaround_id: str) -> Optional[Dict[str, Any]]:
         """Get status summary for a turnaround."""

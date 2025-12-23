@@ -74,6 +74,13 @@ from atcsim.agents.pilot.emergency import (
 )
 from atcsim.agents.pilot.fuel import PilotFuelManager, create_pilot_fuel_manager
 
+from atcsim.agents.proactive_behavior import (
+    ProactivePilotManager,
+    ProactiveBehaviorConfig,
+    PendingRequest,
+    RequestType,
+)
+
 if TYPE_CHECKING:
     from atcsim.data.weather_transitions import WeatherState
     from atcsim.llm import LocalLLMClient
@@ -245,6 +252,10 @@ class PilotAgent(Agent[PilotState]):
 
         # Fuel manager for delay acceptance decisions (optional, initialized on demand)
         self._fuel_manager: Optional[PilotFuelManager] = None
+
+        # Proactive behavior manager (generates requests based on flight phase)
+        self._proactive_manager: Optional[ProactivePilotManager] = None
+        self._last_sim_time: float = 0.0
 
     # =========================================================================
     # PROPERTY ACCESSORS (with sync to handlers)
@@ -431,6 +442,20 @@ class PilotAgent(Agent[PilotState]):
                 "fatigue": self.fatigue,
             },
         ))
+
+        # Check for proactive requests based on flight phase
+        if self._proactive_manager is not None and self._aircraft is not None:
+            pending_requests = self._proactive_manager.get_pending_requests()
+            for request in pending_requests:
+                percepts.add(Percept(
+                    type="proactive_request",
+                    source="self",
+                    data={
+                        "request_type": request.request_type,
+                        "details": request.details,
+                        "priority": request.priority,
+                    },
+                ))
 
         return percepts
 
@@ -820,6 +845,57 @@ class PilotAgent(Agent[PilotState]):
         """Set the aircraft reference for emergency state updates."""
         self._aircraft = aircraft
         self._emergency_handler.aircraft = aircraft
+
+    def enable_proactive_behavior(
+        self,
+        config: Optional[ProactiveBehaviorConfig] = None,
+    ) -> None:
+        """
+        Enable proactive pilot behavior.
+
+        When enabled, the pilot will automatically generate appropriate
+        clearance requests based on flight phase transitions:
+        - PREFLIGHT -> request pushback
+        - HOLDING_SHORT -> request takeoff
+        - CLIMB -> request higher altitude
+        - CRUISE (near destination) -> request descent
+        - DESCENT -> request approach clearance
+        - APPROACH (low altitude) -> request landing clearance
+
+        Args:
+            config: Optional configuration for proactive behavior
+        """
+        self._proactive_manager = ProactivePilotManager(config=config)
+
+        # Set callback to trigger on_request when requests are generated
+        if self.on_request:
+            def handle_proactive_request(request: PendingRequest) -> None:
+                # Convert to ATC request format and trigger callback
+                self.on_request(
+                    request.request_type.name.lower(),
+                    request.details,
+                )
+            self._proactive_manager.on_request_generated = handle_proactive_request
+
+        logger.info(f"{self.callsign}: Proactive behavior enabled")
+
+    def check_proactive_requests(self, sim_time: float) -> List[PendingRequest]:
+        """
+        Check and generate any proactive requests based on current phase.
+
+        Should be called periodically during the simulation.
+
+        Args:
+            sim_time: Current simulation time in seconds
+
+        Returns:
+            List of newly generated requests
+        """
+        if self._proactive_manager is None or self._aircraft is None:
+            return []
+
+        self._last_sim_time = sim_time
+        return self._proactive_manager.update([self._aircraft], sim_time)
 
     def initialize_fuel_manager(
         self,

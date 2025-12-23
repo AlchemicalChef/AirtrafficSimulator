@@ -27,8 +27,14 @@ from atcsim.agents.base import (
     ActionType,
     ActionResult,
     ActionOutcome,
-    # Environment
+    # Environment interface
     Environment,
+)
+from atcsim.agents.environment import (
+    # Concrete environment
+    SimulationEnvironment,
+    PerceptType,
+    create_simulation_environment,
 )
 from atcsim.agents.scheduler import (
     AgentScheduler,
@@ -199,6 +205,9 @@ __all__ = [
     "ActionOutcome",
     # Environment
     "Environment",
+    "SimulationEnvironment",
+    "PerceptType",
+    "create_simulation_environment",
     # Scheduler
     "AgentScheduler",
     "SchedulerConfig",

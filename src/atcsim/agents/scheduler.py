@@ -45,6 +45,9 @@ from atcsim.agents.base import (
     Environment,
 )
 
+# Avoid circular import - SimulationEnvironment imported at runtime if needed
+_SimulationEnvironment = None
+
 
 logger = logging.getLogger(__name__)
 
@@ -277,9 +280,18 @@ class AgentScheduler:
 
         Args:
             config: Scheduler configuration
-            environment: Environment interface for agents
+            environment: Environment interface for agents (auto-created if not provided)
         """
         self.config = config or SchedulerConfig()
+
+        # Create default SimulationEnvironment if not provided
+        if environment is None:
+            global _SimulationEnvironment
+            if _SimulationEnvironment is None:
+                from atcsim.agents.environment import SimulationEnvironment
+                _SimulationEnvironment = SimulationEnvironment
+            environment = _SimulationEnvironment()
+
         self.environment = environment
 
         # Agent registry
@@ -306,6 +318,10 @@ class AgentScheduler:
         # Synchronization
         self._barrier: Optional[asyncio.Barrier] = None
         self._lock = asyncio.Lock()
+
+        # Wire environment to scheduler for message routing
+        if hasattr(self.environment, 'set_scheduler'):
+            self.environment.set_scheduler(self)
 
     # -------------------------------------------------------------------------
     # Agent Registration
@@ -347,6 +363,13 @@ class AgentScheduler:
 
         # Register with message broker
         self._message_broker.register_agent(agent.agent_id)
+
+        # Register with environment for percept targeting
+        if hasattr(self.environment, 'register_agent'):
+            self.environment.register_agent(
+                agent_id=agent.agent_id,
+                agent_type=agent.agent_type,
+            )
 
         logger.info(f"Registered agent {agent.agent_id} (priority={priority}, group={group})")
 
